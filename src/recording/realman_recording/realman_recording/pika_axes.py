@@ -48,6 +48,10 @@ class PikaAxesCache:
         point = _finite(origin, 3)
         if rows is None or point is None:
             return
+        if self._axes is None or self._axes["calibrated_ms"] != int(stamp_ms):
+            # New axes: cached positions are in the old base frame, so drop them until
+            # the mapper publishes positions in the new frame.
+            self._positions.clear()
         self._axes = {"calibrated_ms": int(stamp_ms), "origin": list(point),
                       "x": list(rows[0]), "y": list(rows[1]), "z": list(rows[2])}
 

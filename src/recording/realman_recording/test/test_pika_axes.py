@@ -54,3 +54,29 @@ def test_position_received_after_the_snapshot_clock_has_zero_age():
     cache = PikaAxesCache(["r"])
     cache.update_position("r", position=(0.0, 0.0, 0.0), received_ns=2_000_000_000)
     assert cache.snapshot(1_990_000_000)["base_positions"]["r"]["age_ms"] == 0
+
+
+def test_new_calibration_clears_old_frame_positions_but_redelivery_and_rejects_do_not():
+    cache = PikaAxesCache(["l", "r"])
+    cache.update_calibration(stamp_ms=1000, origin=(0, 0, 0), orientation_xyzw=(0, 0, 0, 1))
+    cache.update_position("r", position=(0.0, 0.15, 0.0), received_ns=1_000_000_000)
+    cache.update_position("l", position=(0.0, -0.15, 0.0), received_ns=1_000_000_000)
+
+    # The latched calibration re-received (same stamp) keeps the positions.
+    cache.update_calibration(stamp_ms=1000, origin=(0, 0, 0), orientation_xyzw=(0, 0, 0, 1))
+    assert cache.snapshot(1_100_000_000)["base_positions"]["r"] is not None
+
+    # A rejected calibration (bad quaternion) keeps them too.
+    cache.update_calibration(stamp_ms=2000, origin=(0, 0, 0), orientation_xyzw=(0, 0, 0, 0))
+    snap = cache.snapshot(1_100_000_000)
+    assert snap["axes"]["calibrated_ms"] == 1000
+    assert snap["base_positions"]["r"] is not None
+
+    # New axes: old-frame positions must not be offered as new-frame ones.
+    cache.update_calibration(stamp_ms=2000, origin=(0, 0, 0), orientation_xyzw=(0, 0, 0, 1))
+    snap = cache.snapshot(1_100_000_000)
+    assert snap["axes"]["calibrated_ms"] == 2000
+    assert snap["base_positions"] == {"l": None, "r": None}
+
+    cache.update_position("r", position=(0.0, 0.2, 0.0), received_ns=1_200_000_000)
+    assert cache.snapshot(1_200_000_000)["base_positions"]["r"]["position_m"] == pytest.approx([0.0, 0.2, 0.0])

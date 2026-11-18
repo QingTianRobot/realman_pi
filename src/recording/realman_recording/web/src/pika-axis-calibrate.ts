@@ -7,6 +7,7 @@ const CALIBRATE_WAIT_MS = 20_000;
 const STEP_MS = 30_000;
 const STALE_MS = 1_000;
 const CHECK_SIDE = "r";
+const DEADLINE_TICK_MS = 1_000;
 const STEP_PROMPT: Record<AxisStep, string> = {
   right: "① 把右 Pika 向右移约 15 cm",
   forward: "② 把右 Pika 向前（工作区方向）移约 15 cm",
@@ -22,6 +23,7 @@ type Result = { ok?: boolean; error?: string; output_tail?: string[] };
 export function initPikaAxisCalibrate(button: HTMLButtonElement, line: HTMLElement) {
   let phase: Phase = { kind: "idle" };
   let lastAxesMs: number | null = null;
+  let deadlineTimer: number | undefined;
 
   function show(text: string, tone: "info" | "ok" | "warn" = "info") {
     line.hidden = false;
@@ -31,6 +33,8 @@ export function initPikaAxisCalibrate(button: HTMLButtonElement, line: HTMLEleme
 
   function finish(text: string, tone: "ok" | "warn") {
     phase = { kind: "idle" };
+    window.clearInterval(deadlineTimer);
+    deadlineTimer = undefined;
     button.disabled = false;
     show(text, tone);
   }
@@ -56,6 +60,19 @@ export function initPikaAxisCalibrate(button: HTMLButtonElement, line: HTMLEleme
     }
     phase = { kind: "waiting", previous, until: Date.now() + CALIBRATE_WAIT_MS };
     show("等待两个 Pika 静止取样…");
+    // Deadlines must fire even when no snapshot arrives; verdicts stay in observe().
+    deadlineTimer = window.setInterval(() => enforceDeadline(Date.now()), DEADLINE_TICK_MS);
+  }
+
+  // Returns true when the run ended on its deadline.
+  function enforceDeadline(now: number): boolean {
+    if (phase.kind === "idle" || now <= phase.until) return false;
+    if (phase.kind === "waiting") {
+      finish("未完成：请把两个 Pika 静止放好，间隔 ≥ 20 cm", "warn");
+    } else {
+      finish(`${phase.axesText}\n${STEP_PROMPT[phase.step]} 超时：没有看到足够的移动`, "warn");
+    }
+    return true;
   }
 
   function axesText(snapshot: PikaSnapshot): string {
@@ -68,14 +85,15 @@ export function initPikaAxisCalibrate(button: HTMLButtonElement, line: HTMLEleme
   function observe(snapshot: PikaSnapshot | undefined) {
     const axesMs = snapshot?.axes?.calibrated_ms ?? null;
     const now = Date.now();
+    // A snapshot without axes must not make the last known axes look new.
+    if (axesMs !== null) lastAxesMs = axesMs;
     if (phase.kind === "waiting") {
-      if (snapshot && axesMs !== null && axesMs !== phase.previous) {
-        phase = { kind: "step", step: "right", baseline: null, until: now + STEP_MS, axesText: axesText(snapshot) };
-      } else if (now > phase.until) {
-        finish("未完成：请把两个 Pika 静止放好，间隔 ≥ 20 cm", "warn");
+      if (!snapshot || axesMs === null || axesMs === phase.previous) {
+        enforceDeadline(now);
+        return;
       }
+      phase = { kind: "step", step: "right", baseline: null, until: now + STEP_MS, axesText: axesText(snapshot) };
     }
-    lastAxesMs = axesMs;
     if (phase.kind !== "step") return;
     const base = snapshot?.base_positions?.[CHECK_SIDE];
     if (!base || base.age_ms > STALE_MS) {
@@ -100,9 +118,7 @@ export function initPikaAxisCalibrate(button: HTMLButtonElement, line: HTMLEleme
       }
       show(`${phase.axesText}\n${STEP_PROMPT[phase.step]} · ${verdict.text}`);
     }
-    if (phase.kind === "step" && now > phase.until) {
-      finish(`${phase.axesText}\n${STEP_PROMPT[phase.step]} 超时：没有看到足够的移动`, "warn");
-    }
+    enforceDeadline(now);
   }
 
   button.addEventListener("click", () => { void run(); });

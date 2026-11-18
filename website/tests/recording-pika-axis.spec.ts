@@ -11,11 +11,11 @@ const side = (name: string) => ({
   command_active: false, command_frame_id: "", command_linear_mps: null, command_angular_radps: null, command_age_ms: null,
 });
 const axes = (ms: number) => ({ calibrated_ms: ms, origin: [0, 0, 0], x: [0, -0.9, 0.44], y: [0, 0.44, 0.9], z: [-1, 0, 0] });
-const frame = (ms: number, right: number[]) => JSON.stringify({
+const frame = (ms: number, right: number[] | null) => JSON.stringify({
   ...baseSnapshot,
   pika: {
     sides: { l: side("l"), r: side("r") }, axes: axes(ms),
-    base_positions: { l: { position_m: [0, -0.15, 0], age_ms: 20 }, r: { position_m: right, age_ms: 20 } },
+    base_positions: { l: { position_m: [0, -0.15, 0], age_ms: 20 }, r: right && { position_m: right, age_ms: 20 } },
   },
 });
 
@@ -94,4 +94,62 @@ test("坐标轴标定 shows a refusal", async ({ page }) => {
   await page.goto("/");
   await page.locator("#pika-axis-calibrate").click();
   await expect(page.locator("#pika-axis-line")).toContainText("录制进行中，不能标定坐标轴");
+});
+
+test("坐标轴标定 waits on Pika 无数据 after new axes, then baselines on the first fresh position", async ({ page }) => {
+  test.setTimeout(30_000);
+  let send: (text: string) => void = () => undefined;
+  await page.routeWebSocket("/ws", (socket) => { send = (text) => socket.send(text); socket.send(frame(1000, [0, 0.0, 0])); });
+  await page.route("**/api/pika/calibrate-axes", (route) => route.fulfill({ json: { ok: true } }));
+  await openWithAxisButton(page);
+  await page.goto("/");
+
+  const line = page.locator("#pika-axis-line");
+  await page.locator("#pika-axis-calibrate").click();
+  await expect(line).toContainText("等待两个 Pika 静止取样");
+  // The recorder dropped the old-frame position when the new axes arrived.
+  send(frame(2000, null));
+  await expect(line).toContainText("① 把右 Pika 向右移约 15 cm · Pika 无数据");
+  send(frame(2000, [0, 0.15, 0]));
+  await expect(line).not.toContainText("Pika 无数据");
+  send(frame(2000, [0, 0.28, 0]));
+  await expect(line).toContainText("② 把右 Pika 向前");
+});
+
+test("坐标轴标定 ignores a snapshot without axes when picking the previous calibration", async ({ page }) => {
+  test.setTimeout(30_000);
+  let send: (text: string) => void = () => undefined;
+  await page.routeWebSocket("/ws", (socket) => { send = (text) => socket.send(text); socket.send(frame(1000, [0, 0.15, 0])); });
+  await page.route("**/api/pika/calibrate-axes", (route) => route.fulfill({ json: { ok: true } }));
+  await openWithAxisButton(page);
+  await page.goto("/");
+
+  const line = page.locator("#pika-axis-line");
+  await expect(page.locator("#pika-axis-calibrate")).toBeVisible({ timeout: 15_000 });
+  send(JSON.stringify(baseSnapshot));
+  await page.locator("#pika-axis-calibrate").click();
+  await expect(line).toContainText("等待两个 Pika 静止取样");
+  send(frame(1000, [0, 0.15, 0]));
+  send(frame(1000, [0, 0.15, 0]));
+  await page.waitForTimeout(300);
+  await expect(line).toContainText("等待两个 Pika 静止取样");
+  send(frame(2000, [0, 0.15, 0]));
+  await expect(line).toContainText("① 把右 Pika 向右移约 15 cm");
+});
+
+test("坐标轴标定 times out waiting for new axes without further snapshots", async ({ page }) => {
+  test.setTimeout(30_000);
+  await page.clock.install();
+  await page.routeWebSocket("/ws", (socket) => socket.send(frame(1000, [0, 0.15, 0])));
+  await page.route("**/api/pika/calibrate-axes", (route) => route.fulfill({ json: { ok: true } }));
+  await openWithAxisButton(page);
+  await page.goto("/");
+
+  const line = page.locator("#pika-axis-line");
+  await page.locator("#pika-axis-calibrate").click();
+  await expect(line).toContainText("等待两个 Pika 静止取样");
+  await page.clock.fastForward(21_000);
+  await expect(line).toContainText("未完成：请把两个 Pika 静止放好，间隔 ≥ 20 cm");
+  await expect(line).toHaveAttribute("data-tone", "warn");
+  await expect(page.locator("#pika-axis-calibrate")).toBeEnabled();
 });

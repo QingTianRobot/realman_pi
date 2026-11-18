@@ -64,6 +64,6 @@ class PikaAxesCache:
         for side in self._sides:
             entry = self._positions.get(side)
             positions[side] = None if entry is None else {
-                "position_m": list(entry[0]), "age_ms": int((now_ns - entry[1]) / 1e6),
+                "position_m": list(entry[0]), "age_ms": max(0, int((now_ns - entry[1]) / 1e6)),
             }
         return {"axes": dict(self._axes) if self._axes else None, "base_positions": positions}

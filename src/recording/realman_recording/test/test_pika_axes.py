@@ -48,3 +48,9 @@ def test_non_finite_position_is_ignored():
     cache = PikaAxesCache(["r"])
     cache.update_position("r", position=(math.inf, 0, 0), received_ns=5)
     assert cache.snapshot(10)["base_positions"]["r"] is None
+
+
+def test_position_received_after_the_snapshot_clock_has_zero_age():
+    cache = PikaAxesCache(["r"])
+    cache.update_position("r", position=(0.0, 0.0, 0.0), received_ns=2_000_000_000)
+    assert cache.snapshot(1_990_000_000)["base_positions"]["r"]["age_ms"] == 0

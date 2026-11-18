@@ -326,6 +326,32 @@ Pika 主机上的 `pika_process_helper` `POST /recalibrate`，在同一把锁里
 
 **恢复旧标定**：在 Pika 主机上先停栈，再把某个 `config.json.bak-*` 改回 `config.json`，然后启动。
 
+## 坐标轴标定（:8770 一键）
+
+**何时用**：Pika 遥操作时机械臂 Z 方向对、X/Y 反了或转了个角度。mapper 的 Pika 基准不是固定的：
+它在启动后（或本按钮之后）第一次两个 Pika 都静止时取一次快照——Z = 重力反方向（上），Y = 左 Pika → 右 Pika
+的水平方向，X = Y × Z——然后冻结，并直接当作每条臂的 `base_link` 方向使用。机械臂这边 l→r 是 +Y、
+工作区在 −X，所以快照时必须：人站在机械臂后方面向工作区，左 Pika 在左、右 Pika 在右。放反时 X、Y
+同时反向，Z 不变。2026-11-18 的「X/Y 反了」即此原因。
+
+**按钮做什么**：「Pika 运动 3D」面板的 **坐标轴标定** 调 `POST /api/pika/calibrate-axes` → helper
+`POST /calibrate_axes` → mapper 服务 `/pika_realman_mapper/calibrate_base`，清掉当前基准；mapper 随后按
+原规则（静止 10 帧、水平间隔 ≥ 10 cm）重新取样，并发布 `/pika_base/calibration`。页面最多等 20 s，显示
+标定时间与 X/Y/Z，然后引导校验：
+
+1. 把右 Pika 向右移约 15 cm：dY ≥ +0.10 m 通过，≤ −0.10 m 判「Y 反了」。
+2. 把右 Pika 向前（工作区方向）移约 15 cm：dX ≤ −0.10 m 通过，≥ +0.10 m 判「X 反了」。
+
+每步最多 30 s；位置来自 `/pika_base/position_r`（10 Hz，超过 1 s 未更新显示「Pika 无数据」）。新基准就绪时页面会丢弃旧基准下的位置，所以第 ① 步开始时可能短暂显示「Pika 无数据」，收到新位置后即开始。
+
+- 录制进行中或任一侧 Pika 速度指令在发时拒绝（409）；任一侧 Pika 会话已开启时 mapper 也拒绝。
+- 新基准就绪前 mapper 不会开启会话，不会用旧基准发指令。
+- 与 **重标定** 的区别：重标定重启 Pika 栈并让 libsurvive 重新求解基站（解决 STALE / NO DATA）；
+  坐标轴标定不重启任何进程，只重新取 Pika→机械臂的方向。
+- 启用条件：helper 配置 `calibrate_axes`（`config/docker/pika_helper.json`）；`config/ros/recording.yaml`
+  设置 `pika_helper_url` 与 `pika_axes_calibration_topic`；Pika 主机的 domain_bridge 转发
+  `/pika_base/calibration`（reliable + transient_local）与 `/pika_base/position_{l,r}`（best_effort）。
+
 ## 链路与已知问题
 
 以下是 2026-10-08 至 10-10 在生产机上排查 Pika 速度控制时的**现场记录**（实测数据，不是契约）。

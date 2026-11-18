@@ -12,10 +12,11 @@ class _NullLogger:
         pass
 
 
-def _server(recalibrate=None, helper_status=None):
+def _server(recalibrate=None, helper_status=None, calibrate_axes=None):
     server = object.__new__(RecordingWebServer)
     server._pika_recalibrate = recalibrate
     server._pika_helper_status = helper_status
+    server._pika_calibrate_axes = calibrate_axes
     server._logger = _NullLogger()
     return server
 
@@ -26,6 +27,7 @@ def _app(server):
     app = web.Application()
     app.router.add_post("/api/pika/recalibrate", server._pika_recalibrate_route)
     app.router.add_get("/api/pika/helper", server._pika_helper_route)
+    app.router.add_post("/api/pika/calibrate-axes", server._pika_calibrate_axes_route)
     return app
 
 
@@ -73,3 +75,23 @@ def test_helper_status_routes():
     _status, body = _request(_app(_server(helper_status=lambda: (0, {"ok": False, "error": "x"}))),
                              "get", "/api/pika/helper")
     assert body["reachable"] is False
+
+
+def test_calibrate_axes_passes_status_and_body_through_off_the_loop():
+    pytest.importorskip("aiohttp")
+    seen = {}
+
+    def calibrate_axes():
+        seen["thread"] = threading.current_thread().name
+        return 409, {"ok": False, "error": "录制进行中，不能标定坐标轴"}
+
+    status, body = _request(_app(_server(calibrate_axes=calibrate_axes)), "post", "/api/pika/calibrate-axes")
+    assert (status, body["error"]) == (409, "录制进行中，不能标定坐标轴")
+    assert seen["thread"] != threading.main_thread().name
+
+
+def test_calibrate_axes_not_configured_is_404():
+    pytest.importorskip("aiohttp")
+    status, body = _request(_app(_server()), "post", "/api/pika/calibrate-axes")
+    assert status == 404
+    assert body["ok"] is False

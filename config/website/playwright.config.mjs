@@ -14,7 +14,7 @@ export default defineConfig({
   // The browser action console has its own Vite server and configuration.
   // The recording replay UI is a different app (Vite on :4175) with its own config in config/recording/.
   // The training console runs against its own backend (config/training/playwright.config.mjs).
-  testIgnore: ["web-control/**", "recording-replay.spec.ts", "training-console/**"],
+  testIgnore: ["web-control/**", "recording-replay.spec.ts", "recording-pika-axis.spec.ts", "training-console/**"],
   outputDir: resolve(websiteDirectory, "test-results"),
   fullyParallel: false,
   workers: 1,

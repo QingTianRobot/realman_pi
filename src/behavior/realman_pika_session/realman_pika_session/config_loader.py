@@ -26,6 +26,8 @@ class EpisodeConfig:
     restart_timeout_sec: float = 150.0
     # arm namespace -> gripper device name; homing opens these grippers (an empty mapping opens none).
     home_open_grippers: dict[str, str] = field(default_factory=dict)
+    # The arms home only after these grippers answered their open call, or after this long without an answer.
+    home_open_timeout_sec: float = 5.0
 
 
 def _read(path: Path) -> dict:
@@ -100,6 +102,7 @@ def load_episode_config(path: Path) -> EpisodeConfig:
         required_mode=required_mode,
         keyboard_stale_sec=_positive(path, doc, "keyboard_stale_sec"),
         home_open_grippers=_grippers(path, doc),
+        home_open_timeout_sec=_optional_positive(path, doc, "home_open_timeout_sec", 5.0),
         restart_off_mode=off_mode,
         restart_off_timeout_sec=_optional_positive(path, doc, "restart_off_timeout_sec", 10.0),
         restart_timeout_sec=_optional_positive(path, doc, "restart_timeout_sec", 150.0),

@@ -285,7 +285,7 @@ class RecordingWebBridgeNode(Node):
         )
 
     def _pika_calibrate_axes(self) -> tuple[int, dict[str, Any]]:
-        """Runs on the aiohttp worker thread; the helper's own timeout bounds it."""
+        """Runs on the aiohttp worker thread; blocks only it for up to pika_helper_timeout_sec."""
         return calibrate_axes(
             self._pika_helper_url, self._pika_helper_timeout_sec,
             self._recording_status.get("state"), self._pika.snapshot(time.monotonic_ns()),

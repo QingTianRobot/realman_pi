@@ -4,7 +4,8 @@ import pytest
 from realman_recording.pika_axis_calibration import calibrate_axes
 from realman_recording.pika_recalibrate import BUSY_RECORDING_STATES
 
-IDLE_PIKA = {"sides": {"l": {"command_active": False}, "r": {"command_active": False}}}
+IDLE_PIKA = {"sides": {"l": {"state": "live", "command_active": False},
+                       "r": {"state": "live", "command_active": False}}}
 URL = "http://127.0.0.1:8783"
 
 
@@ -31,6 +32,25 @@ def test_active_pika_command_is_refused():
     pika = {"sides": {"l": {"command_active": True}, "r": {"command_active": True}}}
     status, body = calibrate_axes(URL, 20.0, 0, pika, call=calls)
     assert (status, body["error"]) == (409, "Pika 速度指令进行中（l、r），不能标定坐标轴")
+    assert calls.calls == []
+
+
+@pytest.mark.parametrize(("sides", "named"), [
+    ({"l": {"state": "stale", "command_active": False}, "r": {"state": "live", "command_active": False}}, "l"),
+    ({"l": {"state": "no_data", "command_active": False}, "r": {"state": "stale", "command_active": False}}, "l、r"),
+    ({}, "无数据"),
+])
+def test_pika_not_all_live_is_refused(sides, named):
+    calls = _Calls((200, {"ok": True}))
+    status, body = calibrate_axes(URL, 20.0, 0, {"sides": sides}, call=calls)
+    assert (status, body["error"]) == (409, f"Pika 未全部在线（{named}），不能标定坐标轴")
+    assert calls.calls == []
+
+
+def test_missing_snapshot_is_refused():
+    calls = _Calls((200, {"ok": True}))
+    status, body = calibrate_axes(URL, 20.0, 0, None, call=calls)
+    assert (status, body["error"]) == (409, "Pika 未全部在线（无数据），不能标定坐标轴")
     assert calls.calls == []
 
 

@@ -18,5 +18,11 @@ def calibrate_axes(helper_url: str, timeout_sec: float, recording_state: Any,
     refused = refusal(recording_state, pika_snapshot, "标定坐标轴")
     if refused is not None:
         return refused
+    sides = (pika_snapshot or {}).get("sides") or {}
+    offline = sorted(side for side, data in sides.items()
+                     if not isinstance(data, Mapping) or data.get("state") != "live")
+    if offline or not sides:
+        named = "、".join(offline) if sides else "无数据"
+        return 409, {"ok": False, "error": f"Pika 未全部在线（{named}），不能标定坐标轴"}
     status, payload = call(helper_url, "calibrate_axes", timeout_sec)
     return helper_answer(status, payload)

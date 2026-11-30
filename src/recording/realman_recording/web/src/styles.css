@@ -149,7 +149,8 @@ h4 { margin: 0; }
 
 /* Pika tracker window beside the three-arm 3D view. */
 .pika-panel .grid-stack-item-content { overflow: hidden; }
-.pika-head { display: flex; align-items: center; gap: 10px; }
+.pika-head { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px 10px; }
+.pika-head .button { white-space: nowrap; }
 .pika-empty { position: absolute; inset: 0; display: grid; place-content: center; gap: 4px; padding: 18px; text-align: center; color: var(--text-2); font-size: 12px; line-height: 1.6; background: oklch(0.975 0.006 var(--hue) / 0.9); pointer-events: none; }
 .pika-empty[hidden] { display: none; }
 .pika-empty b { color: var(--warn); font-size: 13px; }
@@ -159,6 +160,7 @@ h4 { margin: 0; }
 .pika-recal[hidden] { display: none; }
 .pika-recal[data-tone="ok"] { color: var(--ok); }
 .pika-recal[data-tone="warn"] { color: var(--warn); }
+#pika-axis-line { white-space: pre-line; }
 .pika-card { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 8px 10px; border: 1px solid var(--line); border-left: 3px solid var(--pika-color); border-radius: 10px; background: var(--card-sub); color: var(--text-3); font: 11px/1.45 var(--mono); }
 .pika-card h4 { display: flex; justify-content: space-between; margin: 0 0 3px; color: var(--text); font: 600 12px Inter, system-ui, sans-serif; }
 .pika-card h4 span { color: var(--text-3); font: 700 10px var(--mono); }

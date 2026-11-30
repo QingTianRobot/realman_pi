@@ -16,5 +16,6 @@
     "serial_gripper_imu"
   ],
   "leftover_grace_sec": 5,
-  "libsurvive_config": "~/.config/libsurvive/config.json"
+  "libsurvive_config": "~/.config/libsurvive/config.json",
+  "calibrate_axes": ["bash", "-c", "source /opt/ros/humble/setup.bash && source ~/pika_teleop_ws/install/setup.bash && ROS_DOMAIN_ID=75 RMW_IMPLEMENTATION=rmw_fastrtps_cpp FASTRTPS_DEFAULT_PROFILES_FILE=$HOME/pika_teleop_ws/fastdds_enine.xml timeout 10 ros2 service call /pika_realman_mapper/calibrate_base std_srvs/srv/Trigger"]
 }

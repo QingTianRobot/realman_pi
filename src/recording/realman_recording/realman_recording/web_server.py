@@ -99,6 +99,7 @@ class RecordingWebServer:
         export_all: Callable[[], dict[str, Any]] | None = None,
         quality_reasons: tuple[QualityReason, ...] = (),
         pika_recalibrate: Callable[[], tuple[int, dict[str, Any]]] | None = None,
+        pika_calibrate_axes: Callable[[], tuple[int, dict[str, Any]]] | None = None,
         pika_helper_status: Callable[[], tuple[int, dict[str, Any]]] | None = None,
     ) -> None:
         self._bind_host = bind_host
@@ -113,6 +114,7 @@ class RecordingWebServer:
         self._export_all = export_all
         self._quality_reasons = tuple(quality_reasons)
         self._pika_recalibrate = pika_recalibrate
+        self._pika_calibrate_axes = pika_calibrate_axes
         self._pika_helper_status = pika_helper_status
         self._logger = logger
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -261,6 +263,7 @@ class RecordingWebServer:
         app.router.add_get("/api/lerobot/{session_id}/subtasks", self._lerobot_subtasks)
         app.router.add_post("/api/lerobot/{session_id}/subtasks", self._lerobot_subtasks_update)
         app.router.add_post("/api/pika/recalibrate", self._pika_recalibrate_route)
+        app.router.add_post("/api/pika/calibrate-axes", self._pika_calibrate_axes_route)
         app.router.add_get("/api/pika/helper", self._pika_helper_route)
         app.router.add_get("/models/{path:.*}", self._model_asset)
         app.router.add_get("/{path:.*}", self._static_asset)
@@ -611,6 +614,16 @@ class RecordingWebServer:
         status, payload = await asyncio.to_thread(self._pika_recalibrate)
         if status != 200:
             self._logger.warning(f"Pika recalibrate refused/failed ({status}): {payload.get('error')}")
+        return web.json_response(payload, status=status)
+
+    async def _pika_calibrate_axes_route(self, _request: Any) -> Any:
+        """Ask the Pika mapper (via the host helper) to re-capture its base axes."""
+        from aiohttp import web
+        if self._pika_calibrate_axes is None:
+            return web.json_response({"ok": False, "error": "Pika 坐标轴标定未配置"}, status=404)
+        status, payload = await asyncio.to_thread(self._pika_calibrate_axes)
+        if status != 200:
+            self._logger.warning(f"Pika axis calibration refused/failed ({status}): {payload.get('error')}")
         return web.json_response(payload, status=status)
 
     async def _pika_helper_route(self, _request: Any) -> Any:

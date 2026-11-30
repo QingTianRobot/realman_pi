@@ -19,7 +19,7 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.clock import Clock, ClockType
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
-from geometry_msgs.msg import PoseStamped, TwistStamped
+from geometry_msgs.msg import PointStamped, PoseStamped, TwistStamped
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import Bool, Float64, Int32, String
@@ -32,6 +32,8 @@ from realman_recording_msgs.srv import ManageRecording
 from .camera_rate import CameraRateTracker, expected_fps_by_camera
 from .camera_workers import LatestFramePreview, PreviewFrame, downscale_jpeg, image_to_jpeg, load_camera_sources
 from .layout_manifest import build_recording_manifest
+from .pika_axes import PikaAxesCache
+from .pika_axis_calibration import calibrate_axes
 from .pika_motion import PikaMotionCache
 from .pika_recalibrate import call_helper, recalibrate, validate_helper_url
 from .quality_events import load_quality_reasons
@@ -86,6 +88,9 @@ class RecordingWebBridgeNode(Node):
         self.declare_parameter("pika_sides", [""])
         self.declare_parameter("pika_pose_topics", [""])
         self.declare_parameter("pika_command_velocity_topics", [""])
+        # Mapper Pika base axes for the :8770 坐标轴标定 button; "" hides it.
+        self.declare_parameter("pika_axes_calibration_topic", "")
+        self.declare_parameter("pika_base_position_topics", [""])
         # Host pika_process_helper reached over a loopback tunnel; "" hides the :8770 重标定 button.
         self.declare_parameter("pika_helper_url", "")
         self.declare_parameter("pika_helper_timeout_sec", 90.0)
@@ -180,6 +185,9 @@ class RecordingWebBridgeNode(Node):
             self.get_parameter("pika_command_velocity_topics").value,
         )
         self._register_pika_subscriptions()
+        self._pika_axes = PikaAxesCache(self.get_parameter("pika_sides").value)
+        self._pika_axes_topic = str(self.get_parameter("pika_axes_calibration_topic").value)
+        self._register_pika_axes_subscriptions()
         self.create_subscription(
             RecordingStatus, "recording/status", self._recording_status_message,
             10, callback_group=self._callback_group,
@@ -190,6 +198,7 @@ class RecordingWebBridgeNode(Node):
         if self._pika_helper_timeout_sec <= 0.0:
             raise ValueError("pika_helper_timeout_sec must be positive")
         self._manifest["pika_recalibrate"] = bool(self._pika_helper_url)
+        self._manifest["pika_axis_calibration"] = bool(self._pika_helper_url and self._pika_axes_topic)
         self._recording_client = self.create_client(ManageRecording, "/recording/manage")
         try:
             quality_reasons = load_quality_reasons(str(self.get_parameter("quality_reasons_path").value))
@@ -208,6 +217,7 @@ class RecordingWebBridgeNode(Node):
             export_all=self._export_all,
             quality_reasons=quality_reasons,
             pika_recalibrate=self._pika_recalibrate if self._pika_helper_url else None,
+            pika_calibrate_axes=self._pika_calibrate_axes if self._manifest["pika_axis_calibration"] else None,
             pika_helper_status=self._pika_helper_status if self._pika_helper_url else None,
         )
         self._server.start()
@@ -270,6 +280,13 @@ class RecordingWebBridgeNode(Node):
     def _pika_recalibrate(self) -> tuple[int, dict[str, Any]]:
         """Runs on the aiohttp worker thread; blocks only it for up to pika_helper_timeout_sec."""
         return recalibrate(
+            self._pika_helper_url, self._pika_helper_timeout_sec,
+            self._recording_status.get("state"), self._pika.snapshot(time.monotonic_ns()),
+        )
+
+    def _pika_calibrate_axes(self) -> tuple[int, dict[str, Any]]:
+        """Runs on the aiohttp worker thread; blocks only it for up to pika_helper_timeout_sec."""
+        return calibrate_axes(
             self._pika_helper_url, self._pika_helper_timeout_sec,
             self._recording_status.get("state"), self._pika.snapshot(time.monotonic_ns()),
         )
@@ -376,6 +393,35 @@ class RecordingWebBridgeNode(Node):
                     qos_profile_sensor_data, callback_group=self._callback_group,
                 )
 
+    def _register_pika_axes_subscriptions(self) -> None:
+        if not self._pika_axes_topic:
+            return
+        latched = QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
+                             durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(PoseStamped, self._pika_axes_topic, self._pika_axes_message,
+                                 latched, callback_group=self._callback_group)
+        sides = [str(side) for side in self.get_parameter("pika_sides").value if str(side)]
+        topics = [str(topic) for topic in self.get_parameter("pika_base_position_topics").value if str(topic)]
+        if len(topics) != len(sides):
+            raise ValueError("pika_base_position_topics must match pika_sides length")
+        for side, topic in zip(sides, topics):
+            self.create_subscription(
+                PointStamped, topic,
+                lambda message, selected=side: self._pika_axes.update_position(
+                    selected, position=(message.point.x, message.point.y, message.point.z),
+                    received_ns=time.monotonic_ns()),
+                qos_profile_sensor_data, callback_group=self._callback_group,
+            )
+
+    def _pika_axes_message(self, message: PoseStamped) -> None:
+        stamp = message.header.stamp
+        position, orientation = message.pose.position, message.pose.orientation
+        self._pika_axes.update_calibration(
+            stamp_ms=int(stamp.sec) * 1000 + int(stamp.nanosec) // 1_000_000,
+            origin=(position.x, position.y, position.z),
+            orientation_xyzw=(orientation.x, orientation.y, orientation.z, orientation.w),
+        )
+
     def _pika_pose(self, side: str, message: PoseStamped) -> None:
         position, orientation = message.pose.position, message.pose.orientation
         self._pika.update_pose(
@@ -455,6 +501,7 @@ class RecordingWebBridgeNode(Node):
                 if source.camera_id in self._preview_frames else 0
                 for source in self._camera_sources
             }
+        pika_now_ns = time.monotonic_ns()
         self._server.send_snapshot(
             {
                 "type": "recording_snapshot",
@@ -474,7 +521,7 @@ class RecordingWebBridgeNode(Node):
                 # Rates exist only while the preview subscribes to the image topics.
                 "camera_stats_enabled": self._preview_worker is not None,
                 "camera_stats": self._camera_stats(),
-                "pika": self._pika.snapshot(time.monotonic_ns()),
+                "pika": {**self._pika.snapshot(pika_now_ns), **self._pika_axes.snapshot(pika_now_ns)},
             }
         )
 

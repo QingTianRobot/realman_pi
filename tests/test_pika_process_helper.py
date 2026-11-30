@@ -520,5 +520,102 @@ class RecalibrateHttpTest(unittest.TestCase):
         self.assertEqual((status, payload["error"]), (404, "recalibrate not configured"))
 
 
+CALIBRATE_ARGV = ["bash", "-lc", "ros2 service call /pika_realman_mapper/calibrate_base std_srvs/srv/Trigger"]
+
+
+class FakeCalibrateRunner(FakeTmux):
+    """FakeTmux plus a scripted answer for the calibrate_axes argv."""
+
+    def __init__(self, answer=(0, "response:\nstd_srvs.srv.Trigger_Response(success=True, message='started')"), **kwargs):
+        super().__init__(**kwargs)
+        self.answer = answer
+
+    def __call__(self, command, timeout_sec):
+        if list(command) == CALIBRATE_ARGV:
+            self.calls.append(list(command))
+            return self.answer
+        return super().__call__(command, timeout_sec)
+
+
+def make_axes(runner):
+    config = {**CONFIG, "calibrate_axes": CALIBRATE_ARGV}
+    return helper.PikaProcess(config, runner=runner, sleep=FakeSleep(), home="/home/op")
+
+
+class CalibrateAxesTest(unittest.TestCase):
+    def test_runs_the_configured_argv_when_the_stack_runs(self):
+        runner = FakeCalibrateRunner(running=True)
+        result = make_axes(runner).calibrate_axes()
+        self.assertEqual((result["ok"], result["action"]), (True, "calibrate_axes"))
+        self.assertIn(CALIBRATE_ARGV, runner.calls)
+
+    def test_stack_not_running_fails_without_calling(self):
+        runner = FakeCalibrateRunner(running=False)
+        with self.assertRaises(helper.ActionFailed) as caught:
+            make_axes(runner).calibrate_axes()
+        self.assertNotIn(CALIBRATE_ARGV, runner.calls)
+        self.assertTrue(any("Pika stack is not running" in line for line in caught.exception.output_tail))
+
+    def test_mapper_refusal_is_a_failure_with_its_text(self):
+        refusal = "std_srvs.srv.Trigger_Response(success=False, message='Pika 会话进行中（left），不能标定')"
+        runner = FakeCalibrateRunner(running=True, answer=(0, refusal))
+        with self.assertRaises(helper.ActionFailed) as caught:
+            make_axes(runner).calibrate_axes()
+        self.assertTrue(any("Pika 会话进行中（left），不能标定" in line for line in caught.exception.output_tail))
+
+    def test_command_timeout_is_a_failure(self):
+        runner = FakeCalibrateRunner(running=True, answer=(124, "waiting for service to become available...\ntimed out"))
+        with self.assertRaises(helper.ActionFailed):
+            make_axes(runner).calibrate_axes()
+
+    def test_not_configured(self):
+        with self.assertRaises(helper.NotConfigured):
+            make(FakeTmux(running=True)).calibrate_axes()
+
+    def test_config_validation(self):
+        for broken in ([], "ros2 service call", [""], [5]):
+            with self.assertRaises(ValueError):
+                helper.validate_config({**CONFIG, "calibrate_axes": broken})
+        helper.validate_config({**CONFIG, "calibrate_axes": CALIBRATE_ARGV})
+
+    def test_repo_config_enables_calibrate_axes(self):
+        config = helper.load_config(ROOT / "config/docker/pika_helper.json")
+        self.assertIn("/pika_realman_mapper/calibrate_base", " ".join(config["calibrate_axes"]))
+
+
+class CalibrateAxesHttpTest(unittest.TestCase):
+    def setUp(self):
+        self.servers = []
+        self.with_key = self._serve(make_axes(FakeCalibrateRunner(running=True)))
+        self.without_key = self._serve(make(FakeTmux(running=True)))
+
+    def _serve(self, process):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), helper.make_handler(process))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.servers.append(server)
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    def tearDown(self):
+        for server in self.servers:
+            server.shutdown()
+            server.server_close()
+
+    def post(self, base, path):
+        request = Request(base + path, data=b"{}", method="POST")
+        try:
+            with urlopen(request, timeout=5) as response:
+                return response.status, json.loads(response.read())
+        except HTTPError as error:
+            return error.code, json.loads(error.read())
+
+    def test_route(self):
+        status, payload = self.post(self.with_key, "/calibrate_axes")
+        self.assertEqual((status, payload["ok"], payload["action"]), (200, True, "calibrate_axes"))
+
+    def test_route_without_config_is_404(self):
+        status, payload = self.post(self.without_key, "/calibrate_axes")
+        self.assertEqual((status, payload["error"]), (404, "calibrate_axes not configured"))
+
+
 if __name__ == "__main__":
     unittest.main()

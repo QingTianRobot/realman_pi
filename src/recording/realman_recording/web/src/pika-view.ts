@@ -20,7 +20,13 @@ export type PikaSide = {
   command_angular_radps: number[] | null;
   command_age_ms: number | null;
 };
-export type PikaSnapshot = { sides: Record<string, PikaSide> };
+export type PikaAxes = { calibrated_ms: number; origin: number[]; x: number[]; y: number[]; z: number[] };
+export type PikaBasePosition = { position_m: number[]; age_ms: number } | null;
+export type PikaSnapshot = {
+  sides: Record<string, PikaSide>;
+  axes?: PikaAxes | null;
+  base_positions?: Record<string, PikaBasePosition>;
+};
 
 const SIDE_COLORS: Record<string, number> = { l: 0x3e7bd6, r: 0xd98a2b };
 const SIDE_LABELS: Record<string, string> = { l: "左 Pika", r: "右 Pika" };

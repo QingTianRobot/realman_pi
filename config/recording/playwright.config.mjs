@@ -9,7 +9,7 @@ const { defineConfig, devices } = requireFromWebsite("@playwright/test");
 
 export default defineConfig({
   testDir: resolve(websiteDirectory, "tests"),
-  testMatch: "recording-replay.spec.ts",
+  testMatch: ["recording-replay.spec.ts", "recording-pika-axis.spec.ts"],
   outputDir: resolve(websiteDirectory, "test-results/recording"),
   workers: 1,
   reporter: "list",

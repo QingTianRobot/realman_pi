@@ -9,6 +9,9 @@ HTTP request never carries a command. Only one action runs at a time.
 `POST /recalibrate` (only when `libsurvive_config` is set) stops the stack,
 renames the libsurvive calibration to `<name>.bak-<timestamp>` and starts again,
 so libsurvive re-solves the base stations (the :8770 重标定 button).
+`POST /calibrate_axes` (only when `calibrate_axes` is set) runs that argv, which
+asks the running mapper to re-capture its Pika base axes (the :8770 坐标轴标定
+button). It succeeds only if the argv exits 0 and prints `success=True`.
 
 Leftover processes: the Pika stack runs the official launch in its own process
 group (pika_teleop's official_stack_supervisor), outside the tmux session. If
@@ -47,6 +50,8 @@ LEFTOVER_TERM_WAIT_SEC = 1.0
 # `tmux has-session` exits 1 when the session is missing; any other non-zero exit
 # (124 timeout, 127 no tmux, ...) is no answer about the session.
 NOT_RUNNING_EXIT = 1
+# `ros2 service call` prints the Trigger response; the mapper's verdict is in it.
+CALIBRATE_SUCCESS_MARK = "success=True"
 
 Runner = Callable[[Sequence[str], float], tuple[int, str]]
 # (pid, process group id, argv) of one process of the helper's user.
@@ -103,6 +108,10 @@ def validate_config(document: Any) -> dict[str, Any]:
         if (not isinstance(path, str) or not (path.startswith("/") or path.startswith("~/"))
                 or not path.endswith(".json")):
             raise ValueError("libsurvive_config must be an absolute or ~/ path to a .json file")
+    if "calibrate_axes" in document:
+        command = document["calibrate_axes"]
+        if not isinstance(command, list) or not command or not all(isinstance(part, str) and part for part in command):
+            raise ValueError("calibrate_axes must be a non-empty argv list of strings")
     return document
 
 
@@ -200,6 +209,10 @@ class PikaProcess:
         calibration = config.get("libsurvive_config")
         self.calibration_path = (
             Path(home + calibration[1:] if calibration.startswith("~/") else calibration) if calibration else None
+        )
+        axes = config.get("calibrate_axes")
+        self.calibrate_axes_command = (
+            [home + part[1:] if part.startswith("~/") else part for part in axes] if axes else None
         )
         self._lock = threading.Lock()
         self._busy: str | None = None
@@ -360,6 +373,21 @@ class PikaProcess:
             raise NotConfigured("recalibrate not configured")
         return self._guarded("recalibrate", self._recalibrate_locked)
 
+    def _calibrate_axes_locked(self) -> tuple[int, str]:
+        if not self._running():
+            return 1, "not calibrated: Pika stack is not running"
+        assert self.calibrate_axes_command is not None
+        exit_code, output = self._runner(self.calibrate_axes_command, self.timeout_sec)
+        if exit_code == 0 and CALIBRATE_SUCCESS_MARK not in output:
+            return 1, output
+        return exit_code, output
+
+    def calibrate_axes(self) -> dict[str, Any]:
+        """Ask the running mapper to re-capture its Pika base axes."""
+        if self.calibrate_axes_command is None:
+            raise NotConfigured("calibrate_axes not configured")
+        return self._guarded("calibrate_axes", self._calibrate_axes_locked)
+
     def _finish_quietly(self) -> None:
         with self._lock:
             self._busy = None
@@ -399,7 +427,8 @@ def make_handler(process: PikaProcess) -> type[BaseHTTPRequestHandler]:
                 self._reply(404, {"ok": False, "error": "not found"})
 
         def do_POST(self) -> None:  # noqa: N802 - http.server API
-            actions = {"/start": process.start, "/stop": process.stop, "/recalibrate": process.recalibrate}
+            actions = {"/start": process.start, "/stop": process.stop, "/recalibrate": process.recalibrate,
+                       "/calibrate_axes": process.calibrate_axes}
             action = actions.get(self.path)
             if action is None:
                 self._reply(404, {"ok": False, "error": "not found"})

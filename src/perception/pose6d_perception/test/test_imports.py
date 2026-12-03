@@ -18,6 +18,7 @@ import pytest
         "suction_screening",
         "selection",
         "config",
+        "vision",
     ],
 )
 def test_all_modules_import(module_name):

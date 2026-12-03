@@ -20,6 +20,7 @@ import pytest
         "config",
         "vision",
         "ik",
+        "capture",
     ],
 )
 def test_all_modules_import(module_name):

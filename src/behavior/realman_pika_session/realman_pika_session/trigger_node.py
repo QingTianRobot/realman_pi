@@ -1,4 +1,4 @@
-"""ROS shell around EpisodeMachine: keyboard edges -> recording START/STOP -> Pika branch restart (home)."""
+"""ROS shell around EpisodeMachine: keyboard edges -> recording START/STOP -> open grippers -> Pika branch restart (home)."""
 from __future__ import annotations
 
 import json
@@ -59,11 +59,14 @@ class TriggerNode(Node):
             episode_config.required_mode, episode_config.restart_off_mode,
             episode_config.restart_off_timeout_sec, episode_config.restart_timeout_sec,
         )
-        # Homing also releases the grippers (gripper_ros2 /<name>/open); arms that are not homed keep theirs.
+        # Homing first releases the grippers (gripper_ros2 /<name>/open); arms that are not homed keep theirs.
         self._gripper_open = {
             arm: self.create_client(Trigger, f"/{name}/open")
             for arm, name in episode_config.home_open_grippers.items() if arm in home_pose
         }
+        # Arms whose gripper open is still unanswered and the deadline after which the arms home anyway;
+        # None while no homing waits for the grippers.
+        self._gripper_wait: tuple[set[str], float] | None = None
         self._pending_call = None  # (kind, future, deadline)
         # START calls that timed out: a late success means the recorder did start, so that session is stopped.
         self._orphan_start_futures: set = set()
@@ -144,6 +147,11 @@ class TriggerNode(Node):
             else:
                 future.cancel()
             self._service_result(kind, False, "", "recording service timed out")
+        if self._gripper_wait is not None and now > self._gripper_wait[1]:
+            waiting = ",".join(sorted(self._gripper_wait[0]))
+            self.get_logger().warning(
+                f"gripper open of /{waiting} not answered within {self._config.home_open_timeout_sec:g} s: homing anyway")
+            self._begin_restart()
         self._run_restart(self._restart.tick(now))
         self._check_mode_publisher()
         self._apply(self._machine.tick(now))  # _apply always publishes (on change or once a second)
@@ -154,13 +162,24 @@ class TriggerNode(Node):
             if action.kind in ("start", "stop"):
                 self._call_recording(action.kind)
             elif action.kind == "restart":
-                for arm in action.arms:
-                    self._open_gripper(arm)
-                self.get_logger().info(
-                    f"restarting {self._config.required_mode}: {self._config.restart_off_mode} first, "
-                    "then its entry MoveJ homes the arms")
-                self._run_restart(self._restart.start(time.monotonic()))
+                self._open_grippers_then_restart(action.arms)
         self._publish_state()
+
+    def _open_grippers_then_restart(self, arms) -> None:
+        """Open the homed arms' grippers and home once every open call answered (or timed out)."""
+        waiting = {arm for arm in arms if self._open_gripper(arm)}
+        if not waiting:
+            self._begin_restart()
+            return
+        self.get_logger().info(f"homing waits for the gripper open of /{','.join(sorted(waiting))}")
+        self._gripper_wait = (waiting, time.monotonic() + self._config.home_open_timeout_sec)
+
+    def _begin_restart(self) -> None:
+        self._gripper_wait = None
+        self.get_logger().info(
+            f"restarting {self._config.required_mode}: {self._config.restart_off_mode} first, "
+            "then its entry MoveJ homes the arms")
+        self._run_restart(self._restart.start(time.monotonic()))
 
     def _call_recording(self, kind: str) -> None:
         request = ManageRecording.Request()
@@ -244,26 +263,36 @@ class TriggerNode(Node):
         else:
             self._apply(self._machine.on_stop_result(success, message, now))
 
-    def _open_gripper(self, arm: str) -> None:
-        """Release the gripper while the arm homes; a failure is logged and never blocks the homing."""
+    def _open_gripper(self, arm: str) -> bool:
+        """Send the gripper open; True if a call is on its way (the homing then waits for its answer).
+
+        gripper_ros2 answers /open once the jaws reached the open position. A failure is logged and
+        never blocks the homing.
+        """
         client = self._gripper_open.get(arm)
         if client is None:
-            return
+            return False
         if not client.service_is_ready():
             self.get_logger().warning(f"not opening gripper of /{arm}: {client.srv_name} is not available")
-            return
+            return False
         self.get_logger().info(f"opening gripper of /{arm} ({client.srv_name})")
         client.call_async(Trigger.Request()).add_done_callback(
             lambda done, arm=arm: self._on_gripper_open_done(arm, done))
+        return True
 
     def _on_gripper_open_done(self, arm: str, future) -> None:
         if future.cancelled() or future.exception() is not None:
             self.get_logger().warning(f"opening gripper of /{arm} failed: {future.exception()}")
-            return
-        response = future.result()
-        self._log_outcome(
-            response.success, f"gripper of /{arm} {'opened' if response.success else 'open failed'}: {response.message}",
-            "warning")
+        else:
+            response = future.result()
+            self._log_outcome(
+                response.success,
+                f"gripper of /{arm} {'opened' if response.success else 'open failed'}: {response.message}", "warning")
+        if self._gripper_wait is None or arm not in self._gripper_wait[0]:
+            return  # answered after the timeout: the arms already home
+        self._gripper_wait[0].discard(arm)
+        if not self._gripper_wait[0]:
+            self._begin_restart()
 
     def _run_restart(self, effects: list[Effect]) -> None:
         for effect in effects:

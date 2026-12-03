@@ -53,6 +53,18 @@ def test_restart_settings_default_and_old_homing_keys_are_ignored(tmp_path):
     assert (config.restart_off_mode, config.restart_off_timeout_sec, config.restart_timeout_sec) == ("none", 10.0, 150.0)
 
 
+def test_home_open_timeout_defaults_and_is_validated(tmp_path):
+    base = (REPO_CONFIG / "pika_episode.yaml").read_text(encoding="utf-8")
+    assert load_episode_config(REPO_CONFIG / "pika_episode.yaml").home_open_timeout_sec == 5.0
+    lines = [line for line in base.splitlines() if not line.startswith("home_open_timeout_sec")]
+    # A host file written before the open-first homing has no timeout key.
+    assert load_episode_config(_write(tmp_path, "t0.yaml", "\n".join(lines) + "\n")).home_open_timeout_sec == 5.0
+    longer = _write(tmp_path, "t1.yaml", "\n".join(lines + ["home_open_timeout_sec: 8.5"]) + "\n")
+    assert load_episode_config(longer).home_open_timeout_sec == 8.5
+    with pytest.raises(ValueError, match="home_open_timeout_sec"):
+        load_episode_config(_write(tmp_path, "t2.yaml", "\n".join(lines + ["home_open_timeout_sec: 0"]) + "\n"))
+
+
 def test_episode_config_rejects_bad_values(tmp_path):
     base = (REPO_CONFIG / "pika_episode.yaml").read_text(encoding="utf-8")
     bad = _write(tmp_path, "e.yaml", _set(base, "restart_timeout_sec", "0"))

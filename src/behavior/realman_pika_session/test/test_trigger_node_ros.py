@@ -53,6 +53,7 @@ class FakeWorld(Node):
         self.next_request_id = 100
         self.states = []
         self.gripper_opens = []
+        self.selections_at_open = []  # how many modes were already selected when each open arrived
         self.create_service(ManageRecording, "/recording/manage", self._manage)
         for name, ok in (("gripper_left", True), ("gripper_right", False), ("gripper_middle", True)):
             self.create_service(Trigger, f"/{name}/open", self._make_open(name, ok))
@@ -72,6 +73,7 @@ class FakeWorld(Node):
     def _make_open(self, name, ok):
         def handle(request, response):
             self.gripper_opens.append(name)
+            self.selections_at_open.append(len(self.selections))
             response.success = ok
             response.message = "open: reached" if ok else "Not connected to gripper"
             return response
@@ -188,9 +190,9 @@ def test_one_key_episode_records_and_restarts_the_branch(graph):
     assert world.requests[1] == (ManageRecording.Request.STOP, "", "", "sess-1")
     # Off first (the router cancels the velocity sessions), then back on (the entry MoveJ homes the arms).
     assert world.selections == [("none", "pika_episode"), ("pikavelocity", "pika_episode")]
-    # Homing also releases the grippers of the homed arms; m is not homed, so its gripper is left alone.
-    assert spin_until(executor, lambda: len(world.gripper_opens) == 2)
+    # The grippers of the homed arms open before any mode is selected; m is not homed, so its gripper stays.
     assert sorted(world.gripper_opens) == ["gripper_left", "gripper_right"]
+    assert world.selections_at_open == [0, 0]
     assert last_state(world) == "idle"  # gripper_right's failure does not fail the episode
 
 
@@ -376,3 +378,66 @@ def test_unavailable_mode_service_fails_the_restart(lone_node):
     snapshot = node._machine.snapshot()
     assert snapshot["state"] == "failed"
     assert snapshot["detail"] == "restart failed: none refused: /realman_bt_executor/select_input_mode is not available"
+
+
+class StubGripperClient:
+    def __init__(self, name):
+        self.srv_name = f"/{name}/open"
+        self.futures = []
+
+    def service_is_ready(self):
+        return True
+
+    def call_async(self, request):
+        future = Future()
+        self.futures.append(future)
+        return future
+
+
+class StubSelectClient(StubRecordingClient):
+    pass
+
+
+def trigger_response(success):
+    response = Trigger.Response()
+    response.success = success
+    response.message = "open: reached" if success else "Not connected to gripper"
+    return response
+
+
+def stop_press_with_stub_grippers(node):
+    """Record and stop with stubbed services; returns (gripper stubs by arm, select stub)."""
+    recording, select = StubRecordingClient(), StubSelectClient()
+    node._recording, node._select_mode = recording, select
+    grippers = {"l": StubGripperClient("gripper_left"), "r": StubGripperClient("gripper_right")}
+    node._gripper_open = dict(grippers)
+    node._on_mode(InputModeState(requested_mode="pikavelocity", active_mode="pikavelocity",
+                                 phase=InputModeState.ACTIVE, request_id=3))
+    node._on_keyboard(Bool(data=False))
+    node._on_keyboard(Bool(data=True))
+    recording.calls[0][1].set_result(recording_response(True, "sess-7"))
+    node._on_keyboard(Bool(data=False))
+    recording.calls[1][1].set_result(recording_response(True, "sess-7"))
+    return grippers, select
+
+
+def test_homing_waits_until_every_gripper_answered(lone_node):
+    node = lone_node
+    grippers, select = stop_press_with_stub_grippers(node)
+    assert [len(g.futures) for g in grippers.values()] == [1, 1]
+    assert select.calls == []  # the arms do not move while a gripper is still opening
+    grippers["l"].futures[0].set_result(trigger_response(True))
+    assert select.calls == []
+    grippers["r"].futures[0].set_result(trigger_response(False))  # a failed open does not block the homing
+    assert [call[0].mode_id for call in select.calls] == ["none"]
+
+
+def test_homing_starts_anyway_when_a_gripper_never_answers(lone_node):
+    node = lone_node
+    grippers, select = stop_press_with_stub_grippers(node)
+    grippers["l"].futures[0].set_result(trigger_response(True))
+    node._gripper_wait = (node._gripper_wait[0], time.monotonic() - 0.01)  # the open timeout passed
+    node._on_timer()
+    assert [call[0].mode_id for call in select.calls] == ["none"]
+    grippers["r"].futures[0].set_result(trigger_response(True))  # late answer: no second restart
+    assert [call[0].mode_id for call in select.calls] == ["none"]

@@ -4,7 +4,7 @@
 # stops the recording and restarts the BT's Pika branch: it selects restart_off_mode (the
 # router cancels the velocity sessions at once), then required_mode again, whose entry MoveJ
 # homes the arms to pika_default_pose (pika_config.yaml). The grippers in home_open_grippers
-# open at the same time.
+# open first; the arms move only after they are open.
 # Off by default; a robot host turns it on in its own config.
 enabled: false
 # Task label stored in every session (the training prompt). Change it and restart
@@ -22,8 +22,10 @@ keyboard_stale_sec: 3.0
 restart_off_mode: none
 restart_off_timeout_sec: 10.0
 restart_timeout_sec: 150.0
-# Grippers opened when the arms home (gripper_ros2 /<name>/open, sent with the MoveJ).
+# Grippers opened before the arms home (gripper_ros2 /<name>/open answers once the jaws are open).
 # Only arms that home are used; {} keeps every gripper as the operator left it.
 home_open_grippers:
   l: gripper_left
   r: gripper_right
+# The arms home after every open call answered (success or failure), or after this long anyway.
+home_open_timeout_sec: 5.0

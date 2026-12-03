@@ -21,6 +21,7 @@ import pytest
         "vision",
         "ik",
         "capture",
+        "pipeline",
     ],
 )
 def test_all_modules_import(module_name):

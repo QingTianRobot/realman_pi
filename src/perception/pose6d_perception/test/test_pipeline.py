@@ -1,0 +1,135 @@
+from types import SimpleNamespace as NS
+
+import numpy as np
+import pytest
+
+from pose6d_perception.ik import DriverIkPort
+from pose6d_perception.pipeline import Canceled, detect
+from pose6d_perception.suction_screening import validate_suction_selection_config
+from pose6d_perception.vision import VisionError
+
+ANNOTATION = {"grasps": [{"grasp_id": "top", "status": "reliable", "contact_region": {
+    "center_obj": [0., 0., .0], "normal_obj": [0., 0., -1.], "tangent_ref_obj": [1., 0., 0.], "radius_m": .004}}]}
+
+
+def settings(annotation=ANNOTATION):
+    raw = {"wapr_reliability": {"minimum_within_group": 10.0},
+           "suction_collision": {"start_distance_m": .01, "end_distance_m": .1, "depth_tolerance_m": .002,
+                                 "minimum_cluster_pixels": 3, "minimum_observed_fraction": .8,
+                                 "maximum_roi_pixels": 100000},
+           "suction": {"cup_diameter_m": .01, "body_radius_m": .005, "body_length_m": .01},
+           "suction_target": {"tool_name": "tcpsuck", "T_contact_tcp": {"xyz_m": [0, 0, 0], "rpy_rad": [0, 0, 0]},
+                              "prepare_distance_m": .04, "contact_offset_m": .005,
+                              "workspace_m": [[-2, -2, -2], [2, 2, 2]], "collision_margin_m": .001,
+                              "cartesian_sample_step_m": .005, "angular_sample_step_rad": .05},
+           "vision": {"max_detections": 16, "max_mask_bytes": 1 << 24}}
+    return NS(raw=raw, profile={"base_frame": "r/base_link"}, tool_name="tcpsuck", T_flange_tcp=np.eye(4),
+              models={"plug": {"model_sha256": "p" * 64, "annotation": annotation, "suction_enabled": True}},
+              default_object_id="plug", selection=validate_suction_selection_config({}),
+              joint_limits_degrees=([-178.0] * 6, [178.0] * 6))
+
+
+# The camera hangs 1 m above the base origin looking straight down (camera +Z = base -Z), so a
+# contact whose +Z points away from the camera approaches vertically and passes the 40 deg limit.
+BASE_CAMERA = np.array([[1., 0, 0, 0], [0, -1., 0, 0], [0, 0, -1., 1.], [0, 0, 0, 1.]])
+
+
+def frame(base_camera=True):
+    # A flat surface 0.5 m from the camera: the 10-100 mm corridor in front of it is clear.
+    return {"rgb": np.zeros((40, 40, 3), np.uint8), "depth_m": np.full((40, 40), .5, np.float32),
+            "K": np.array([[50., 0, 20], [0, 50., 20], [0, 0, 1]]), "timestamp_ns": 1, "camera_frame": "cam",
+            "T_base_camera": BASE_CAMERA.copy() if base_camera else None, "calibration_detail": "available",
+            "joint_positions_rad": (0.0,) * 6}
+
+
+class FakeVision:
+    def __init__(self, instances=None, results=None, fail=None):
+        mask = np.zeros((40, 40), np.uint8)
+        mask[15:25, 15:25] = 1
+        self.instances = instances if instances is not None else {"o:0": {"status": "ok", "mask": mask}}
+        object_pose = np.eye(4)
+        object_pose[:3, 3] = [0, 0, .5]
+        self.results = results if results is not None else [
+            {"instance_id": None, "status": "ok", "within_group": 12.0, "score": 4.0,
+             "pose_camera_object": object_pose.tolist()}]
+        self.fail = fail
+
+    def detect_and_segment(self, observation_id, rgb):
+        if self.fail == "segment":
+            raise VisionError("yolo down")
+        return {f"{observation_id}:0": item for item in self.instances.values()}
+
+    def batch_register(self, request, object_id, model_sha256):
+        if self.fail == "pose":
+            raise VisionError("wapr down")
+        return [{**r, "instance_id": r["instance_id"] or request["instances"][0]["instance_id"]} for r in self.results]
+
+
+def ik(answer=(True, 0, [1, 2, 3, 4, 5, 6], "ok")):
+    return DriverIkPort(lambda position, quaternion, seed: answer)
+
+
+def test_ok_returns_base_poses_and_joints():
+    stages = []
+    outcome = detect(frame(), "plug", settings(), FakeVision(), ik(), on_stage=stages.append)
+    assert outcome.reason == "ok", outcome.message
+    assert outcome.instance_count == 1 and outcome.candidate_count == 1
+    assert outcome.suction_grasp_id == "top" and outcome.score == 4.0
+    # Object surface at camera z 0.5 = base z 0.5; the outward normal points up towards the camera.
+    assert np.isclose(outcome.prepare_position_m[2], .5 + .04)   # prepare_distance_m above the surface
+    assert np.isclose(outcome.contact_position_m[2], .5 - .005)  # contact_offset_m into the surface
+    assert outcome.prepare_joint_degrees == [1, 2, 3, 4, 5, 6]
+    assert stages == ["segment", "pose", "screen", "select"]
+
+
+def test_default_object_is_used_for_empty_object_id():
+    assert detect(frame(), "", settings(), FakeVision(), ik()).reason == "ok"
+
+
+def test_unknown_object_is_invalid_goal():
+    assert detect(frame(), "nope", settings(), FakeVision(), ik()).reason == "invalid_goal"
+
+
+def test_no_base_transform_is_calibration_unavailable():
+    assert detect(frame(base_camera=False), "plug", settings(), FakeVision(), ik()).reason == "calibration_unavailable"
+
+
+def test_no_segments_is_no_object():
+    outcome = detect(frame(), "plug", settings(), FakeVision(instances={}), ik())
+    assert outcome.reason == "no_object" and outcome.instance_count == 0
+
+
+@pytest.mark.parametrize("stage", ["segment", "pose"])
+def test_vision_failures_are_vision_failed(stage):
+    outcome = detect(frame(), "plug", settings(), FakeVision(fail=stage), ik())
+    assert outcome.reason == "vision_failed" and "down" in outcome.message
+
+
+def test_unreliable_pose_is_no_candidate():
+    vision = FakeVision(results=[{"instance_id": None, "status": "ok", "within_group": 2.0, "score": 1.0,
+                                  "pose_camera_object": np.eye(4).tolist()}])
+    assert detect(frame(), "plug", settings(), vision, ik()).reason == "no_candidate"
+
+
+def test_unreachable_everywhere_is_no_candidate():
+    assert detect(frame(), "plug", settings(), FakeVision(), ik((False, 1, [], "no solution"))).reason == "no_candidate"
+
+
+def test_ik_service_down_is_ik_unavailable():
+    outcome = detect(frame(), "plug", settings(), FakeVision(), ik((False, -1, [], "arm not connected")))
+    assert outcome.reason == "ik_unavailable" and "arm not connected" in outcome.message
+
+
+def test_model_without_annotation_is_no_candidate_with_reason():
+    outcome = detect(frame(), "plug", settings(annotation=None), FakeVision(), ik())
+    assert outcome.reason == "no_candidate" and "annotation" in outcome.message
+
+
+def test_cancel_between_stages():
+    calls = []
+
+    def check():
+        calls.append(1)
+        if len(calls) == 2:
+            raise Canceled()
+    assert detect(frame(), "plug", settings(), FakeVision(), ik(), check_cancel=check).reason == "canceled"

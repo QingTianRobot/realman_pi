@@ -17,6 +17,7 @@ import pytest
         "suction_collision",
         "suction_screening",
         "selection",
+        "config",
     ],
 )
 def test_all_modules_import(module_name):

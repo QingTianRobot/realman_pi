@@ -1,0 +1,99 @@
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+import yaml
+
+from pose6d_perception.config import load_settings, read_yaml
+
+REPO_CONFIG = Path(__file__).resolve().parents[4] / "config"
+
+
+def write_models(root: Path):
+    mesh_dir = root / "eu_plug"
+    mesh_dir.mkdir(parents=True)
+    (mesh_dir / "mesh.obj").write_bytes(b"v 0 0 0\n")
+    (mesh_dir / "grasps.json").write_text(json.dumps({
+        "object_id": "eu_plug", "normal_convention": "outward_surface",
+        "grasps": [{"grasp_id": "top", "status": "reliable", "contact_region": {
+            "center_obj": [0, 0, .01], "normal_obj": [0, 0, 1], "tangent_ref_obj": [1, 0, 0], "radius_m": .004}}]}))
+    return hashlib.sha256(b"v 0 0 0\n").hexdigest()
+
+
+def config_tree(tmp_path, *, calibration=None, mutate=None):
+    root = tmp_path / "config"
+    (root / "ros").mkdir(parents=True)
+    for name in ("pose6d_perception.yaml", "realman_coordinates.yaml"):
+        (root / "ros" / name).write_text((REPO_CONFIG / "ros" / name).read_text())
+    extrinsics = yaml.safe_load((REPO_CONFIG / "ros/camera_extrinsics.yaml").read_text())
+    if calibration:
+        extrinsics["calibrations"]["right_wrist"].update(calibration)
+    (root / "ros/camera_extrinsics.yaml").write_text(yaml.safe_dump(extrinsics))
+    settings = yaml.safe_load((root / "ros/pose6d_perception.yaml").read_text())
+    settings["models"] = {"eu_plug": {"label": "plug", "mesh_dir": "eu_plug", "mesh_file": "mesh.obj",
+                                      "annotation_file": "grasps.json", "suction_enabled": True}}
+    settings["default_object_id"] = "eu_plug"
+    if mutate:
+        mutate(settings)
+    (root / "ros/pose6d_perception.yaml").write_text(yaml.safe_dump(settings))
+    models = tmp_path / "models"
+    digest = write_models(models)
+    return root, models, digest
+
+
+def test_repo_config_has_the_documented_sections():
+    settings = read_yaml(REPO_CONFIG / "ros/pose6d_perception.yaml")
+    for key in ("default_profile", "profiles", "capture", "vision", "wapr_reliability", "suction_selection",
+                "suction_collision", "suction", "suction_target", "ik", "models", "default_object_id"):
+        assert key in settings, key
+    tools = read_yaml(REPO_CONFIG / "ros/realman_coordinates.yaml")["robots"]["r"]["tools"]
+    assert "tcpsuck" in tools
+
+
+def test_loads_models_profile_and_tool(tmp_path):
+    root, models, digest = config_tree(tmp_path)
+    settings = load_settings(root, model_root=models)
+    assert settings.profile["name"] == "right_wrist" and settings.profile["arm"] == "r"
+    assert settings.models["eu_plug"]["model_sha256"] == digest
+    assert settings.models["eu_plug"]["annotation"]["grasps"][0]["grasp_id"] == "top"
+    assert settings.tool_name == "tcpsuck"
+    assert settings.T_flange_tcp.shape == (4, 4)
+    minimum, maximum = settings.joint_limits_degrees
+    assert len(minimum) == len(maximum) == 6 and all(a < b for a, b in zip(minimum, maximum))
+
+
+def test_null_extrinsics_load_but_report_the_problem(tmp_path):
+    root, models, _ = config_tree(tmp_path)
+    settings = load_settings(root, model_root=models)
+    assert settings.T_flange_color is None
+    assert "calibration_id" in settings.calibration_problem
+
+
+def test_complete_extrinsics_are_accepted(tmp_path):
+    root, models, _ = config_tree(tmp_path, calibration={
+        "calibration_id": "cal-1", "intrinsics_sha256": "abc", "result_file": "x.json",
+        "T_flange_color": np.eye(4).tolist()})
+    settings = load_settings(root, model_root=models)
+    assert settings.calibration_problem is None
+    assert np.allclose(settings.T_flange_color, np.eye(4))
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (lambda s: s.update(default_object_id="missing"), "default_object_id"),
+    (lambda s: s["suction_target"].update(tool_name="nope"), "tool"),
+    (lambda s: s["ik"].update(joint_limits_degrees=[[0] * 6, [0] * 6]), "joint_limits_degrees"),
+    (lambda s: s["vision"].update(max_detections=0), "max_detections"),
+])
+def test_invalid_settings_are_rejected(tmp_path, mutate, message):
+    root, models, _ = config_tree(tmp_path, mutate=mutate)
+    with pytest.raises(ValueError, match=message):
+        load_settings(root, model_root=models)
+
+
+def test_annotation_identity_must_match(tmp_path):
+    root, models, _ = config_tree(tmp_path)
+    (models / "eu_plug/grasps.json").write_text(json.dumps({"object_id": "other", "normal_convention": "outward_surface"}))
+    with pytest.raises(ValueError, match="annotation"):
+        load_settings(root, model_root=models)

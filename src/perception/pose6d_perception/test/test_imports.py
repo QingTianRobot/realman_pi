@@ -19,6 +19,7 @@ import pytest
         "selection",
         "config",
         "vision",
+        "ik",
     ],
 )
 def test_all_modules_import(module_name):

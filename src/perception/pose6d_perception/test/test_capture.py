@@ -109,3 +109,12 @@ def test_tf_failure_at_capture_time_drops_the_base_transform():
         return np.eye(4)
     frame = freeze_frame(streams(), NOW, 0, settings(), failing)
     assert frame["T_base_camera"] is None and "no transform" in frame["calibration_detail"]
+
+
+def test_colour_depth_tf_gap_is_not_ready():
+    def lookup_with_gap(parent, child, stamp):
+        if (parent, child) == ("cam_color", "cam_depth"):
+            raise RuntimeError("no colour-depth transform")
+        return np.eye(4)
+    with pytest.raises(CaptureNotReady, match="colour-depth"):
+        freeze_frame(streams(), NOW, 0, settings(), lookup_with_gap)

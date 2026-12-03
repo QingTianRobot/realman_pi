@@ -97,7 +97,10 @@ def freeze_frame(streams: dict, now_ns: int, not_before_ns: int, settings, looku
     expected = settings.calibration.get("intrinsics_sha256")
     if expected and camera_identity(color_model) != expected:
         raise CaptureNotReady("camera intrinsics differ from the hand-eye calibration")
-    color_depth = transform(lookup(color_model.frame, depth_model.frame, stamp_ns(depth)))
+    try:
+        color_depth = transform(lookup(color_model.frame, depth_model.frame, stamp_ns(depth)))
+    except Exception as error:
+        raise CaptureNotReady(f"colour-depth TF at capture time: {error}") from error
     bgr = rectify_color(image_array(color), color_model)
     aligned = register_depth(image_array(depth, depth=True), depth_model, color_model, color_depth).astype(np.float32)
     base_camera, detail = _base_camera(settings, lookup, stamp)

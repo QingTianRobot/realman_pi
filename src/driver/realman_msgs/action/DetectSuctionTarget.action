@@ -1,0 +1,26 @@
+# One 6D pose detection: capture one wrist RGB-D frame, segment, estimate object poses, screen the
+# annotated suction regions and pick the highest reachable contact. Nothing moves.
+# Poses are in <arm>/base_link, metres, quaternion order w,x,y,z (same as ExecuteMotion).
+string arm_id            # l, m or r; must match the configured camera profile's arm
+string object_id         # empty = default_object_id in config/ros/pose6d_perception.yaml
+float64 timeout_sec      # whole detection budget, > 0
+---
+# ok | no_object | no_candidate | vision_failed | calibration_unavailable | capture_failed |
+# tool_mismatch | ik_unavailable | invalid_goal | canceled
+string reason
+string message
+string observation_id
+string instance_id
+string suction_grasp_id
+float64 score            # WAPR within-group score; a ranking, not a probability
+float64[16] t_base_object            # row-major 4x4
+float64[3] prepare_position_m        # suction TCP at prepare_distance_m along the outward normal
+float64[4] prepare_quaternion_wxyz
+float64[6] prepare_joint_degrees     # /solve_ik solution seeded from the capture-time joints
+float64[3] contact_position_m        # suction TCP at the contact, contact_offset_m into the surface
+float64[4] contact_quaternion_wxyz
+float64[6] contact_joint_degrees
+int32 candidate_count                # instances with a screened, reachable suction candidate
+int32 instance_count                 # segmented instances with enough valid depth
+---
+string stage             # capture | segment | pose | screen | select

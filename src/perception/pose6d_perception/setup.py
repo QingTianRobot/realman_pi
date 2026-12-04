@@ -13,8 +13,11 @@ setup(
         (f"share/{package_name}/launch", glob("launch/*.launch.py")),
     ],
     install_requires=["setuptools"],
-    # colcon selects its pytest runner from setuptools' required test adapter.
+    # colcon selects its pytest runner from the test dependency. setuptools>=72 (the image's pip
+    # setuptools) drops tests_require, so colcon would fall back to unittest and run 0 tests;
+    # extras_require["test"] is what it reads there.
     tests_require=["pytest"],
+    extras_require={"test": ["pytest"]},
     zip_safe=True,
     maintainer="RealMan maintainers",
     maintainer_email="maintainer@example.com",

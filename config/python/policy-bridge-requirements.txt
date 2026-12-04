@@ -3,6 +3,8 @@
 # OpenPI WebsocketPolicyServer protocol: msgpack carrying raw NumPy bytes.
 # numpy comes from the ROS python3-numpy dep; it is NOT pinned <2 here because
 # the vendored msgpack_numpy round-trips correctly on numpy 2.x.
+# pose6d_perception (src/perception/pose6d_perception) also needs msgpack and websockets for its
+# YOLO/SAM2/WAPR WebSocket client; the image installs them only through this file.
 msgpack>=1.0.5
 websockets>=11.0
 # Pillow does the letterbox resize (observation.image_topics[].resize); same library and

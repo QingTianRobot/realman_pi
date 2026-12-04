@@ -162,7 +162,9 @@ RUN --mount=type=cache,target=/root/.cache/pip \
         --requirement /opt/rm65_ws/config/python/gripper-requirements.txt
 
 # Transport deps (msgpack + websockets) for the vendored OpenPI policy client
-# used by policy_bridge.
+# used by policy_bridge. pose6d_perception relies on the same two packages for
+# its YOLO/SAM2/WAPR WebSocket client (and its test_vision tests), so keep them
+# here even if policy_bridge ever drops them.
 RUN --mount=type=cache,target=/root/.cache/pip \
     python3 -m pip install \
         --index-url "${PIP_INDEX_URL}" \
@@ -194,8 +196,8 @@ COPY config /opt/rm65_ws/config
 
 RUN . /opt/ros/humble/setup.sh \
     && colcon build --symlink-install \
-        --packages-up-to realman_bringup realman_robot_driver realman_msgs realman_web_control realman_camera_calibration gripper_ros2 gripper_ros2_msgs realman_bt realman_bt_mock realman_pika_session realman_recording realman_recording_msgs policy_bridge \
-    && colcon test --packages-select xbox_controller_driver realman_robot_driver realman_bringup realman_msgs realman_web_control realman_camera_calibration gripper_ros2 gripper_ros2_msgs realman_bt realman_bt_mock realman_pika_session realman_recording realman_recording_msgs policy_bridge \
+        --packages-up-to realman_bringup realman_robot_driver realman_msgs realman_web_control realman_camera_calibration gripper_ros2 gripper_ros2_msgs realman_bt realman_bt_mock realman_pika_session realman_recording realman_recording_msgs policy_bridge pose6d_perception \
+    && colcon test --packages-select xbox_controller_driver realman_robot_driver realman_bringup realman_msgs realman_web_control realman_camera_calibration gripper_ros2 gripper_ros2_msgs realman_bt realman_bt_mock realman_pika_session realman_recording realman_recording_msgs policy_bridge pose6d_perception \
     && colcon test-result --verbose
 
 COPY --from=bt_editor_build /opt/bt_editor/dist /opt/rm65_ws/behavior_tree/editor-dist

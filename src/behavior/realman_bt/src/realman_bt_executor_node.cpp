@@ -18,6 +18,7 @@
 #include "bt_nodes/decorator/repeat_node.hpp"
 #include "bt_nodes/decorator/retry_node.hpp"
 #include "realman_bt/cartesian_velocity_for_duration_node.hpp"
+#include "realman_bt/detect_pose6d_target_node.hpp"
 #include "realman_bt/gripper_ready_node.hpp"
 #include "realman_bt/input_mode_nodes.hpp"
 #include "realman_bt/motion_dwell_monitor_node.hpp"
@@ -166,6 +167,7 @@ RealmanBtExecutorNode::RealmanBtExecutorNode(const rclcpp::NodeOptions& options)
   factory_.registerNodeType<GripperReadyNode>("GripperReady");
   factory_.registerNodeType<PolicyRunNode>("PolicyRun");
   factory_.registerNodeType<WhiteObjectsRemainNode>("WhiteObjectsRemain");
+  factory_.registerNodeType<DetectPose6dTargetNode>("DetectPose6dTarget");
   factory_.registerNodeType<WhileGraspHeldNode>("WhileGraspHeld");
   factory_.registerNodeType<SelectInputModeNode>("SelectInputMode");
   factory_.registerNodeType<InputModeGuardNode>("InputModeGuard");

@@ -58,6 +58,11 @@ class Pose6dPerceptionNode(Node):
                                  callback_group=sensors)
         self.service_group = ReentrantCallbackGroup()
         self.ik_client = self.create_client(SolveIk, f"/{self.arm}/solve_ik", callback_group=self.service_group)
+        # Per-goal state: set in _run, cleared in _run's finally, used by _solve.
+        # Only valid while a goal is executing (self.busy is held).
+        self._goal_deadline = None        # time.monotonic() deadline; None outside a goal
+        self._goal_check_cancel = None    # callable; raises Canceled or TimeoutError
+        self._goal_ik_service_ok = False  # True once service confirmed available this goal
         self.server = ActionServer(self, DetectSuctionTarget, ACTION_NAME, self._execute,
                                    goal_callback=self._accept, cancel_callback=lambda _: CancelResponse.ACCEPT,
                                    callback_group=ReentrantCallbackGroup())
@@ -85,17 +90,39 @@ class Pose6dPerceptionNode(Node):
         return from_pose([p.x, p.y, p.z], [q.w, q.x, q.y, q.z])
 
     def _solve(self, position, quaternion, seed):
-        timeout = self.settings.raw["ik"]["service_timeout_sec"]
-        if not self.ik_client.wait_for_service(timeout_sec=timeout):
-            raise TimeoutError(f"/{self.arm}/solve_ik is not available")
+        configured_timeout = self.settings.raw["ik"]["service_timeout_sec"]
+
+        # Fail fast if the goal's deadline has passed or cancel was requested.
+        # Raises Canceled or TimeoutError; DriverIkPort.solve_preferred swallows these
+        # so the next check_cancel() in pipeline.detect propagates them correctly.
+        if self._goal_check_cancel is not None:
+            self._goal_check_cancel()
+
+        # Clamp the wait budget to the remaining goal time.
+        if self._goal_deadline is not None:
+            remaining = self._goal_deadline - time.monotonic()
+            budget = max(0.0, min(remaining, configured_timeout))
+        else:
+            budget = configured_timeout
+
+        # Check service availability once per goal (not on every IK call).
+        if not self._goal_ik_service_ok:
+            if not self.ik_client.wait_for_service(timeout_sec=budget):
+                raise TimeoutError(f"/{self.arm}/solve_ik is not available")
+            self._goal_ik_service_ok = True
+            # Recompute remaining budget after the (potentially blocking) service check.
+            if self._goal_deadline is not None:
+                remaining = self._goal_deadline - time.monotonic()
+                budget = max(0.0, min(remaining, configured_timeout))
+
         request = SolveIk.Request(reference_type=SolveIk.Request.BASE, reference_name="base",
                                   seed_joint_degrees=seed, pose_position_m=position, pose_quaternion_wxyz=quaternion)
         done = threading.Event()
         future = self.ik_client.call_async(request)
         future.add_done_callback(lambda _: done.set())
-        if not done.wait(timeout):
+        if not done.wait(budget):
             future.cancel()
-            raise TimeoutError(f"/{self.arm}/solve_ik did not answer within {timeout} s")
+            raise TimeoutError(f"/{self.arm}/solve_ik did not answer within {budget:.1f} s")
         response = future.result()
         return response.success, response.api2_status, list(response.joint_degrees), response.message
 
@@ -162,22 +189,32 @@ class Pose6dPerceptionNode(Node):
             feedback = DetectSuctionTarget.Feedback(stage=name)
             goal_handle.publish_feedback(feedback)
 
+        # Publish per-goal state for _solve so it can bound its waits.
+        # Cleared in the finally block even if an exception propagates.
+        self._goal_deadline = deadline
+        self._goal_check_cancel = check_cancel
+        self._goal_ik_service_ok = False
         try:
-            problem = self._tool_problem()
-            if problem:
-                return DetectionOutcome("tool_mismatch", problem)
-            stage("capture")
             try:
-                frame = self._capture(min(deadline, time.monotonic() + self.settings.raw["capture"]["capture_timeout_sec"]),
-                                      check_cancel)
+                problem = self._tool_problem()
+                if problem:
+                    return DetectionOutcome("tool_mismatch", problem)
+                stage("capture")
+                try:
+                    frame = self._capture(min(deadline, time.monotonic() + self.settings.raw["capture"]["capture_timeout_sec"]),
+                                          check_cancel)
+                except TimeoutError as error:
+                    return DetectionOutcome("capture_failed", f"capture failed: {error}")
+                return detect(frame, goal.object_id, self.settings, self.vision, DriverIkPort(self._solve),
+                              on_stage=stage, check_cancel=check_cancel)
+            except Canceled:
+                return DetectionOutcome("canceled", "detection canceled")
             except TimeoutError as error:
-                return DetectionOutcome("capture_failed", f"capture failed: {error}")
-            return detect(frame, goal.object_id, self.settings, self.vision, DriverIkPort(self._solve),
-                          on_stage=stage, check_cancel=check_cancel)
-        except Canceled:
-            return DetectionOutcome("canceled", "detection canceled")
-        except TimeoutError as error:
-            return DetectionOutcome("vision_failed", str(error))
+                return DetectionOutcome("vision_failed", str(error))
+        finally:
+            self._goal_deadline = None
+            self._goal_check_cancel = None
+            self._goal_ik_service_ok = False
 
 
 def main():

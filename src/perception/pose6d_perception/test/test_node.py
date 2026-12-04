@@ -23,13 +23,17 @@ def graph(tmp_path, monkeypatch):
     monkeypatch.setenv("REALMAN_CONFIG_ROOT", str(root))
     monkeypatch.setenv("POSE6D_MODEL_ROOT", str(models))
     rclpy.init()
-    node = Pose6dPerceptionNode()
-    helper = rclpy.create_node("pose6d_test_client")
-    executor = MultiThreadedExecutor()
-    executor.add_node(node)
-    executor.add_node(helper)
-    thread = threading.Thread(target=executor.spin, daemon=True)
-    thread.start()
+    try:
+        node = Pose6dPerceptionNode()
+        helper = rclpy.create_node("pose6d_test_client")
+        executor = MultiThreadedExecutor()
+        executor.add_node(node)
+        executor.add_node(helper)
+        thread = threading.Thread(target=executor.spin, daemon=True)
+        thread.start()
+    except Exception:
+        rclpy.shutdown()
+        raise
     yield node, helper
     executor.shutdown()
     node.destroy_node()

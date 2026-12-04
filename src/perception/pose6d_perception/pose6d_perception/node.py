@@ -56,8 +56,8 @@ class Pose6dPerceptionNode(Node):
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(String, f"/{self.arm}/coordinates/state", self._coordinates, latched,
                                  callback_group=sensors)
-        self.services = ReentrantCallbackGroup()
-        self.ik_client = self.create_client(SolveIk, f"/{self.arm}/solve_ik", callback_group=self.services)
+        self.service_group = ReentrantCallbackGroup()
+        self.ik_client = self.create_client(SolveIk, f"/{self.arm}/solve_ik", callback_group=self.service_group)
         self.server = ActionServer(self, DetectSuctionTarget, ACTION_NAME, self._execute,
                                    goal_callback=self._accept, cancel_callback=lambda _: CancelResponse.ACCEPT,
                                    callback_group=ReentrantCallbackGroup())

@@ -44,7 +44,44 @@ pose6d_perception (Python ROS 节点, 新包)
 git update-index --skip-worktree config/ros/camera_extrinsics.yaml
 ```
 
-以防止 `git pull` 覆盖现场标定结果。若文件缺失或任何身份字段（`calibration_id`、`intrinsics_sha256`）不匹配，节点会正常启动，但每个 goal 都返回 `calibration_unavailable`。
+以防止 `git pull` 覆盖现场标定结果。各种缺陷的表现不同：
+
+| 情况 | 表现 |
+|---|---|
+| 文件不存在 | 节点**启动失败**（`load_settings` 抛 `FileNotFoundError`），不会提供 action |
+| `calibration_id` / `intrinsics_sha256` / `T_flange_color` 为空，`T_flange_color` 无效，或 `flange_frame` / `color_frame` 与 profile 不一致 | 节点正常启动，每个 goal 返回 `calibration_unavailable` |
+| 当前彩色 CameraInfo 的指纹与 `intrinsics_sha256` 不同（换了分辨率或相机） | 采集阶段一直等到超时，返回 `capture_failed`（message 为 `camera intrinsics differ from the hand-eye calibration`） |
+
+`camera_serial` 和 `mount_id` 只作记录，节点不校验。
+
+#### 写入标定值
+
+1. **`T_flange_color`**：用 [相机标定](./camera-calibration) 的 `/camera_calibration/solve` 求解后，取结果文件 `calibration_result.json` 中 `hand_eye.<arm>.tool_to_camera`（右臂为 `hand_eye.r.tool_to_camera`）。它是 `<arm>/link_6` ← 彩色光学帧的 4×4 齐次矩阵（行优先，米），与本文件要求的 `T_flange_color` 含义相同：标定的末端帧为 `<arm>/link_6`，光学帧为 `camera_<side>_color_optical_frame`，与 profile 的 `flange_frame` / `color_frame` 一致。
+2. **`intrinsics_sha256`**：彩色 CameraInfo 的指纹，即 `pose6d_perception.capture.camera_identity`：对 `width`、`height`、`k`、`d`、`distortion_model` 组成的 JSON（键排序、无空格）求 SHA-256。相机须以标定时的分辨率运行，然后在已 source 工作空间的容器里执行（右臂话题，左臂换成 `/camera_left/color/camera_info`）：
+
+   ```bash
+   python3 - /camera_right/color/camera_info <<'PY'
+   import sys, time
+   import rclpy
+   from rclpy.qos import qos_profile_sensor_data
+   from sensor_msgs.msg import CameraInfo
+   from pose6d_perception.capture import camera_identity, camera_model
+   rclpy.init()
+   node = rclpy.create_node("intrinsics_sha256")
+   got = []
+   node.create_subscription(CameraInfo, sys.argv[1], got.append, qos_profile_sensor_data)
+   deadline = time.monotonic() + 10
+   while not got and time.monotonic() < deadline:
+       rclpy.spin_once(node, timeout_sec=0.5)
+   if not got:
+       sys.exit(f"no CameraInfo on {sys.argv[1]} within 10 s")
+   print(camera_identity(camera_model(got[0])))
+   PY
+   ```
+
+3. **`calibration_id`**：任意非空标识，建议用标定会话 ID（`session-...`），`result_file` 可记下结果文件路径。
+
+写完后执行上面的 `git update-index --skip-worktree`，并重启 `pose6d_perception`（配置只在启动时读取）。
 
 ### 吸盘工具 `tcpsuck`
 
@@ -67,6 +104,8 @@ git update-index --skip-worktree config/ros/camera_extrinsics.yaml
 ### 模型目录
 
 网格和吸取点标注文件位于容器内 `POSE6D_MODEL_ROOT`（默认 `/models`），不随仓库提交。模型路径在 `pose6d_perception.yaml` 的 `models` 注册表中配置（`mesh_dir` 相对于 `POSE6D_MODEL_ROOT`）。
+
+Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/models`。`POSE6D_MODEL_DIR` 默认是 `../pose6d-models`，相对于仓库根目录（即仓库旁边的 `pose6d-models` 目录）；放在别处时在仓库根目录的 `.env` 里设置该变量。
 
 ## Action 接口 DetectSuctionTarget
 
@@ -113,13 +152,13 @@ git update-index --skip-worktree config/ros/camera_extrinsics.yaml
 | reason | 触发条件 |
 |---|---|
 | `ok` | 识别成功，位姿和关节角已写入 result |
-| `no_object` | 分割或位姿阶段没有检测到目标 |
-| `no_candidate` | 检测到目标但全部候选均被筛选淘汰（下压角、工作区、碰撞或 IK 无解） |
-| `vision_failed` | 视觉服务握手失败、响应身份不符、连接超时或服务端返回错误 |
-| `calibration_unavailable` | `camera_extrinsics.yaml` 缺失或身份（`calibration_id` / `intrinsics_sha256`）不匹配，无法将相机系目标转到 BASE 系 |
-| `capture_failed` | 采集帧不满足要求：关节未停稳、RGB-D 时间戳差或帧龄超限、话题无数据（深度流未启用） |
+| `no_object` | 分割阶段没有可用实例（没有检测框，或没有带有效深度的 mask） |
+| `no_candidate` | 有可用实例，但没有候选通过：位姿不可靠（WAPR within-group 低于阈值）、模型没有吸取标注或禁用吸取，或全部吸取点被筛掉（下压角、工作区、碰撞或 IK 无解） |
+| `vision_failed` | 视觉服务握手失败、响应身份不符、连接或响应超时（每次等待取配置超时与 goal 剩余时间的较小值）、服务端返回错误，或整个 goal 超过 `timeout_sec` |
+| `calibration_unavailable` | `camera_extrinsics.yaml` 中该 profile 的标定字段为空或无效、帧名与 profile 不一致，或采集时刻查不到 BASE ← 法兰的 TF，无法将相机系目标转到 BASE 系 |
+| `capture_failed` | 采集帧不满足要求：关节未停稳、RGB-D 时间戳差或帧龄超限、话题无数据（深度流未启用）、彩色内参指纹与 `intrinsics_sha256` 不同 |
 | `tool_mismatch` | `/<arm>/coordinates/state` 显示当前工具不是 `tcpsuck`（`current_tool` 不符或 `tool_matched` 为 false） |
-| `ik_unavailable` | `/<arm>/solve_ik` 服务不可用 |
+| `ik_unavailable` | `/<arm>/solve_ik` 服务不可用或 IK 检查无法完成；服务不在时只在本 goal 第一次调用时等待 `ik.service_timeout_sec`，之后的调用立即失败 |
 | `invalid_goal` | goal 字段无效（未知 arm_id、超时为负等） |
 | `canceled` | goal 被 cancel |
 
@@ -139,19 +178,23 @@ git update-index --skip-worktree config/ros/camera_extrinsics.yaml
 | `prepare_joint_degrees` | out | `string` | | `a,b,c,d,e,f`（度），可直接接 `MoveJ joint_degrees` |
 | `contact_pose` | out | `string` | | 同 `prepare_pose` 格式 |
 | `contact_joint_degrees` | out | `string` | | 同 `prepare_joint_degrees` 格式 |
-| `reason` | out | `string` | | action result 的 `reason` |
+| `reason` | out | `string` | | goal 以 SUCCEEDED 结束时为 action result 的 `reason`（如 `ok`、`no_candidate`、`tool_mismatch`、`capture_failed`）；action server 不在、超时、没有结果或 goal 未以 SUCCEEDED 结束时为 `vision_failed` |
 
 ### 返回状态
 
 - **SUCCESS**：`reason=ok`，所有输出端口已写入。
 - **FAILURE**（`no_object` / `no_candidate`）：场景里没有可吸的目标——正常结束循环，不写 `policy_failure_reason`。
-- **FAILURE**（其他 reason）：视觉服务、标定、工具、IK、action server 不可用或超时，同时写 `policy_failure_reason`。
+- **FAILURE**（其他 reason）：服务端给出的标定、采集、工具、IK 等原因原样写到 `reason` 端口；action server 不可用、超时或 goal 未以 SUCCEEDED 结束时 `reason` 为 `vision_failed`。这些失败都同时写 `policy_failure_reason`。
 - **RUNNING**：等待识别结果，最长 `timeout_sec + 2 s`（2 s 为服务端自行超时后交付结果的宽限期）。
 - **halt**：取消进行中的 goal，不等待结果。若 goal 已被服务端接受但取消请求尚未到达，`goal_response_callback` 会在收到接受回应后立即发出取消。
 
-若服务端因繁忙拒绝 goal，叶子在 deadline 内会每隔约 200 ms 重新发送 goal，直到被接受或超时。
+若服务端因繁忙拒绝 goal，叶子在 deadline 内会每隔约 200 ms 重新发送 goal，直到被接受或超时。每次发送的 `timeout_sec` 是剩余时间（deadline − 当前 − 2 s 宽限，至少 0.1 s），而不是完整的 `timeout_sec`，所以重发后服务端也不会超出叶子自己的时限。
 
 ### XML 示例
+
+> **警告：IK 关节解尚未在真机上验证，不要直接送去运动。** 驱动的 `SolveIk` 走 SDK 算法库（`rm_algo_*`），它是否跟随运行时 `select` 的 `tcpsuck` 工具帧还没有人验证过。在真机上验证之前（选中 `tcpsuck` 后，用算法库正解 / `rm_algo_get_curr_toolframe` 与 `get_current_pose` 对比，确认二者一致），`prepare_joint_degrees` / `contact_joint_degrees` 不得接到会运动的 `MoveJ`；下面的示例只说明端口如何连接。
+>
+> 另外，示例在 `dry_run=true` 下会失败：`DetectPose6dTarget` 演练时只把输出写成空串，`MoveJ` 无法解析空的 `joint_degrees`，于是返回 FAILURE。演练只能单独运行识别叶子。
 
 ```xml
 <Sequence name="pose6d_pick_prepare">
@@ -187,7 +230,7 @@ git update-index --skip-worktree config/ros/camera_extrinsics.yaml
 
 **`suction_target`**：`tool_name`（必须是控制器的当前工具）、`T_contact_tcp`（接触中心相对 TCP 的变换）、`prepare_distance_m`（准备位沿外法向的距离）、`contact_offset_m`（接触位沿法向压入表面的量）、`workspace_m`（工作区 AABB，`[[xmin,ymin,zmin],[xmax,ymax,zmax]]`，BASE 系，单位 m）。
 
-**`ik`**：`service_timeout_sec`（每次 IK 调用的超时）、`joint_limits_degrees`（逐关节角度范围，用于种子生成）。
+**`ik`**：`service_timeout_sec`（每次 IK 调用的超时，同时受 goal 剩余时间限制）、`joint_limits_degrees`（逐关节角度范围：`/solve_ik` 返回的解超出范围即判为不可达并淘汰该候选；不用于生成种子，种子始终是采集时的关节角）。
 
 **`default_object_id` / `models`**：`models` 注册表每条包含 `mesh_dir`（相对于 `POSE6D_MODEL_ROOT`）、`mesh_file`、`annotation_file`、`annotation_object_id`、`suction_enabled`。
 

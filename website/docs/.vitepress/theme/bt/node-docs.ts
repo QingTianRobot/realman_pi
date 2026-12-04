@@ -272,7 +272,7 @@ export const nodeDocs: Record<string, NodeDoc> = {
     category: "action",
     summary: "调用 6D 位姿识别（/pose6d_perception/detect_suction_target）：采集一帧腕部 RGB-D，YOLO+SAM2 分割，WAPR 估计位姿，筛选吸取点（下压角、工作区、吸盘通道碰撞、IK），选 BASE 系接触点最高的目标。不运动。",
     success: "reason=ok，把准备位/接触位的位姿和关节角写到黑板",
-    failure: "no_object / no_candidate：场景里没有可吸的目标（正常结束循环）；其他 reason（视觉服务、标定、工具、IK、超时）还会写 policy_failure_reason",
+    failure: "no_object / no_candidate：场景里没有可吸的目标（正常结束循环，不写 policy_failure_reason）；服务端以其他 reason 成功返回（tool_mismatch、capture_failed、calibration_unavailable、ik_unavailable 等）时 reason 端口照写该 reason；服务不在、超时或 goal 未以 SUCCEEDED 结束时 reason 为 vision_failed；这些失败都会写 policy_failure_reason",
     running: "等待识别结果（不超过 timeout_sec + 2 s）",
     halt: "取消识别 goal，不等结果",
     blackboard: "prepare_pose / contact_pose 为 x,y,z,qw,qx,qy,qz；prepare_joint_degrees / contact_joint_degrees 可直接接 MoveJ joint_degrees；每次运行开头先清空",

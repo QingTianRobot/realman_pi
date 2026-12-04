@@ -75,7 +75,7 @@ string stage             # capture | segment | pose | screen | select
 | `prepare_joint_degrees` | out | string | | `a,b,c,d,e,f`，可以直接接到 `MoveJ joint_degrees` |
 | `contact_pose` | out | string | | 同上 |
 | `contact_joint_degrees` | out | string | | |
-| `reason` | out | string | | action 的 `reason` |
+| `reason` | out | string | | goal 以 SUCCEEDED 结束时为 action 的 `reason`；server 不在、超时、没有结果或非 SUCCEEDED 时为 `vision_failed` |
 
 返回状态：
 - `reason=ok` → SUCCESS，所有输出端口都写入。
@@ -106,7 +106,7 @@ string stage             # capture | segment | pose | screen | select
 
 - `config/ros/pose6d_perception.yaml`：视觉服务 URI、超时、模型 SHA-256、`models` 注册表、`wapr_reliability`、`suction_selection`、`suction_collision`、`suction` 吸盘几何、`prepare_distance_m`、工作区、`default_profile`。字段从 study 的 `pose6d_bridge.yaml` 和运动配置里挑出识别会用到的部分，注释也一起保留。
 - 相机 profile（话题、frame、序列号、mount、`flange_frame`、`tool_name`）：从 study 的 `grasp_profiles.yaml` 里抽 `right_wrist`/`left_wrist` 两段，放进 `pose6d_perception.yaml` 的 `profiles`，不搬夹爪字段。
-- 手眼外参：沿用 study 的 `config/ros/camera_extrinsics.yaml` 契约（`calibrations.<name>` 下有 `T_flange_color`、`calibration_id`、`intrinsics_sha256`、`camera_serial`、`mount_id`）。这份文件是现场标定结果，按主机保存，不提交真实数值；仓库只放一份带注释的示例和读取校验逻辑。没有这份文件或身份不匹配时，节点会正常启动，但每个 goal 都返回 `calibration_unavailable`。
+- 手眼外参：沿用 study 的 `config/ros/camera_extrinsics.yaml` 契约（`calibrations.<name>` 下有 `T_flange_color`、`calibration_id`、`intrinsics_sha256`、`camera_serial`、`mount_id`）。这份文件是现场标定结果，按主机保存，不提交真实数值；仓库只放一份带注释的示例和读取校验逻辑。（实现后修订）文件缺失时节点启动失败（`load_settings` 抛 `FileNotFoundError`）；标定字段为空/无效或帧名与 profile 不一致时节点正常启动，但每个 goal 都返回 `calibration_unavailable`；彩色内参指纹与 `intrinsics_sha256` 不同时采集一直不通过，返回 `capture_failed`。`camera_serial`、`mount_id` 只作记录，不校验。
 - 吸盘 TCP `tcpsuck`：main 的 `config/ros/realman_coordinates.yaml` 里还没有这个工具，要从 study 搬过来。识别节点只读取它的名字和接触变换，用来算 TCP 目标，不重复写偏移，也不切换控制器工具。
 
 ## 启动

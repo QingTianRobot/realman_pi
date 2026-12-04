@@ -3,7 +3,9 @@
 # A robot host writes its own calibrated values here and keeps them with
 #   git update-index --skip-worktree config/ros/camera_extrinsics.yaml
 # Never commit real calibration values. intrinsics_sha256 is the CameraInfo fingerprint the
-# calibration was solved with (pose6d_perception.rgbd camera identity); a mismatch blocks capture.
+# calibration was solved with (pose6d_perception.capture.camera_identity of the colour CameraInfo);
+# a mismatch makes every capture fail (capture_failed). camera_serial and mount_id are not checked.
+# How to fill it in: website/docs/development/pose6d-perception.md ("写入标定值").
 version: 1
 calibrations:
   right_wrist:

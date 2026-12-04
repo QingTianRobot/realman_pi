@@ -72,8 +72,7 @@ flowchart TB
 | 控制节点 | `Sequence`、`Fallback`、`ReactiveSequence`、`ReactiveFallback` | 只负责组合子节点，不调用 ROS |
 | 装饰节点 | `Repeat`、`Retry`、`RetryUnlessFault`、`MotionDwellMonitor` | 只有一个子节点，重来或提前结束前先 `halt()` 它 |
 | 条件节点 | `InputModeGuard` | 只读不写，从不返回 `RUNNING` |
-| 动作节点 | 其余全部 | 叶节点：调用服务、Action 或话题，或表示某个输入正持有控制权 |
-| 感知节点 | [`DetectPose6dTarget`](./pose6d-perception#行为树叶子-detectpose6dtarget) | 识别目标并写黑板，不运动；详见 [6D 位姿识别](./pose6d-perception) |
+| 动作节点 | 其余全部 | 叶节点：调用服务、Action 或话题，或表示某个输入正持有控制权；其中 [`DetectPose6dTarget`](./pose6d-perception#行为树叶子-detectpose6dtarget) 只识别目标并写黑板，不运动，详见 [6D 位姿识别](./pose6d-perception) |
 
 编写新节点或修改树时，请遵守以下约定；交互模块中的每个节点都按这些约定实现：
 

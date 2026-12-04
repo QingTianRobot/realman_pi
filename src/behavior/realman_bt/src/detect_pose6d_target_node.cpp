@@ -1,5 +1,6 @@
 #include "realman_bt/detect_pose6d_target_node.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <sstream>
 
@@ -45,7 +46,7 @@ bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
       bt_core::OutputPort<std::string>("prepare_joint_degrees", "Prepare joints a,b,c,d,e,f (deg), MoveJ format"),
       bt_core::OutputPort<std::string>("contact_pose", "Contact TCP pose x,y,z,qw,qx,qy,qz in base (m)"),
       bt_core::OutputPort<std::string>("contact_joint_degrees", "Contact joints a,b,c,d,e,f (deg)"),
-      bt_core::OutputPort<std::string>("reason", "DetectSuctionTarget result reason"));
+      bt_core::OutputPort<std::string>("reason", "Action result reason; vision_failed when the server is missing, times out or does not succeed"));
 }
 
 void DetectPose6dTargetNode::writeOutputs(const std::string& prepare_pose, const std::string& prepare_joints,
@@ -94,6 +95,7 @@ bt_core::NodeStatus DetectPose6dTargetNode::start() {
   goal_.arm_id = arm;
   goal_.object_id = getInput<std::string>("object_id").value_or("");
   goal_.timeout_sec = timeout.value();
+  timeout_sec_ = timeout.value();
   if (!client_) {
     client_ = rclcpp_action::create_client<Action>(
         ros_node_->get_node_base_interface(), ros_node_->get_node_graph_interface(),
@@ -132,6 +134,12 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
       reset();
       return bt_core::NodeStatus::SUCCESS;
     }
+    if (wrapped.code != rclcpp_action::ResultCode::SUCCEEDED) {
+      // Aborted/canceled/unknown: the server did not finish the detection, whatever reason it set.
+      setOutput<std::string>("reason", "vision_failed");
+      return fail("vision_failed [" + actionResultCode(wrapped.code) + "]: " +
+                  result.reason + ": " + result.message);
+    }
     if (result.reason == "no_object" || result.reason == "no_candidate") {
       const std::string detail = result.reason + ": " + result.message;
       setOutput<std::string>("reason", result.reason);
@@ -141,10 +149,10 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
       reset();
       return bt_core::NodeStatus::FAILURE;
     }
-    // Fix 4: reason port is vision_failed; the message includes the code and server detail.
-    setOutput<std::string>("reason", "vision_failed");
-    return fail("vision_failed [" + actionResultCode(wrapped.code) + "]: " +
-                result.reason + ": " + result.message);
+    // SUCCEEDED with a server-side failure reason (tool_mismatch, capture_failed, ik_unavailable, ...):
+    // keep the action's reason on the port and record it as the policy failure reason.
+    setOutput<std::string>("reason", result.reason.empty() ? std::string("vision_failed") : result.reason);
+    return fail(result.reason + ": " + result.message);
   }
 
   if (std::chrono::steady_clock::now() > deadline_) {
@@ -157,7 +165,7 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
     }
     cancelGoal();
     setOutput<std::string>("reason", "vision_failed");
-    return fail("pose6d detection timed out after " + std::to_string(goal_.timeout_sec) + " s");
+    return fail("pose6d detection timed out after " + std::to_string(timeout_sec_) + " s");
   }
 
   if (!sent_) {
@@ -183,6 +191,11 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
         }
       }
     };
+    // Send only the budget that is left: after busy retries (or a late server) the full
+    // timeout_sec would let the server run past this leaf's own deadline.
+    const double remaining =
+        std::chrono::duration<double>(deadline_ - std::chrono::steady_clock::now()).count() - kResultGraceSec;
+    goal_.timeout_sec = std::max(remaining, kMinimumGoalTimeoutSec);
     goal_future_ = client_->async_send_goal(goal_, options);
     last_send_time_ = std::chrono::steady_clock::now();
     sent_ = true;

@@ -38,6 +38,8 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
   static constexpr const char* kActionName = "/pose6d_perception/detect_suction_target";
   // Extra time after timeout_sec for the server to deliver its own timeout result.
   static constexpr double kResultGraceSec = 2.0;
+  // Each send carries the time left (deadline - now - grace), never less than this.
+  static constexpr double kMinimumGoalTimeoutSec = 0.1;
 
   static bt_core::PortsList providedPorts();
   bt_core::NodeStatus tick() override;
@@ -55,6 +57,7 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
   rclcpp::Node* ros_node_{nullptr};
   Client::SharedPtr client_;
   Action::Goal goal_;
+  double timeout_sec_{0.0};  // timeout_sec port value of the current run
   bool started_{false};
   bool sent_{false};
   std::shared_future<GoalHandle::SharedPtr> goal_future_;

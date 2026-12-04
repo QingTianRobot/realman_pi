@@ -10,6 +10,7 @@
 #include "rclcpp_action/rclcpp_action.hpp"
 #include "realman_bt/detect_pose6d_target_node.hpp"
 #include "realman_bt/move_j_node.hpp"
+#include "realman_bt/policy_task_config.hpp"
 #include "realman_bt/runtime_snapshot.hpp"
 
 namespace {
@@ -57,7 +58,8 @@ bool waitFree(const std::atomic<bool>& busy, std::chrono::seconds limit) {
 }
 
 struct ServerState {
-  std::atomic<int> mode{0};  // 0 ok, 1 no_candidate, 2 hold until canceled, 3 abort with reason=ok
+  // 0 ok, 1 no_candidate, 2 hold until canceled, 3 abort with reason=ok, 4 succeed with tool_mismatch
+  std::atomic<int> mode{0};
   std::atomic<int> cancels{0};
   std::atomic<int> goals{0};
   std::atomic<int> rejects{0};
@@ -67,6 +69,8 @@ struct ServerState {
   // goal_response_delay_ms: extra sleep in the goal callback before returning, to simulate
   // a slow server response (used to test halt-while-pending behaviour).
   std::atomic<int> goal_response_delay_ms{0};
+  // timeout_sec of the most recently accepted goal.
+  std::atomic<double> last_accepted_timeout{0.0};
 };
 
 }  // namespace
@@ -124,6 +128,7 @@ int main(int argc, char** argv) {
           ++state.rejects;
           return rclcpp_action::GoalResponse::REJECT;
         }
+        state.last_accepted_timeout = goal->timeout_sec;
         ++state.goals;
         return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
       },
@@ -167,7 +172,11 @@ int main(int argc, char** argv) {
             handle->abort(result);
             return;
           }
-          if (state.mode == 1) {
+          if (state.mode == 4) {
+            // A SUCCEEDED result whose reason is a server-side refusal, not vision.
+            result->reason = "tool_mismatch";
+            result->message = "active tool is tcpgrip";
+          } else if (state.mode == 1) {
             result->reason = "no_candidate";
             result->message = "nothing reachable";
           } else {
@@ -206,6 +215,22 @@ int main(int argc, char** argv) {
     assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
     assert(f.read("prepare_pose").empty());
     assert(f.read("detect_reason") == "no_candidate");
+    // An empty scene is a normal loop end, not a policy failure.
+    assert(f.read(realman_bt::kPolicyFailureReasonKey) == "<unset>");
+  }
+
+  // SUCCEEDED with a reason other than ok/no_object/no_candidate: FAILURE, the server's reason is kept
+  // on the reason port (not vision_failed) and recorded as the policy failure reason.
+  {
+    Fixture f;
+    state.mode = 4;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    Node node("tool_mismatch", f.config(ros_node.get(), false));
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(f.read("detect_reason") == "tool_mismatch");
+    assert(f.read("prepare_pose").empty());
+    assert(f.read(realman_bt::kPolicyFailureReasonKey).find("tool_mismatch") != std::string::npos);
+    assert(f.read(realman_bt::kPolicyFailureReasonKey).find("tcpgrip") != std::string::npos);
   }
 
   // Timeout: the leaf cancels the goal and fails.
@@ -272,6 +297,9 @@ int main(int argc, char** argv) {
       }
       assert(state.goals > before_goals);
     }
+    // Give the accept time to reach the client (future ready, callback run) before halting, so the
+    // halt deterministically takes the "accepted but not yet fetched" path.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
     // At this point goal_response_callback has already fired (future ready, abandoned=false).
     // goal_handle_ is still null in the leaf (no tick since sending).
@@ -321,6 +349,9 @@ int main(int argc, char** argv) {
 
     // The 400 ms busy hold ensures the re-ticked node sees at least one REJECT.
     assert(state.rejects > before_rejects);
+    // The goal resent after the rejects carries only the time left, not the full 15 s again.
+    assert(state.last_accepted_timeout.load() > 0.0);
+    assert(state.last_accepted_timeout.load() < 15.0 - 0.15);
 
     assert(waitFree(state.busy, std::chrono::seconds(5)));
   }

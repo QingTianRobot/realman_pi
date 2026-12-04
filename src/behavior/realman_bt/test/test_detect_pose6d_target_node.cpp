@@ -60,6 +60,7 @@ struct ServerState {
   std::atomic<int> mode{0};  // 0 ok, 1 no_candidate, 2 hold until canceled, 3 abort with reason=ok
   std::atomic<int> cancels{0};
   std::atomic<int> goals{0};
+  std::atomic<int> rejects{0};
   // busy: set by execute thread while a goal is running; cleared when done.
   // The goal callback rejects new goals while busy is true (like the real perception server).
   std::atomic<bool> busy{false};
@@ -119,7 +120,10 @@ int main(int argc, char** argv) {
           std::this_thread::sleep_for(std::chrono::milliseconds(delay));
         }
         // Reject while a goal is already executing (like the real perception server).
-        if (state.busy.load()) return rclcpp_action::GoalResponse::REJECT;
+        if (state.busy.load()) {
+          ++state.rejects;
+          return rclcpp_action::GoalResponse::REJECT;
+        }
         ++state.goals;
         return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
       },
@@ -139,9 +143,21 @@ int main(int argc, char** argv) {
                    std::chrono::steady_clock::now() < exec_limit) {
               std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
-            result->reason = "canceled";
+            // Hold busy for ~400 ms after seeing the cancel, to simulate the real server
+            // that takes time to wind down between detection stages.  This exercises the
+            // Fix-1 retry path: the re-ticked node gets REJECT replies while busy is still
+            // true, then succeeds once busy clears.
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
             state.busy = false;
-            handle->canceled(result);
+            if (handle->is_canceling()) {
+              result->reason = "canceled";
+              handle->canceled(result);
+            } else {
+              // 15 s safety guard fired before the goal was canceled; use abort so we
+              // don't call canceled() on a non-canceling goal (which would throw).
+              result->reason = "timeout";
+              handle->abort(result);
+            }
             return;
           }
           if (state.mode == 3) {
@@ -205,7 +221,7 @@ int main(int argc, char** argv) {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     assert(state.cancels > before);
-    waitFree(state.busy, std::chrono::seconds(10));
+    assert(waitFree(state.busy, std::chrono::seconds(10)));
   }
 
   // Halt: cancels the running goal.
@@ -224,19 +240,66 @@ int main(int argc, char** argv) {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     assert(state.cancels > before);
-    waitFree(state.busy, std::chrono::seconds(10));
+    assert(waitFree(state.busy, std::chrono::seconds(10)));
+  }
+
+  // NEW (finding 3): Goal accepted between ticks — leaf halted before poll() fetches the handle.
+  //
+  // After async_send_goal the shared_future is fulfilled and the goal_response_callback fires
+  // (in this order: confirmed in rclcpp_action client.hpp, promise->set_value before callback).
+  // If halt() is called after the callback fired (abandoned==false at that moment) but before
+  // the next tick (which would fetch goal_handle_ from the future), the original code only set
+  // abandoned=true with no cancel.  The fixed cancelGoal() additionally checks whether the
+  // future is already ready and, if so, fetches the handle and cancels it directly.
+  {
+    Fixture f;
+    state.mode = 2;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+
+    const int before_goals = state.goals;
+    const int before_cancels = state.cancels;
+    Node node("accepted_between_ticks", f.config(ros_node.get(), false, "10"));
+
+    // Tick exactly once to send the goal; goal_handle_ is not yet set by poll().
+    assert(node.executeTick() == bt_core::NodeStatus::RUNNING);
+
+    // Wait — WITHOUT ticking — until the server has accepted and started executing.
+    // state.goals increases when ACCEPT_AND_EXECUTE is returned.
+    {
+      const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+      while (state.goals == before_goals && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      assert(state.goals > before_goals);
+    }
+
+    // At this point goal_response_callback has already fired (future ready, abandoned=false).
+    // goal_handle_ is still null in the leaf (no tick since sending).
+    // The fix must detect the ready future in cancelGoal() and cancel the handle directly.
+    node.halt();
+
+    {
+      const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+      while (state.cancels == before_cancels && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      assert(state.cancels > before_cancels);
+    }
+
+    assert(waitFree(state.busy, std::chrono::seconds(10)));
   }
 
   // NEW: Halt then re-tick — the same node must recover and succeed.
-  // The server rejects goals while a goal is executing (busy flag).
-  // After the halt sends a cancel and the execute thread finishes, the server accepts
-  // new goals again, and the re-ticked node must end SUCCESS (Fix 1 retries while busy).
+  // The server holds busy ~400 ms after seeing the cancel (like the real server, which
+  // notices cancel late).  During that window the re-ticked node receives REJECT replies
+  // (rejects counter increases); once busy clears the node ends SUCCESS.
   {
     Fixture f;
     state.mode = 2;  // server holds until canceled
     // Wait for the server to be free before starting this test.
-    waitFree(state.busy, std::chrono::seconds(5));
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
 
+    const int before_rejects = state.rejects;
     Node node("halt_retick", f.config(ros_node.get(), false, "15"));
 
     // Tick for ~500 ms to ensure the goal is in-flight (sent or accepted).
@@ -252,40 +315,40 @@ int main(int argc, char** argv) {
     // Switch to success mode and re-tick the SAME node.
     // Fix 1 retries the goal while the server is still busy processing the cancel;
     // once the server becomes free it accepts the new goal and the node succeeds.
+    // During the busy window the goal-callback issues REJECT → rejects counter rises.
     state.mode = 0;
     assert(tickUntilDone(node, std::chrono::seconds(15)) == bt_core::NodeStatus::SUCCESS);
 
-    waitFree(state.busy, std::chrono::seconds(5));
+    // The 400 ms busy hold ensures the re-ticked node sees at least one REJECT.
+    assert(state.rejects > before_rejects);
+
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
   }
 
   // NEW: Halt while goal response is still pending.
-  // The server's goal callback sleeps 300 ms before accepting, creating a window in
+  // The server's goal callback sleeps ~1000 ms before accepting, creating a window in
   // which the leaf can be halted while the goal_future_ is not yet resolved.
   // The leaf must arrange for the accepted goal to be cancelled via the
-  // goal_response_callback abandoned mechanism, within ~2 s.
+  // goal_response_callback abandoned mechanism, within ~3 s.
   {
     Fixture f;
     state.mode = 2;
     // Ensure the server is free before this test.
-    waitFree(state.busy, std::chrono::seconds(5));
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
 
-    state.goal_response_delay_ms = 300;
+    state.goal_response_delay_ms = 1000;
     const int before_cancels = state.cancels;
     Node node("pending_halt", f.config(ros_node.get(), false, "10"));
 
-    // Tick for ~200 ms to ensure the goal is sent into the pending-response window
-    // (the server callback sleeps 300 ms, so the response has not arrived yet).
-    for (int i = 0; i < 20; ++i) {
-      const auto s = node.executeTick();
-      assert(s == bt_core::NodeStatus::RUNNING);
-      std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
+    // Tick exactly once to ensure the goal is sent into the pending-response window
+    // (the server callback sleeps 1000 ms, so the response has not arrived yet).
+    assert(node.executeTick() == bt_core::NodeStatus::RUNNING);
 
     // Halt while the goal response is still pending: sets abandoned_=true.
     node.halt();
     state.goal_response_delay_ms = 0;  // reset for subsequent tests
 
-    // The abandoned goal_response_callback fires when the server accepts at ~300 ms
+    // The abandoned goal_response_callback fires when the server accepts at ~1000 ms
     // and calls async_cancel_goal(handle), which triggers the server cancel callback.
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     while (state.cancels == before_cancels && std::chrono::steady_clock::now() < until) {
@@ -293,7 +356,7 @@ int main(int argc, char** argv) {
     }
     assert(state.cancels > before_cancels);
 
-    waitFree(state.busy, std::chrono::seconds(10));
+    assert(waitFree(state.busy, std::chrono::seconds(10)));
   }
 
   // NEW: Non-SUCCEEDED result code -> FAILURE with reason port "vision_failed".
@@ -303,7 +366,7 @@ int main(int argc, char** argv) {
     Fixture f;
     state.mode = 3;  // abort with reason="ok"
     // Ensure the server is free before this test.
-    waitFree(state.busy, std::chrono::seconds(5));
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
 
     Node node("aborted", f.config(ros_node.get(), false, "3"));
     assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);

@@ -167,16 +167,20 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
         (std::chrono::steady_clock::now() - last_send_time_) < std::chrono::milliseconds(200)) {
       return bt_core::NodeStatus::RUNNING;
     }
-    // Fix 2: attach a goal_response_callback that cancels the goal if the leaf was
-    // abandoned (halted or timed out) while the response was still pending.
+    // Attach a goal_response_callback that cancels the goal if the leaf was abandoned
+    // (halted or timed out) while the response was still pending.
     // The callback captures shared_ptr values only — never `this` — so it is safe
     // even if the leaf is destroyed before the response arrives.
+    // cancel_state_ is replaced by reset(), so each send has its own independent state.
     rclcpp_action::Client<Action>::SendGoalOptions options;
-    auto abandoned = abandoned_;    // shared_ptr copy
-    auto client_cap = client_;     // shared_ptr copy
-    options.goal_response_callback = [abandoned, client_cap](GoalHandle::SharedPtr handle) {
-      if (handle && abandoned->load()) {
-        (void)client_cap->async_cancel_goal(handle);
+    auto cancel_state = cancel_state_;  // shared_ptr copy
+    auto client_cap = client_;          // shared_ptr copy
+    options.goal_response_callback = [cancel_state, client_cap](GoalHandle::SharedPtr handle) {
+      if (handle && cancel_state->abandoned.load()) {
+        // Exchange prevents a double cancel if cancelGoal() already sent one.
+        if (!cancel_state->cancel_sent.exchange(true)) {
+          (void)client_cap->async_cancel_goal(handle);
+        }
       }
     };
     goal_future_ = client_->async_send_goal(goal_, options);
@@ -217,13 +221,34 @@ bt_core::NodeStatus DetectPose6dTargetNode::tick() { return started_ ? poll() : 
 void DetectPose6dTargetNode::cancelGoal() {
   if (!client_) return;
   if (goal_handle_) {
-    (void)client_->async_cancel_goal(goal_handle_);
+    // The handle is already in hand; cancel directly, guarded by cancel_sent so a concurrent
+    // goal_response_callback (possible if the future arrived between the tick that stored
+    // goal_handle_ and this cancelGoal() call) does not double-cancel.
+    if (!cancel_state_->cancel_sent.exchange(true)) {
+      (void)client_->async_cancel_goal(goal_handle_);
+    }
   } else if (sent_) {
-    // Fix 2: the goal response is still pending; set the abandoned flag so that the
-    // goal_response_callback (running in the ROS executor thread) sends async_cancel_goal
-    // when the response arrives.  This replaces async_cancel_all_goals(), which is both
-    // broader than needed and unreliable when the client is shared with other goals.
-    abandoned_->store(true);
+    // The goal response may still be in transit, OR it may have arrived between the last tick
+    // (which left goal_handle_ null because poll() had not fetched it yet) and this call.
+    // rclcpp_action sets the shared_future's value BEFORE calling goal_response_callback
+    // (confirmed: promise->set_value at line 454, callback at line 456 in client.hpp), so
+    // once the callback has run the future is already ready.
+    //
+    // Strategy:
+    //   1. Set abandoned first so a callback that fires AFTER this point sees the flag.
+    //   2. If the future is already ready (callback has fired or the response arrived without
+    //      the callback observing abandoned=true), fetch the handle and cancel now.
+    //      cancel_sent guards against a double cancel with the callback.
+    cancel_state_->abandoned.store(true);
+    using namespace std::chrono_literals;
+    if (goal_future_.valid() &&
+        goal_future_.wait_for(0ms) == std::future_status::ready) {
+      GoalHandle::SharedPtr handle;
+      try { handle = goal_future_.get(); } catch (...) {}
+      if (handle && !cancel_state_->cancel_sent.exchange(true)) {
+        (void)client_->async_cancel_goal(handle);
+      }
+    }
   }
 }
 
@@ -242,9 +267,9 @@ void DetectPose6dTargetNode::reset() {
   goal_future_ = {};
   result_future_ = {};
   last_send_time_ = {};
-  // Create a fresh abandoned flag so any in-flight goal_response_callback keeps its
-  // own (now-true) copy while the next send starts with a clean false.
-  abandoned_ = std::make_shared<std::atomic<bool>>(false);
+  // Create a fresh cancel_state so any in-flight goal_response_callback keeps its
+  // own (now-stale) instance while the next send starts with a clean state.
+  cancel_state_ = std::make_shared<AbandonedGoalState>();
 }
 
 }  // namespace realman_bt

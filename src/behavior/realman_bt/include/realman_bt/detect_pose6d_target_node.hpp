@@ -63,10 +63,20 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
   std::chrono::steady_clock::time_point deadline_{};
   // Throttle: time of the most recent async_send_goal call (zero before first send).
   std::chrono::steady_clock::time_point last_send_time_{};
-  // Abandoned-goal cancellation: set to true in cancelGoal() when the goal response is still
-  // pending, so the goal_response_callback can call async_cancel_goal on the accepted handle.
-  // A new shared_ptr is created on every reset() so that in-flight callbacks never capture `this`.
-  std::shared_ptr<std::atomic<bool>> abandoned_{std::make_shared<std::atomic<bool>>(false)};
+  // Shared state for abandoned-goal cancellation.  One instance per send; a new instance is
+  // created by reset() so an in-flight callback from a previous send never observes the state
+  // of a later send, and no raw pointer to `this` is ever captured by the callback.
+  //
+  // abandoned  – set by cancelGoal() before the goal_handle_ has been fetched from the
+  //              shared_future.  The goal_response_callback checks this and sends the cancel
+  //              when the server's accept arrives.
+  // cancel_sent – guards against a double cancel: set atomically by whoever (cancelGoal or the
+  //              callback) first decides to cancel; the other path skips.
+  struct AbandonedGoalState {
+    std::atomic<bool> abandoned{false};
+    std::atomic<bool> cancel_sent{false};
+  };
+  std::shared_ptr<AbandonedGoalState> cancel_state_{std::make_shared<AbandonedGoalState>()};
 };
 
 }  // namespace realman_bt

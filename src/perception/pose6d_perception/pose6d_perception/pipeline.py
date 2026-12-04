@@ -58,7 +58,8 @@ def _screen_instance(item, obs, model, settings, ik_port):
 
 
 def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage: None,
-           check_cancel=lambda: None) -> DetectionOutcome:
+           check_cancel=lambda: None, deadline=None) -> DetectionOutcome:
+    """Run one detection. deadline (time.monotonic(), or None) caps every vision service wait."""
     object_id = object_id or settings.default_object_id
     model = settings.models.get(object_id)
     if model is None:
@@ -73,7 +74,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
         check_cancel()
         on_stage("segment")
         try:
-            instances = vision.detect_and_segment(oid, frame["rgb"])
+            instances = vision.detect_and_segment(oid, frame["rgb"], deadline=deadline)
         except VisionError as error:
             return DetectionOutcome("vision_failed", f"segmentation: {error}", observation_id=oid)
         vision_limits = settings.raw["vision"]
@@ -89,7 +90,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
         on_stage("pose")
         _, request = store.batch_request(oid, object_id=object_id, model_sha256=model["model_sha256"])
         try:
-            results = vision.batch_register(request, object_id, model["model_sha256"])
+            results = vision.batch_register(request, object_id, model["model_sha256"], deadline=deadline)
         except VisionError as error:
             return DetectionOutcome("vision_failed", f"pose: {error}", observation_id=oid, instance_count=len(usable))
 
@@ -104,8 +105,10 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                    "pose_reliable": item.get("pose_reliable"), "within_group": item.get("within_group"),
                    "reliability_threshold": item.get("reliability_threshold")}
             if item.get("status") == "ok" and item.get("pose_reliable") is True:
-                if model["annotation"] is None or not model["suction_enabled"]:
+                if model["annotation"] is None:
                     row.update(selection_status="unavailable", selection_reason="SUCTION_ANNOTATION_UNAVAILABLE")
+                elif not model["suction_enabled"]:
+                    row.update(selection_status="unavailable", selection_reason="SUCTION_DISABLED_FOR_MODEL")
                 else:
                     check_cancel()
                     candidates, rejected = _screen_instance(item, obs, model, settings, ik_port)

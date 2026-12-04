@@ -1,4 +1,5 @@
 import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -119,5 +120,54 @@ def test_batch_register_checks_backend_and_model():
         with pytest.raises(VisionError, match="model identity"):
             VisionClient(settings(SimpleNamespace(uri=""), None, pose)).batch_register(
                 {"request_id": "r", "observation_id": "obs1"}, "plug", "q" * 64)
+    finally:
+        pose.close()
+
+
+def _slow(seconds, handler):
+    def answer(request):
+        time.sleep(seconds)
+        return handler(request)
+    return answer
+
+
+def test_slow_service_is_cut_off_at_the_remaining_goal_budget(rgb):
+    yolo = FakeService({"type": "hello", "version": 1, "ready": True, "service": "pose6d_yolo",
+                        "model_sha256": YOLO_HASH}, _slow(3.0, yolo_ok))
+    try:
+        client = VisionClient({**settings(yolo, None, None), "yolo_timeout_sec": 10.0, "connect_timeout_sec": 10.0})
+        started = time.monotonic()
+        with pytest.raises(VisionError):
+            client.detect_and_segment("obs1", rgb, deadline=started + 0.6)
+        assert time.monotonic() - started < 1.5
+    finally:
+        yolo.close()
+
+
+def test_expired_deadline_fails_before_connecting(rgb):
+    yolo = FakeService({"type": "hello", "version": 1, "ready": True, "service": "pose6d_yolo",
+                        "model_sha256": YOLO_HASH}, yolo_ok)
+    try:
+        with pytest.raises(VisionError, match="deadline"):
+            VisionClient(settings(yolo, None, None)).detect_and_segment("obs1", rgb, deadline=time.monotonic() - 1)
+        with pytest.raises(VisionError, match="deadline"):
+            VisionClient(settings(SimpleNamespace(uri=""), None, yolo)).batch_register(
+                {"request_id": "r", "observation_id": "obs1"}, "plug", POSE_HASH, deadline=time.monotonic() - 1)
+        assert yolo.requests == []
+    finally:
+        yolo.close()
+
+
+def test_slow_pose_backend_is_cut_off_at_the_remaining_goal_budget():
+    pose = FakeService({"type": "hello", "ready": True, "algorithms": ["wapr"],
+                        "models": {"plug": {"model_sha256": POSE_HASH}}},
+                       _slow(3.0, lambda r: {"type": "batch_result", "results": []}))
+    try:
+        client = VisionClient({**settings(SimpleNamespace(uri=""), None, pose), "pose_timeout_sec": 10.0})
+        started = time.monotonic()
+        with pytest.raises(VisionError):
+            client.batch_register({"request_id": "r", "observation_id": "obs1"}, "plug", POSE_HASH,
+                                  deadline=started + 0.6)
+        assert time.monotonic() - started < 1.5
     finally:
         pose.close()

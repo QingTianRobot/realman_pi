@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import time
 
 import numpy as np
 
@@ -20,15 +21,26 @@ class VisionClient:
     def __init__(self, vision: dict):
         self.settings = vision
 
-    def _exchange(self, uri, check_hello, request, timeout_sec):
+    @staticmethod
+    def _budget(uri, configured_sec, deadline):
+        """The configured wait, shortened to what is left of the goal (deadline is time.monotonic())."""
+        if deadline is None:
+            return configured_sec
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise VisionError(f"{uri}: detection deadline reached")
+        return min(configured_sec, remaining)
+
+    def _exchange(self, uri, check_hello, request, timeout_sec, deadline=None):
         from websockets.sync.client import connect
 
         connect_timeout = self.settings["connect_timeout_sec"]
+        open_timeout = self._budget(uri, connect_timeout, deadline)
         try:
-            with connect(uri, open_timeout=connect_timeout, max_size=MAX_MESSAGE_BYTES, compression=None) as ws:
-                check_hello(unpackb(ws.recv(timeout=connect_timeout)))
+            with connect(uri, open_timeout=open_timeout, max_size=MAX_MESSAGE_BYTES, compression=None) as ws:
+                check_hello(unpackb(ws.recv(timeout=self._budget(uri, connect_timeout, deadline))))
                 ws.send(packb(request))
-                response = unpackb(ws.recv(timeout=timeout_sec))
+                response = unpackb(ws.recv(timeout=self._budget(uri, timeout_sec, deadline)))
         except VisionError:
             raise
         except Exception as error:  # connection refused, timeout, closed socket, bad msgpack
@@ -37,14 +49,14 @@ class VisionClient:
             raise VisionError(f"{uri} returned a non-mapping response")
         return response
 
-    def _call(self, uri, service, expected_hash, request, timeout_sec):
+    def _call(self, uri, service, expected_hash, request, timeout_sec, deadline=None):
         def check(hello):
             if (not isinstance(hello, dict) or hello.get("type") != "hello" or hello.get("version") != 1
                     or not hello.get("ready") or hello.get("service") != service
                     or hello.get("model_sha256") != expected_hash):
                 raise VisionError(f"{service} backend identity or readiness mismatch")
 
-        response = self._exchange(uri, check, request, timeout_sec)
+        response = self._exchange(uri, check, request, timeout_sec, deadline)
         if (response.get("request_id") != request["request_id"]
                 or response.get("observation_id") != request["observation_id"]):
             raise VisionError(f"{service} response identity mismatch")
@@ -54,7 +66,8 @@ class VisionClient:
             raise VisionError(f"{service} response model identity mismatch")
         return response
 
-    def detect_and_segment(self, observation_id: str, rgb: np.ndarray) -> dict:
+    def detect_and_segment(self, observation_id: str, rgb: np.ndarray, deadline: float | None = None) -> dict:
+        """YOLO then SAM2. deadline (time.monotonic()) caps every connect and receive wait."""
         s = self.settings
         height, width = rgb.shape[:2]
         if width * height > s["max_image_pixels"]:
@@ -62,7 +75,7 @@ class VisionClient:
         detections = self._call(s["yolo_ws_uri"], "pose6d_yolo", s["yolo_model_sha256"], {
             "type": "detect", "version": 1, "request_id": _request_id(), "observation_id": observation_id,
             "rgb": rgb, "confidence_threshold": float(s["confidence_threshold"]),
-            "max_detections": s["max_detections"]}, s["yolo_timeout_sec"])
+            "max_detections": s["max_detections"]}, s["yolo_timeout_sec"], deadline)
         if detections.get("image_size") != [width, height]:
             raise VisionError("YOLO image dimensions differ from the frozen observation")
         rows = detections.get("detections")
@@ -80,7 +93,7 @@ class VisionClient:
             return {}
         masks = self._call(s["sam2_ws_uri"], "pose6d_sam2", s["sam2_model_sha256"], {
             "type": "segment", "version": 1, "request_id": _request_id(), "observation_id": observation_id,
-            "rgb": rgb, "detections": rows}, s["sam2_timeout_sec"])
+            "rgb": rgb, "detections": rows}, s["sam2_timeout_sec"], deadline)
         if masks.get("image_size") != [width, height]:
             raise VisionError("SAM2 image dimensions differ from the frozen observation")
         results = masks.get("results")
@@ -111,7 +124,8 @@ class VisionClient:
             instances[f"{observation_id}:{row['detection_id']}"] = entry
         return instances
 
-    def batch_register(self, request: dict, object_id: str, model_sha256: str) -> list:
+    def batch_register(self, request: dict, object_id: str, model_sha256: str, deadline: float | None = None) -> list:
+        """WAPR batch registration. deadline (time.monotonic()) caps every connect and receive wait."""
         def check(hello):
             algorithms = hello.get("algorithms") if isinstance(hello, dict) else None
             if (not isinstance(hello, dict) or hello.get("type") != "hello" or not hello.get("ready")
@@ -122,7 +136,8 @@ class VisionClient:
             if registered_hash != model_sha256:
                 raise VisionError("pose backend model identity mismatch")
 
-        result = self._exchange(self.settings["pose_ws_uri"], check, request, self.settings["pose_timeout_sec"])
+        result = self._exchange(self.settings["pose_ws_uri"], check, request, self.settings["pose_timeout_sec"],
+                                deadline)
         if result.get("type") != "batch_result" or not isinstance(result.get("results"), list):
             raise VisionError(result.get("message", "pose backend batch inference failed"))
         return result["results"]

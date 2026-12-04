@@ -53,13 +53,16 @@ class FakeVision:
             {"instance_id": None, "status": "ok", "within_group": 12.0, "score": 4.0,
              "pose_camera_object": object_pose.tolist()}]
         self.fail = fail
+        self.deadlines = []
 
-    def detect_and_segment(self, observation_id, rgb):
+    def detect_and_segment(self, observation_id, rgb, deadline=None):
+        self.deadlines.append(deadline)
         if self.fail == "segment":
             raise VisionError("yolo down")
         return {f"{observation_id}:0": item for item in self.instances.values()}
 
-    def batch_register(self, request, object_id, model_sha256):
+    def batch_register(self, request, object_id, model_sha256, deadline=None):
+        self.deadlines.append(deadline)
         if self.fail == "pose":
             raise VisionError("wapr down")
         return [{**r, "instance_id": r["instance_id"] or request["instances"][0]["instance_id"]} for r in self.results]
@@ -133,3 +136,16 @@ def test_cancel_between_stages():
         if len(calls) == 2:
             raise Canceled()
     assert detect(frame(), "plug", settings(), FakeVision(), ik(), check_cancel=check).reason == "canceled"
+
+
+def test_goal_deadline_reaches_every_vision_call():
+    vision = FakeVision()
+    assert detect(frame(), "plug", settings(), vision, ik(), deadline=123.5).reason == "ok"
+    assert vision.deadlines == [123.5, 123.5]
+
+
+def test_model_with_suction_disabled_is_no_candidate_with_reason():
+    config = settings()
+    config.models["plug"]["suction_enabled"] = False
+    outcome = detect(frame(), "plug", config, FakeVision(), ik())
+    assert outcome.reason == "no_candidate" and "禁用吸取" in outcome.message

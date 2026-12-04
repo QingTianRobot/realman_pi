@@ -206,7 +206,7 @@ class Pose6dPerceptionNode(Node):
                 except TimeoutError as error:
                     return DetectionOutcome("capture_failed", f"capture failed: {error}")
                 return detect(frame, goal.object_id, self.settings, self.vision, DriverIkPort(self._solve),
-                              on_stage=stage, check_cancel=check_cancel)
+                              on_stage=stage, check_cancel=check_cancel, deadline=deadline)
             except Canceled:
                 return DetectionOutcome("canceled", "detection canceled")
             except TimeoutError as error:

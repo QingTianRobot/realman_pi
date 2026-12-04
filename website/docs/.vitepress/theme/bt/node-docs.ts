@@ -268,6 +268,16 @@ export const nodeDocs: Record<string, NodeDoc> = {
     blackboard: "table_clear 输出到 {pick_table_clear}；阈值取自 policy_task.yaml 的 object_detection",
     page: "./policy-task#白色物体检测-whiteobjectsremain",
   },
+  DetectPose6dTarget: {
+    category: "action",
+    summary: "调用 6D 位姿识别（/pose6d_perception/detect_suction_target）：采集一帧腕部 RGB-D，YOLO+SAM2 分割，WAPR 估计位姿，筛选吸取点（下压角、工作区、吸盘通道碰撞、IK），选 BASE 系接触点最高的目标。不运动。",
+    success: "reason=ok，把准备位/接触位的位姿和关节角写到黑板",
+    failure: "no_object / no_candidate：场景里没有可吸的目标（正常结束循环）；其他 reason（视觉服务、标定、工具、IK、超时）还会写 policy_failure_reason",
+    running: "等待识别结果（不超过 timeout_sec + 2 s）",
+    halt: "取消识别 goal，不等结果",
+    blackboard: "prepare_pose / contact_pose 为 x,y,z,qw,qx,qy,qz；prepare_joint_degrees / contact_joint_degrees 可直接接 MoveJ joint_degrees；每次运行开头先清空",
+    page: "./pose6d-perception#行为树叶子-detectpose6dtarget",
+  },
   WhileGraspHeld: {
     category: "decorator",
     summary: "抓取清台树中包住搬运运动（竖直抬起、抬升位姿、转到放置侧）：子节点执行期间每个 tick 先读夹爪位置，物体掉落就停止运动，让外层 RetryUnlessFault（大重试）回位后重新运行策略。",

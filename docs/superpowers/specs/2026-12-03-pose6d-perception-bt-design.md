@@ -39,7 +39,7 @@ float64 timeout_sec
 # result
 string reason            # ok | no_object | no_candidate | vision_failed |
                          # calibration_unavailable | capture_failed | ik_unavailable |
-                         # invalid_goal | canceled
+                         # tool_mismatch | invalid_goal | canceled
 string message           # 人可读的诊断，带具体原因
 string observation_id
 string instance_id
@@ -49,7 +49,7 @@ float64[16] t_base_object            # 行优先 4x4，单位 m
 float64[3] prepare_position_m        # 准备位 TCP（接触点沿外法向 prepare_distance_m）
 float64[4] prepare_quaternion_wxyz
 float64[6] prepare_joint_degrees     # /solve_ik 解，种子为采集时的关节角
-float64[3] contact_position_m        # 接触位 TCP（距离 0）
+float64[3] contact_position_m        # 接触位 TCP（沿法向压入 contact_offset_m）
 float64[4] contact_quaternion_wxyz
 float64[6] contact_joint_degrees
 int32 candidate_count                # 通过全部筛选的候选数
@@ -122,6 +122,7 @@ string stage             # capture | segment | pose | screen | select
 - 采集要求关节停稳、RGB-D 时间差和新鲜度在配置范围内、frame 一致、内参指纹与标定一致，否则返回 `capture_failed`，message 写明具体哪一项不满足。
 - 采集时刻没有 TF：可以继续做相机系识别，但不产出 BASE 目标，返回 `calibration_unavailable`。不允许回退到最新 TF 或单位矩阵。
 - `/solve_ik` 不可用 → `ik_unavailable`；IK 无解只是筛掉对应候选，全部筛掉就是 `no_candidate`，message 附 `batch_rejection_summary`。
+- IK 按控制器当前工具求解。active tool 不是 `tcpsuck` 时返回 `tool_mismatch`。active tool 状态取自驱动发布的 `/<arm>/coordinates/state`（`current_tool` / `tool_matched`，latched）；驱动启动后、`VerifyCoordinates` 执行前，`tool_matched` 反映的是配置中是否定义了该工具帧，而非控制器的实际回读；若此时用的是在配置里定义了但控制器尚未写入的工具，`tool_matched` 可能为真，但实际 IK 解不对应真实 TCP。
 - 识别成功不代表位姿一定正确，也不代表路径无碰撞。文档要写明吸盘圆柱碰撞检查的覆盖范围：只看接触点外法向 10–100 mm、基于采集帧点云，不含整臂。
 
 ## 测试
@@ -144,3 +145,4 @@ string stage             # capture | segment | pose | screen | select
 
 - 部署在哪台机器、哪只臂：SJDrealman 目前只有左臂在采集，有没有装吸盘、做过腕部手眼标定，还要确认。代码不写死，默认 `default_profile: right_wrist`，和 study 保持一致。
 - 用 `/solve_ik` 逐个候选求解会比 study 的本地 ctypes IK 慢。如果候选多、实测超过几秒，再考虑在驱动里加批量 IK 服务。这不在本次范围。
+- main 的腕部相机目前 `wrist_cameras.mode: color`，因为 USB 拓扑的限制，彩色和深度两路互斥，所以现场暂时拿不到深度图，`capture` 会返回 `capture_failed`。要在现场跑起来，得先解决深度流，或者改用别的 RGB-D 源。

@@ -87,6 +87,14 @@ HTTP / WebSocket `:8765`，浏览器不直接访问 ROS。它调用上面的 Act
 
 契约：[三臂 ChArUco 手眼标定](../development/camera-calibration)、[相机指南](../guide/cameras)。
 
+## 6D 位姿识别 `pose6d_perception`
+
+拥有者：`pose6d_perception`（`src/perception/pose6d_perception`）。可选服务，profile `pose6d`，不随 bringup 默认启动。契约：[6D 位姿识别](../development/pose6d-perception)。
+
+| 名称 | 类型 | 说明 |
+| --- | --- | --- |
+| `/pose6d_perception/detect_suction_target` | Action `DetectSuctionTarget` | 采集一帧腕部 RGB-D → YOLO + SAM2 分割 → WAPR 位姿估计 → 筛选吸取点 → 返回准备位/接触位的位姿与关节角；不运动 |
+
 ## 数据录制 `realman_recording`
 
 只订阅驱动与夹爪输出，不创建 SDK 客户端，不发布运动命令。契约：[独立数据录制平台](../development/recording-platform)。

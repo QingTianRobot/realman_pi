@@ -1,8 +1,10 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <future>
+#include <memory>
 #include <string>
 
 #include "bt_core/leaf_node.hpp"
@@ -59,6 +61,12 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
   GoalHandle::SharedPtr goal_handle_;
   std::shared_future<GoalHandle::WrappedResult> result_future_;
   std::chrono::steady_clock::time_point deadline_{};
+  // Throttle: time of the most recent async_send_goal call (zero before first send).
+  std::chrono::steady_clock::time_point last_send_time_{};
+  // Abandoned-goal cancellation: set to true in cancelGoal() when the goal response is still
+  // pending, so the goal_response_callback can call async_cancel_goal on the accepted handle.
+  // A new shared_ptr is created on every reset() so that in-flight callbacks never capture `this`.
+  std::shared_ptr<std::atomic<bool>> abandoned_{std::make_shared<std::atomic<bool>>(false)};
 };
 
 }  // namespace realman_bt

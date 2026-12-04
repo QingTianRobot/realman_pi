@@ -47,10 +47,25 @@ bt_core::NodeStatus tickUntilDone(Node& node, std::chrono::milliseconds limit) {
   return status;
 }
 
+// Wait up to `limit` for `busy` to become false. Returns true if it cleared in time.
+bool waitFree(const std::atomic<bool>& busy, std::chrono::seconds limit) {
+  const auto deadline = std::chrono::steady_clock::now() + limit;
+  while (busy.load() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return !busy.load();
+}
+
 struct ServerState {
-  std::atomic<int> mode{0};  // 0 ok, 1 no_candidate, 2 hold until canceled
+  std::atomic<int> mode{0};  // 0 ok, 1 no_candidate, 2 hold until canceled, 3 abort with reason=ok
   std::atomic<int> cancels{0};
   std::atomic<int> goals{0};
+  // busy: set by execute thread while a goal is running; cleared when done.
+  // The goal callback rejects new goals while busy is true (like the real perception server).
+  std::atomic<bool> busy{false};
+  // goal_response_delay_ms: extra sleep in the goal callback before returning, to simulate
+  // a slow server response (used to test halt-while-pending behaviour).
+  std::atomic<int> goal_response_delay_ms{0};
 };
 
 }  // namespace
@@ -98,6 +113,13 @@ int main(int argc, char** argv) {
       ros_node, Node::kActionName,
       [&state](const rclcpp_action::GoalUUID&, std::shared_ptr<const Action::Goal> goal) {
         assert(goal->arm_id == "r");
+        // Simulate a slow goal callback if requested (used to test halt-while-pending).
+        int delay = state.goal_response_delay_ms.load();
+        if (delay > 0) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+        }
+        // Reject while a goal is already executing (like the real perception server).
+        if (state.busy.load()) return rclcpp_action::GoalResponse::REJECT;
         ++state.goals;
         return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
       },
@@ -107,11 +129,26 @@ int main(int argc, char** argv) {
       },
       [&state](const std::shared_ptr<ServerGoalHandle> handle) {
         std::thread([&state, handle]() {
+          state.busy = true;
           auto result = std::make_shared<Action::Result>();
           if (state.mode == 2) {
-            while (!handle->is_canceling()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            // Hold until canceled; apply a generous wall-clock limit so the execute
+            // thread always terminates even if is_canceling() is slow.
+            const auto exec_limit = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+            while (!handle->is_canceling() &&
+                   std::chrono::steady_clock::now() < exec_limit) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
             result->reason = "canceled";
+            state.busy = false;
             handle->canceled(result);
+            return;
+          }
+          if (state.mode == 3) {
+            // mode 3: ABORT with reason="ok" to test Fix 4 (non-SUCCEEDED code -> vision_failed).
+            state.busy = false;
+            result->reason = "ok";
+            handle->abort(result);
             return;
           }
           if (state.mode == 1) {
@@ -126,6 +163,7 @@ int main(int argc, char** argv) {
             result->contact_quaternion_wxyz = {0, 1, 0, 0};
             result->contact_joint_degrees = {6, 5, 4, 3, 2, 1};
           }
+          state.busy = false;
           handle->succeed(result);
         }).detach();
       });
@@ -133,6 +171,7 @@ int main(int argc, char** argv) {
   // ok: SUCCESS and every output written.
   {
     Fixture f;
+    state.mode = 0;
     Node node("ok", f.config(ros_node.get(), false));
     assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::SUCCESS);
     assert(f.read("prepare_pose") == "0.1,0.2,0.3,1,0,0,0");
@@ -166,6 +205,7 @@ int main(int argc, char** argv) {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     assert(state.cancels > before);
+    waitFree(state.busy, std::chrono::seconds(10));
   }
 
   // Halt: cancels the running goal.
@@ -184,6 +224,93 @@ int main(int argc, char** argv) {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     assert(state.cancels > before);
+    waitFree(state.busy, std::chrono::seconds(10));
+  }
+
+  // NEW: Halt then re-tick — the same node must recover and succeed.
+  // The server rejects goals while a goal is executing (busy flag).
+  // After the halt sends a cancel and the execute thread finishes, the server accepts
+  // new goals again, and the re-ticked node must end SUCCESS (Fix 1 retries while busy).
+  {
+    Fixture f;
+    state.mode = 2;  // server holds until canceled
+    // Wait for the server to be free before starting this test.
+    waitFree(state.busy, std::chrono::seconds(5));
+
+    Node node("halt_retick", f.config(ros_node.get(), false, "15"));
+
+    // Tick for ~500 ms to ensure the goal is in-flight (sent or accepted).
+    for (int i = 0; i < 50; ++i) {
+      assert(node.executeTick() == bt_core::NodeStatus::RUNNING);
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    // Halt: sends async_cancel_goal if the goal was accepted, or sets the abandoned_
+    // flag for the goal_response_callback if the response is still pending.
+    node.halt();
+
+    // Switch to success mode and re-tick the SAME node.
+    // Fix 1 retries the goal while the server is still busy processing the cancel;
+    // once the server becomes free it accepts the new goal and the node succeeds.
+    state.mode = 0;
+    assert(tickUntilDone(node, std::chrono::seconds(15)) == bt_core::NodeStatus::SUCCESS);
+
+    waitFree(state.busy, std::chrono::seconds(5));
+  }
+
+  // NEW: Halt while goal response is still pending.
+  // The server's goal callback sleeps 300 ms before accepting, creating a window in
+  // which the leaf can be halted while the goal_future_ is not yet resolved.
+  // The leaf must arrange for the accepted goal to be cancelled via the
+  // goal_response_callback abandoned mechanism, within ~2 s.
+  {
+    Fixture f;
+    state.mode = 2;
+    // Ensure the server is free before this test.
+    waitFree(state.busy, std::chrono::seconds(5));
+
+    state.goal_response_delay_ms = 300;
+    const int before_cancels = state.cancels;
+    Node node("pending_halt", f.config(ros_node.get(), false, "10"));
+
+    // Tick for ~200 ms to ensure the goal is sent into the pending-response window
+    // (the server callback sleeps 300 ms, so the response has not arrived yet).
+    for (int i = 0; i < 20; ++i) {
+      const auto s = node.executeTick();
+      assert(s == bt_core::NodeStatus::RUNNING);
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
+    // Halt while the goal response is still pending: sets abandoned_=true.
+    node.halt();
+    state.goal_response_delay_ms = 0;  // reset for subsequent tests
+
+    // The abandoned goal_response_callback fires when the server accepts at ~300 ms
+    // and calls async_cancel_goal(handle), which triggers the server cancel callback.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (state.cancels == before_cancels && std::chrono::steady_clock::now() < until) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    assert(state.cancels > before_cancels);
+
+    waitFree(state.busy, std::chrono::seconds(10));
+  }
+
+  // NEW: Non-SUCCEEDED result code -> FAILURE with reason port "vision_failed".
+  // The server aborts the goal but sets result.reason="ok"; the server's string must
+  // NOT appear in the reason port — vision_failed must appear instead (Fix 4).
+  {
+    Fixture f;
+    state.mode = 3;  // abort with reason="ok"
+    // Ensure the server is free before this test.
+    waitFree(state.busy, std::chrono::seconds(5));
+
+    Node node("aborted", f.config(ros_node.get(), false, "3"));
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(f.read("detect_reason") == "vision_failed");
+    assert(node.failureReason().find("vision_failed") != std::string::npos);
+    // The failure message must include the result code so callers can diagnose the problem.
+    assert(node.failureReason().find("ABORTED") != std::string::npos);
   }
 
   executor.cancel();

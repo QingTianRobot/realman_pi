@@ -1,0 +1,85 @@
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <memory>
+#include <string>
+
+#include "bt_core/leaf_node.hpp"
+#include "rclcpp/rclcpp.hpp"
+#include "rclcpp_action/rclcpp_action.hpp"
+#include "realman_msgs/action/detect_suction_target.hpp"
+
+namespace realman_bt {
+
+// "x,y,z,qw,qx,qy,qz" (metres, quaternion w first), the format MoveL-style leaves will read.
+std::string formatPose(const std::array<double, 3>& position, const std::array<double, 4>& quaternion_wxyz);
+// "a,b,c,d,e,f" in degrees, the format MoveJ's joint_degrees port parses.
+std::string formatJoints(const std::array<double, 6>& joints);
+
+// Runs one 6D pose detection through /pose6d_perception/detect_suction_target and writes the
+// selected suction target to the blackboard. Nothing moves.
+//
+// SUCCESS: reason=ok; all pose/joint outputs are written.
+// FAILURE with reason no_object / no_candidate: the scene has nothing to pick (normal end of a loop).
+// FAILURE otherwise: server missing/timeout, vision, calibration, tool or IK problems; the reason and
+//   message also go to policy_failure_reason.
+// Outputs are cleared at the start of every run, so a failure never leaves an old target behind.
+// Halt cancels the goal and does not wait for its result.
+// dry_run=true validates the ports, sends nothing and succeeds with empty outputs.
+class DetectPose6dTargetNode final : public bt_core::ActionNode {
+ public:
+  using bt_core::ActionNode::ActionNode;
+  using Action = realman_msgs::action::DetectSuctionTarget;
+  using Client = rclcpp_action::Client<Action>;
+  using GoalHandle = Client::GoalHandle;
+  static constexpr const char* kActionName = "/pose6d_perception/detect_suction_target";
+  // Extra time after timeout_sec for the server to deliver its own timeout result.
+  static constexpr double kResultGraceSec = 2.0;
+  // Each send carries the time left (deadline - now - grace), never less than this.
+  static constexpr double kMinimumGoalTimeoutSec = 0.1;
+
+  static bt_core::PortsList providedPorts();
+  bt_core::NodeStatus tick() override;
+  void onHalted() override;
+
+ private:
+  bt_core::NodeStatus start();
+  bt_core::NodeStatus poll();
+  bt_core::NodeStatus fail(const std::string& reason);
+  void writeOutputs(const std::string& prepare_pose, const std::string& prepare_joints,
+                    const std::string& contact_pose, const std::string& contact_joints);
+  void cancelGoal();
+  void reset();
+
+  rclcpp::Node* ros_node_{nullptr};
+  Client::SharedPtr client_;
+  Action::Goal goal_;
+  double timeout_sec_{0.0};  // timeout_sec port value of the current run
+  bool started_{false};
+  bool sent_{false};
+  std::shared_future<GoalHandle::SharedPtr> goal_future_;
+  GoalHandle::SharedPtr goal_handle_;
+  std::shared_future<GoalHandle::WrappedResult> result_future_;
+  std::chrono::steady_clock::time_point deadline_{};
+  // Throttle: time of the most recent async_send_goal call (zero before first send).
+  std::chrono::steady_clock::time_point last_send_time_{};
+  // Shared state for abandoned-goal cancellation.  One instance per send; a new instance is
+  // created by reset() so an in-flight callback from a previous send never observes the state
+  // of a later send, and no raw pointer to `this` is ever captured by the callback.
+  //
+  // abandoned  – set by cancelGoal() before the goal_handle_ has been fetched from the
+  //              shared_future.  The goal_response_callback checks this and sends the cancel
+  //              when the server's accept arrives.
+  // cancel_sent – guards against a double cancel: set atomically by whoever (cancelGoal or the
+  //              callback) first decides to cancel; the other path skips.
+  struct AbandonedGoalState {
+    std::atomic<bool> abandoned{false};
+    std::atomic<bool> cancel_sent{false};
+  };
+  std::shared_ptr<AbandonedGoalState> cancel_state_{std::make_shared<AbandonedGoalState>()};
+};
+
+}  // namespace realman_bt

@@ -27,7 +27,7 @@ Treat `src/behavior/realman_bt/` and `config/behavior-trees/` as a robot-motion 
 
 ## Current Runtime Shape
 
-The executor currently registers `Sequence`, `ReactiveSequence`, `ReactiveFallback`, `Fallback`, `Repeat`, `Retry`, `RetryUnlessFault`, `GripperReady`, `PolicyRun`, `FailInputMode`, input-mode nodes, `MoveJ`, `ThreeArmMoveJ`, `RotateJoint`, `MoveJointTo`, `WhiteObjectsRemain`, `SetBool`, `CheckBool`, and `CartesianVelocityForDuration`. The production trees are:
+The executor currently registers `Sequence`, `ReactiveSequence`, `ReactiveFallback`, `Fallback`, `Repeat`, `Retry`, `RetryUnlessFault`, `GripperReady`, `PolicyRun`, `FailInputMode`, input-mode nodes, `MoveJ`, `ThreeArmMoveJ`, `RotateJoint`, `MoveJointTo`, `WhiteObjectsRemain`, `SetBool`, `CheckBool`, `CartesianVelocityForDuration`, and `DetectPose6dTarget` (runs one 6D pose detection via `/pose6d_perception/detect_suction_target` and writes the suction target poses and joint angles to the blackboard; does not move; see [6D 位姿识别](https://github.com/QingTianRobot/realman_pi/blob/main/website/docs/development/pose6d-perception.md)). The production trees are:
 
 | XML | Purpose | Lifecycle |
 | --- | --- | --- |

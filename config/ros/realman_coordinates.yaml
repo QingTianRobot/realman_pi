@@ -77,6 +77,16 @@ robots:
           quaternion_wxyz: [1.0, 0.0, 0.0, 0.0]
         payload_kg: 0.80
         center_of_mass_m: [0.0, 0.0, 0.060]
+      tcpsuck:
+        # Suction-cup contact centre for 6D pose suction (pose6d_perception). Values copied from the
+        # study fork's measured install; re-measure on this robot before any motion uses them.
+        controller_name: tcpsuck
+        ros_frame_id: r/tool/tcpsuck
+        pose:
+          xyz_m: [0.0, 0.0, 0.140]
+          quaternion_wxyz: [0.70710678, 0.0, 0.0, 0.70710678]
+        payload_kg: 0.10
+        center_of_mass_m: [0.0, 0.0, 0.060]
     work_frames:
       cell:
         controller_name: cell

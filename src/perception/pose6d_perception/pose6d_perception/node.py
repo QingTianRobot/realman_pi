@@ -62,7 +62,10 @@ class Pose6dPerceptionNode(Node):
         # Only valid while a goal is executing (self.busy is held).
         self._goal_deadline = None        # time.monotonic() deadline; None outside a goal
         self._goal_check_cancel = None    # callable; raises Canceled or TimeoutError
-        self._goal_ik_service_ok = False  # True once service confirmed available this goal
+        # /solve_ik availability this goal: "unknown" until checked, then "ok" or "unavailable".
+        # Once "unavailable", every later IK call of the same goal fails at once (ik_unavailable)
+        # instead of waiting service_timeout_sec again until the goal times out.
+        self._goal_ik_service = "unknown"
         self.server = ActionServer(self, DetectSuctionTarget, ACTION_NAME, self._execute,
                                    goal_callback=self._accept, cancel_callback=lambda _: CancelResponse.ACCEPT,
                                    callback_group=ReentrantCallbackGroup())
@@ -106,10 +109,13 @@ class Pose6dPerceptionNode(Node):
             budget = configured_timeout
 
         # Check service availability once per goal (not on every IK call).
-        if not self._goal_ik_service_ok:
+        if self._goal_ik_service == "unavailable":
+            raise TimeoutError(f"/{self.arm}/solve_ik is not available")
+        if self._goal_ik_service == "unknown":
             if not self.ik_client.wait_for_service(timeout_sec=budget):
+                self._goal_ik_service = "unavailable"
                 raise TimeoutError(f"/{self.arm}/solve_ik is not available")
-            self._goal_ik_service_ok = True
+            self._goal_ik_service = "ok"
             # Recompute remaining budget after the (potentially blocking) service check.
             if self._goal_deadline is not None:
                 remaining = self._goal_deadline - time.monotonic()
@@ -193,7 +199,7 @@ class Pose6dPerceptionNode(Node):
         # Cleared in the finally block even if an exception propagates.
         self._goal_deadline = deadline
         self._goal_check_cancel = check_cancel
-        self._goal_ik_service_ok = False
+        self._goal_ik_service = "unknown"
         try:
             try:
                 problem = self._tool_problem()
@@ -214,7 +220,7 @@ class Pose6dPerceptionNode(Node):
         finally:
             self._goal_deadline = None
             self._goal_check_cancel = None
-            self._goal_ik_service_ok = False
+            self._goal_ik_service = "unknown"
 
 
 def main():

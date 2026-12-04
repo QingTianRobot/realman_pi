@@ -153,7 +153,7 @@ def test_solve_fails_fast_with_expired_deadline(graph):
     svc = _slow_ik_service(helper, 5.0)
 
     node._goal_deadline = time.monotonic() - 0.5  # already expired
-    node._goal_ik_service_ok = False
+    node._goal_ik_service = "unknown"
 
     def check_cancel():
         if time.monotonic() > node._goal_deadline:
@@ -183,7 +183,7 @@ def test_solve_respects_remaining_budget(graph):
 
     deadline = time.monotonic() + 1.0
     node._goal_deadline = deadline
-    node._goal_ik_service_ok = False  # trigger service check; service is already up
+    node._goal_ik_service = "unknown"  # trigger service check; service is already up
 
     def check_cancel():
         if time.monotonic() > deadline:
@@ -211,7 +211,7 @@ def test_solve_fails_fast_on_cancel(graph):
     svc = _slow_ik_service(helper, 5.0)
 
     node._goal_deadline = time.monotonic() + 100.0  # far future, no deadline pressure
-    node._goal_ik_service_ok = True  # skip service check so only the cancel path is tested
+    node._goal_ik_service = "ok"  # skip service check so only the cancel path is tested
 
     def check_cancel():
         raise Canceled()
@@ -224,3 +224,24 @@ def test_solve_fails_fast_on_cancel(graph):
     elapsed = time.monotonic() - t0
     assert elapsed < 0.4, f"_solve took {elapsed:.2f} s on cancel, expected < 0.4 s"
     del svc
+
+
+def test_unavailable_ik_service_fails_fast_for_the_rest_of_the_goal(graph):
+    """With /r/solve_ik missing, only the first IK call of a goal waits for the service.
+
+    Before the fix every call waited service_timeout_sec again, so a goal with the driver down ran to its
+    full timeout and ended as vision_failed instead of ik_unavailable.
+    """
+    node, _ = graph
+    node._goal_deadline = time.monotonic() + 100.0
+    node._goal_check_cancel = lambda: None
+    node._goal_ik_service = "unknown"
+
+    with pytest.raises(TimeoutError, match="not available"):
+        node._solve([0.0, 0.0, 0.3], [1.0, 0.0, 0.0, 0.0], [0.0] * 6)
+    assert node._goal_ik_service == "unavailable"
+    for _ in range(5):
+        started = time.monotonic()
+        with pytest.raises(TimeoutError, match="not available"):
+            node._solve([0.0, 0.0, 0.3], [1.0, 0.0, 0.0, 0.0], [0.0] * 6)
+        assert time.monotonic() - started < 0.1

@@ -1,0 +1,28 @@
+# Wrist hand-eye results used by pose6d_perception. T_flange_color maps the colour optical frame to
+# the flange frame (row-major 4x4, metres). This tracked file is a template: every value is null.
+# A robot host writes its own calibrated values here and keeps them with
+#   git update-index --skip-worktree config/ros/camera_extrinsics.yaml
+# Never commit real calibration values. intrinsics_sha256 is the CameraInfo fingerprint the
+# calibration was solved with (pose6d_perception.capture.camera_identity of the colour CameraInfo);
+# a mismatch makes every capture fail (capture_failed). camera_serial and mount_id are not checked.
+# How to fill it in: website/docs/development/pose6d-perception.md ("写入标定值").
+version: 1
+calibrations:
+  right_wrist:
+    calibration_id: null
+    camera_serial: null
+    mount_id: right_wrist_1
+    flange_frame: r/link_6
+    color_frame: camera_right_color_optical_frame
+    intrinsics_sha256: null
+    result_file: null
+    T_flange_color: null
+  left_wrist:
+    calibration_id: null
+    camera_serial: null
+    mount_id: left_wrist_1
+    flange_frame: l/link_6
+    color_frame: camera_left_color_optical_frame
+    intrinsics_sha256: null
+    result_file: null
+    T_flange_color: null

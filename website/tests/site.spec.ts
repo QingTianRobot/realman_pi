@@ -150,6 +150,7 @@ test("documentation routes render", async ({ page }) => {
     "development/gripper-control",
     "development/policy-bridge",
     "development/policy-task",
+    "development/pose6d-perception",
     "development/training-console",
     "development/training-console-web",
     "development/training-cli-walkthrough",

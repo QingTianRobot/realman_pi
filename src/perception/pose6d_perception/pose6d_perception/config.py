@@ -1,0 +1,161 @@
+"""Load config/ros/pose6d_perception.yaml and everything it points at, and fail fast on bad values."""
+
+from dataclasses import dataclass
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+
+import numpy as np
+import yaml
+
+from .frames import from_pose, transform
+from .suction_screening import validate_suction_selection_config
+
+CALIBRATION_KEYS = ("calibration_id", "intrinsics_sha256", "T_flange_color")
+
+
+def default_config_root() -> Path:
+    if os.environ.get("REALMAN_CONFIG_ROOT"):
+        return Path(os.environ["REALMAN_CONFIG_ROOT"])
+    source = Path(__file__).resolve().parents[4] / "config"
+    if source.is_dir():
+        return source
+    from ament_index_python.packages import get_package_share_directory
+    return Path(get_package_share_directory("pose6d_perception")) / "config"
+
+
+def _merge(base, override):
+    result = dict(base)
+    for key, value in override.items():
+        result[key] = _merge(result[key], value) if isinstance(value, dict) and isinstance(result.get(key), dict) else value
+    return result
+
+
+def read_yaml(path) -> dict:
+    path = Path(path)
+    value = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError(f"expected mapping: {path}")
+    local = path.with_suffix(".local.yaml")
+    if local.is_file():
+        override = yaml.safe_load(local.read_text(encoding="utf-8")) or {}
+        if not isinstance(override, dict):
+            raise ValueError(f"expected mapping: {local}")
+        value = _merge(value, override)
+    return value
+
+
+@dataclass(frozen=True)
+class Settings:
+    raw: dict
+    profile: dict
+    calibration: dict
+    calibration_problem: str | None
+    T_flange_color: np.ndarray | None
+    models: dict
+    default_object_id: str
+    tool_name: str
+    T_flange_tcp: np.ndarray
+    selection: dict
+    joint_limits_degrees: tuple
+
+
+def _positive(section: dict, key: str, name: str) -> float:
+    value = section.get(key)
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name}.{key} must be a positive finite number")
+    return float(value)
+
+
+def _calibration(profile: dict, extrinsics: dict):
+    calibration = dict(extrinsics.get("calibrations", {}).get(profile["calibration"]) or {})
+    missing = [key for key in CALIBRATION_KEYS if not calibration.get(key)]
+    if missing:
+        return calibration, f"hand-eye calibration {profile['calibration']} is incomplete: missing {', '.join(missing)}", None
+    for key in ("flange_frame", "color_frame"):
+        if calibration.get(key) != profile[f"{key}"]:
+            return calibration, f"hand-eye calibration {key} {calibration.get(key)} != profile {profile[key]}", None
+    try:
+        return calibration, None, transform(calibration["T_flange_color"])
+    except (TypeError, ValueError) as error:
+        return calibration, f"hand-eye T_flange_color is invalid: {error}", None
+
+
+def _models(raw: dict, model_root: Path) -> dict:
+    configured = raw.get("models")
+    if not isinstance(configured, dict) or not configured:
+        raise ValueError("models must be a non-empty mapping")
+    models = {}
+    for object_id, spec in configured.items():
+        if not isinstance(spec, dict) or not isinstance(spec.get("mesh_dir"), str) or not isinstance(spec.get("mesh_file"), str):
+            raise ValueError(f"model {object_id} needs mesh_dir and mesh_file")
+        mesh_dir = model_root / spec["mesh_dir"]
+        mesh_path = mesh_dir / spec["mesh_file"]
+        if not mesh_path.is_file():
+            raise ValueError(f"mesh for {object_id} does not exist: {mesh_path}")
+        annotation = None
+        if spec.get("annotation_file"):
+            annotation = json.loads((mesh_dir / spec["annotation_file"]).read_text(encoding="utf-8"))
+            if (annotation.get("object_id") != spec.get("annotation_object_id", object_id)
+                    or annotation.get("normal_convention") != "outward_surface"):
+                raise ValueError(f"suction annotation identity or normal convention mismatch for {object_id}")
+        models[object_id] = {"label": spec.get("label", object_id), "annotation": annotation,
+                             "suction_enabled": spec.get("suction_enabled", True) is True,
+                             "model_sha256": hashlib.sha256(mesh_path.read_bytes()).hexdigest()}
+    return models
+
+
+def load_settings(root: Path, model_root: Path | None = None) -> Settings:
+    root = Path(root)
+    raw = read_yaml(root / "ros/pose6d_perception.yaml")
+    model_root = Path(model_root or os.environ.get("POSE6D_MODEL_ROOT", "/models"))
+
+    name = raw.get("default_profile")
+    profile = dict((raw.get("profiles") or {}).get(name) or {})
+    if not profile:
+        raise ValueError(f"default_profile {name} is not in profiles")
+    if profile.get("arm") not in ("l", "m", "r"):
+        raise ValueError("profile arm must be l, m or r")
+    for key in ("base_frame", "flange_frame", "color_topic", "color_info_topic", "depth_topic",
+                "depth_info_topic", "color_frame", "depth_frame", "joint_topic", "calibration"):
+        if not isinstance(profile.get(key), str) or not profile[key]:
+            raise ValueError(f"profile {name} missing {key}")
+    profile["name"] = name
+
+    for key in ("capture_timeout_sec", "maximum_pair_skew_sec", "maximum_capture_age_sec", "settle_sec",
+                "maximum_joint_velocity_rad_sec", "maximum_joint_state_age_sec"):
+        _positive(raw.get("capture", {}), key, "capture")
+    vision = raw.get("vision", {})
+    for key in ("connect_timeout_sec", "pose_timeout_sec", "yolo_timeout_sec", "sam2_timeout_sec"):
+        _positive(vision, key, "vision")
+    if type(vision.get("max_detections")) is not int or not 1 <= vision["max_detections"] <= 16:
+        raise ValueError("vision.max_detections must be an integer from 1 through 16")
+    for key in ("pose_ws_uri", "yolo_ws_uri", "sam2_ws_uri", "yolo_model_sha256", "sam2_model_sha256"):
+        if not isinstance(vision.get(key), str) or not vision[key]:
+            raise ValueError(f"vision.{key} is required")
+    minimum_within_group = raw.get("wapr_reliability", {}).get("minimum_within_group")
+    if type(minimum_within_group) not in (int, float) or not math.isfinite(minimum_within_group) or minimum_within_group < 0:
+        raise ValueError("wapr_reliability.minimum_within_group must be finite and non-negative")
+    _positive(raw.get("ik", {}), "service_timeout_sec", "ik")
+    limits = np.asarray(raw.get("ik", {}).get("joint_limits_degrees"), dtype=np.float64)
+    if limits.shape != (2, 6) or not np.isfinite(limits).all() or np.any(limits[0] >= limits[1]):
+        raise ValueError("ik.joint_limits_degrees must be [[min x6], [max x6]] with min < max")
+
+    target = raw.get("suction_target", {})
+    coordinates = read_yaml(root / "ros/realman_coordinates.yaml")["robots"][profile["arm"]]
+    tool_name = target.get("tool_name")
+    if tool_name not in coordinates.get("tools", {}):
+        raise ValueError(f"suction_target.tool_name {tool_name} is not a registered tool of arm {profile['arm']}")
+    tool_pose = coordinates["tools"][tool_name]["pose"]
+
+    calibration, problem, T_flange_color = _calibration(profile, read_yaml(root / "ros/camera_extrinsics.yaml"))
+    models = _models(raw, model_root)
+    if raw.get("default_object_id") not in models:
+        raise ValueError("default_object_id must name a configured model")
+    return Settings(raw=raw, profile=profile, calibration=calibration, calibration_problem=problem,
+                    T_flange_color=T_flange_color, models=models, default_object_id=raw["default_object_id"],
+                    tool_name=tool_name, T_flange_tcp=from_pose(tool_pose["xyz_m"], tool_pose["quaternion_wxyz"]),
+                    selection=validate_suction_selection_config(raw.get("suction_selection", {})),
+                    joint_limits_degrees=(limits[0].tolist(), limits[1].tolist()))

@@ -58,6 +58,14 @@ target_link_libraries(move_j_nodes input_mode runtime_snapshot bt::core)
 ament_target_dependencies(move_j_nodes
   geometry_msgs rclcpp rclcpp_action realman_msgs)
 
+add_library(perception_nodes src/detect_pose6d_target_node.cpp)
+target_include_directories(perception_nodes PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+target_compile_features(perception_nodes PUBLIC cxx_std_17)
+target_link_libraries(perception_nodes runtime_snapshot policy_task_core bt::core)
+ament_target_dependencies(perception_nodes rclcpp rclcpp_action realman_msgs)
+
 add_library(policy_task_nodes
   src/gripper_ready_node.cpp
   src/policy_run_node.cpp
@@ -111,6 +119,7 @@ target_link_libraries(realman_bt_executor input_mode_nodes)
 target_link_libraries(realman_bt_executor prepare_keyboard_work_node)
 target_link_libraries(realman_bt_executor policy_task_nodes)
 target_link_libraries(realman_bt_executor motion_monitor_nodes)
+target_link_libraries(realman_bt_executor perception_nodes)
 ament_target_dependencies(realman_bt_executor
   rclcpp rclcpp_action rcl_interfaces realman_msgs std_msgs std_srvs
   sensor_msgs diagnostic_msgs geometry_msgs)
@@ -131,7 +140,7 @@ install(PROGRAMS scripts/bt_launcher.py
 install(PROGRAMS scripts/router_common.py
   DESTINATION lib/${PROJECT_NAME})
 install(TARGETS move_j_nodes prepare_keyboard_work_node policy_task_nodes policy_task_core
-  motion_monitor_nodes
+  motion_monitor_nodes perception_nodes
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
   RUNTIME DESTINATION bin)
@@ -163,7 +172,7 @@ if(BUILD_TESTING)
     BT_TEST_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../config/behavior-trees")
   target_link_libraries(test_input_mode_executor
     move_j_nodes input_mode_nodes prepare_keyboard_work_node policy_task_nodes
-    motion_monitor_nodes)
+    motion_monitor_nodes perception_nodes)
   ament_target_dependencies(test_input_mode_executor
     rclcpp rclcpp_action rcl_interfaces realman_msgs std_msgs std_srvs
     sensor_msgs diagnostic_msgs geometry_msgs)
@@ -314,6 +323,15 @@ if(BUILD_TESTING)
   target_compile_features(test_retry_unless_fault_node PRIVATE cxx_std_17)
   target_link_libraries(test_retry_unless_fault_node PRIVATE bt::core)
   add_test(NAME test_retry_unless_fault_node COMMAND test_retry_unless_fault_node)
+
+  add_executable(test_detect_pose6d_target_node test/test_detect_pose6d_target_node.cpp)
+  target_include_directories(test_detect_pose6d_target_node PRIVATE
+    "${BT_VENDOR_ROOT}" "${BT_VENDOR_ROOT}/bt_nodes")
+  target_link_libraries(test_detect_pose6d_target_node perception_nodes move_j_nodes)
+  ament_target_dependencies(test_detect_pose6d_target_node rclcpp rclcpp_action realman_msgs)
+  add_test(NAME test_detect_pose6d_target_node COMMAND test_detect_pose6d_target_node)
+  set_tests_properties(test_detect_pose6d_target_node PROPERTIES
+    TIMEOUT 60 ENVIRONMENT "ROS_DOMAIN_ID=224;ROS_LOCALHOST_ONLY=1")
 
   ament_add_pytest_test(test_tree_contract test/test_tree_contract.py)
   ament_add_pytest_test(test_bt_launcher test/test_bt_launcher.py)

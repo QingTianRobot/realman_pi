@@ -1,0 +1,288 @@
+#include "realman_bt/detect_pose6d_target_node.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <sstream>
+
+#include "realman_bt/policy_task_blackboard.hpp"
+
+namespace realman_bt {
+
+namespace {
+template <std::size_t N>
+std::string join(const std::array<double, N>& values) {
+  std::ostringstream out;
+  out.precision(10);
+  for (std::size_t i = 0; i < N; ++i) out << (i ? "," : "") << values[i];
+  return out.str();
+}
+bool isBoolLiteral(const std::string& value) {
+  return value == "true" || value == "false" || value == "1" || value == "0";
+}
+std::string actionResultCode(rclcpp_action::ResultCode code) {
+  switch (code) {
+    case rclcpp_action::ResultCode::SUCCEEDED: return "SUCCEEDED";
+    case rclcpp_action::ResultCode::ABORTED:   return "ABORTED";
+    case rclcpp_action::ResultCode::CANCELED:  return "CANCELED";
+    case rclcpp_action::ResultCode::UNKNOWN:   return "UNKNOWN";
+  }
+  return "UNKNOWN";
+}
+}  // namespace
+
+std::string formatPose(const std::array<double, 3>& position, const std::array<double, 4>& quaternion_wxyz) {
+  return join(position) + "," + join(quaternion_wxyz);
+}
+
+std::string formatJoints(const std::array<double, 6>& joints) { return join(joints); }
+
+bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
+  return bt_core::makePorts(
+      bt_core::InputPort<std::string>("arm_id", "r", "Arm whose wrist camera and suction tool are used: l, m or r"),
+      bt_core::InputPort<std::string>("object_id", "", "Model id; empty uses default_object_id"),
+      bt_core::InputPort<bool>("dry_run", "true", "Validate ports only; send no goal"),
+      bt_core::InputPort<double>("timeout_sec", "60", "Whole detection budget in seconds"),
+      bt_core::OutputPort<std::string>("prepare_pose", "Prepare TCP pose x,y,z,qw,qx,qy,qz in base (m)"),
+      bt_core::OutputPort<std::string>("prepare_joint_degrees", "Prepare joints a,b,c,d,e,f (deg), MoveJ format"),
+      bt_core::OutputPort<std::string>("contact_pose", "Contact TCP pose x,y,z,qw,qx,qy,qz in base (m)"),
+      bt_core::OutputPort<std::string>("contact_joint_degrees", "Contact joints a,b,c,d,e,f (deg)"),
+      bt_core::OutputPort<std::string>("reason", "Action result reason; vision_failed when the server is missing, times out or does not succeed"));
+}
+
+void DetectPose6dTargetNode::writeOutputs(const std::string& prepare_pose, const std::string& prepare_joints,
+                                          const std::string& contact_pose, const std::string& contact_joints) {
+  setOutput<std::string>("prepare_pose", prepare_pose);
+  setOutput<std::string>("prepare_joint_degrees", prepare_joints);
+  setOutput<std::string>("contact_pose", contact_pose);
+  setOutput<std::string>("contact_joint_degrees", contact_joints);
+}
+
+bt_core::NodeStatus DetectPose6dTargetNode::fail(const std::string& reason) {
+  setFailureReason(reason);
+  recordPolicyFailureReason(blackboard(), reason);
+  recordPolicyEvent(blackboard(), "ERROR", name(), "detect", reason);
+  if (ros_node_) RCLCPP_ERROR(ros_node_->get_logger(), "[%s] %s", name().c_str(), reason.c_str());
+  reset();
+  return bt_core::NodeStatus::FAILURE;
+}
+
+bt_core::NodeStatus DetectPose6dTargetNode::start() {
+  // Fix 5: clear outputs and reason before requireRosNode so a failure there never
+  // leaves stale values from a previous run.
+  writeOutputs("", "", "", "");
+  setOutput<std::string>("reason", "");
+  try {
+    ros_node_ = &requireRosNode(blackboard());
+  } catch (const std::exception& error) {
+    setFailureReason(error.what());
+    return bt_core::NodeStatus::FAILURE;
+  }
+  const auto dry_literal = config().port_values.find("dry_run");
+  if (dry_literal != config().port_values.end() && !isBoolLiteral(dry_literal->second)) {
+    return fail("dry_run must be true or false");
+  }
+  const auto arm = getInput<std::string>("arm_id").value_or("r");
+  if (arm != "l" && arm != "m" && arm != "r") return fail("arm_id must be l, m or r");
+  const auto timeout = getInput<double>("timeout_sec");
+  if (!timeout.has_value() || !std::isfinite(timeout.value()) || timeout.value() <= 0) {
+    return fail("timeout_sec must be a positive finite number");
+  }
+  if (getInput<bool>("dry_run").value_or(true)) {
+    recordPolicyEvent(blackboard(), "INFO", name(), "detect", "dry-run: no detection goal sent");
+    return bt_core::NodeStatus::SUCCESS;
+  }
+  goal_ = Action::Goal();
+  goal_.arm_id = arm;
+  goal_.object_id = getInput<std::string>("object_id").value_or("");
+  goal_.timeout_sec = timeout.value();
+  timeout_sec_ = timeout.value();
+  if (!client_) {
+    client_ = rclcpp_action::create_client<Action>(
+        ros_node_->get_node_base_interface(), ros_node_->get_node_graph_interface(),
+        ros_node_->get_node_logging_interface(), ros_node_->get_node_waitables_interface(), kActionName);
+  }
+  deadline_ = std::chrono::steady_clock::now() +
+              std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                  std::chrono::duration<double>(timeout.value() + kResultGraceSec));
+  started_ = true;
+  recordPolicyEvent(blackboard(), "INFO", name(), "detect", std::string("waiting for ") + kActionName);
+  return poll();
+}
+
+bt_core::NodeStatus DetectPose6dTargetNode::poll() {
+  using namespace std::chrono_literals;
+
+  // Fix 3: check result readiness before the deadline check so a result that arrives
+  // on the same tick as the deadline is used rather than discarded.
+  if (goal_handle_ && result_future_.valid() &&
+      result_future_.wait_for(0ms) == std::future_status::ready) {
+    const auto wrapped = result_future_.get();
+    if (!wrapped.result) {
+      setOutput<std::string>("reason", "vision_failed");
+      return fail("pose6d detection returned no result");
+    }
+    const auto& result = *wrapped.result;
+    if (wrapped.code == rclcpp_action::ResultCode::SUCCEEDED && result.reason == "ok") {
+      setOutput<std::string>("reason", result.reason);
+      writeOutputs(formatPose(result.prepare_position_m, result.prepare_quaternion_wxyz),
+                   formatJoints(result.prepare_joint_degrees),
+                   formatPose(result.contact_position_m, result.contact_quaternion_wxyz),
+                   formatJoints(result.contact_joint_degrees));
+      const std::string detail = "target " + result.instance_id + " / " + result.suction_grasp_id + ": " + result.message;
+      recordPolicyEvent(blackboard(), "INFO", name(), "detect", detail);
+      RCLCPP_INFO(ros_node_->get_logger(), "[%s] %s", name().c_str(), detail.c_str());
+      reset();
+      return bt_core::NodeStatus::SUCCESS;
+    }
+    if (wrapped.code != rclcpp_action::ResultCode::SUCCEEDED) {
+      // Aborted/canceled/unknown: the server did not finish the detection, whatever reason it set.
+      setOutput<std::string>("reason", "vision_failed");
+      return fail("vision_failed [" + actionResultCode(wrapped.code) + "]: " +
+                  result.reason + ": " + result.message);
+    }
+    if (result.reason == "no_object" || result.reason == "no_candidate") {
+      const std::string detail = result.reason + ": " + result.message;
+      setOutput<std::string>("reason", result.reason);
+      setFailureReason(detail);
+      recordPolicyEvent(blackboard(), "INFO", name(), "detect", detail);
+      RCLCPP_INFO(ros_node_->get_logger(), "[%s] %s", name().c_str(), detail.c_str());
+      reset();
+      return bt_core::NodeStatus::FAILURE;
+    }
+    // SUCCEEDED with a server-side failure reason (tool_mismatch, capture_failed, ik_unavailable, ...):
+    // keep the action's reason on the port and record it as the policy failure reason.
+    setOutput<std::string>("reason", result.reason.empty() ? std::string("vision_failed") : result.reason);
+    return fail(result.reason + ": " + result.message);
+  }
+
+  if (std::chrono::steady_clock::now() > deadline_) {
+    if (!sent_) {
+      setOutput<std::string>("reason", "vision_failed");
+      if (last_send_time_ != std::chrono::steady_clock::time_point{}) {
+        return fail("vision_failed: perception server stayed busy until deadline");
+      }
+      return fail(std::string("vision_failed: action server ") + kActionName + " unavailable");
+    }
+    cancelGoal();
+    setOutput<std::string>("reason", "vision_failed");
+    return fail("pose6d detection timed out after " + std::to_string(timeout_sec_) + " s");
+  }
+
+  if (!sent_) {
+    if (!client_->wait_for_action_server(0ms)) return bt_core::NodeStatus::RUNNING;
+    // Fix 1: throttle resends after a goal was rejected (server busy): wait ~200 ms.
+    if (last_send_time_ != std::chrono::steady_clock::time_point{} &&
+        (std::chrono::steady_clock::now() - last_send_time_) < std::chrono::milliseconds(200)) {
+      return bt_core::NodeStatus::RUNNING;
+    }
+    // Attach a goal_response_callback that cancels the goal if the leaf was abandoned
+    // (halted or timed out) while the response was still pending.
+    // The callback captures shared_ptr values only — never `this` — so it is safe
+    // even if the leaf is destroyed before the response arrives.
+    // cancel_state_ is replaced by reset(), so each send has its own independent state.
+    rclcpp_action::Client<Action>::SendGoalOptions options;
+    auto cancel_state = cancel_state_;  // shared_ptr copy
+    auto client_cap = client_;          // shared_ptr copy
+    options.goal_response_callback = [cancel_state, client_cap](GoalHandle::SharedPtr handle) {
+      if (handle && cancel_state->abandoned.load()) {
+        // Exchange prevents a double cancel if cancelGoal() already sent one.
+        if (!cancel_state->cancel_sent.exchange(true)) {
+          (void)client_cap->async_cancel_goal(handle);
+        }
+      }
+    };
+    // Send only the budget that is left: after busy retries (or a late server) the full
+    // timeout_sec would let the server run past this leaf's own deadline.
+    const double remaining =
+        std::chrono::duration<double>(deadline_ - std::chrono::steady_clock::now()).count() - kResultGraceSec;
+    goal_.timeout_sec = std::max(remaining, kMinimumGoalTimeoutSec);
+    goal_future_ = client_->async_send_goal(goal_, options);
+    last_send_time_ = std::chrono::steady_clock::now();
+    sent_ = true;
+    return bt_core::NodeStatus::RUNNING;
+  }
+
+  if (!goal_handle_) {
+    if (goal_future_.wait_for(0ms) != std::future_status::ready) return bt_core::NodeStatus::RUNNING;
+    GoalHandle::SharedPtr handle;
+    try {
+      handle = goal_future_.get();
+    } catch (const std::exception& error) {
+      setOutput<std::string>("reason", "vision_failed");
+      return fail(std::string("vision_failed: cannot receive goal response: ") + error.what());
+    }
+    if (!handle) {
+      // Fix 1: null handle means the server rejected the goal (busy). If the deadline
+      // has not passed, clear the send state and retry after the throttle interval.
+      sent_ = false;
+      goal_future_ = {};
+      recordPolicyEvent(blackboard(), "INFO", name(), "detect",
+                        "goal rejected (server busy); will retry");
+      RCLCPP_INFO(ros_node_->get_logger(), "[%s] detection goal rejected (server busy); will retry",
+                  name().c_str());
+      return bt_core::NodeStatus::RUNNING;
+    }
+    goal_handle_ = handle;
+    result_future_ = client_->async_get_result(goal_handle_);
+  }
+
+  return bt_core::NodeStatus::RUNNING;
+}
+
+bt_core::NodeStatus DetectPose6dTargetNode::tick() { return started_ ? poll() : start(); }
+
+void DetectPose6dTargetNode::cancelGoal() {
+  if (!client_) return;
+  if (goal_handle_) {
+    // The handle is already in hand; cancel directly, guarded by cancel_sent so a concurrent
+    // goal_response_callback (possible if the future arrived between the tick that stored
+    // goal_handle_ and this cancelGoal() call) does not double-cancel.
+    if (!cancel_state_->cancel_sent.exchange(true)) {
+      (void)client_->async_cancel_goal(goal_handle_);
+    }
+  } else if (sent_) {
+    // The goal response may still be in transit, OR it may have arrived between the last tick
+    // (which left goal_handle_ null because poll() had not fetched it yet) and this call.
+    // rclcpp_action sets the shared_future's value BEFORE calling goal_response_callback
+    // (confirmed: promise->set_value at line 454, callback at line 456 in client.hpp), so
+    // once the callback has run the future is already ready.
+    //
+    // Strategy:
+    //   1. Set abandoned first so a callback that fires AFTER this point sees the flag.
+    //   2. If the future is already ready (callback has fired or the response arrived without
+    //      the callback observing abandoned=true), fetch the handle and cancel now.
+    //      cancel_sent guards against a double cancel with the callback.
+    cancel_state_->abandoned.store(true);
+    using namespace std::chrono_literals;
+    if (goal_future_.valid() &&
+        goal_future_.wait_for(0ms) == std::future_status::ready) {
+      GoalHandle::SharedPtr handle;
+      try { handle = goal_future_.get(); } catch (...) {}
+      if (handle && !cancel_state_->cancel_sent.exchange(true)) {
+        (void)client_->async_cancel_goal(handle);
+      }
+    }
+  }
+}
+
+void DetectPose6dTargetNode::onHalted() {
+  if (started_) {
+    cancelGoal();
+    recordPolicyEvent(blackboard(), "INFO", name(), "detect", "halted: detection goal canceled");
+  }
+  reset();
+}
+
+void DetectPose6dTargetNode::reset() {
+  started_ = false;
+  sent_ = false;
+  goal_handle_.reset();
+  goal_future_ = {};
+  result_future_ = {};
+  last_send_time_ = {};
+  // Create a fresh cancel_state so any in-flight goal_response_callback keeps its
+  // own (now-stale) instance while the next send starts with a clean state.
+  cancel_state_ = std::make_shared<AbandonedGoalState>();
+}
+
+}  // namespace realman_bt

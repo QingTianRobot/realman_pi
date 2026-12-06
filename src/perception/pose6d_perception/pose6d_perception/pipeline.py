@@ -1,0 +1,161 @@
+"""One detection: segment, estimate poses, screen suction regions and pick the target (pure, no rclpy)."""
+
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .frames import to_pose
+from .observation import ObservationStore
+from .selection import batch_rejection_summary, select_highest_suction_candidate
+from .suction_screening import classify_wapr_results, screen_suction_grasps
+from .vision import VisionError
+
+REASONS = ("ok", "no_object", "no_candidate", "vision_failed", "calibration_unavailable", "capture_failed",
+           "tool_mismatch", "ik_unavailable", "invalid_goal", "canceled")
+
+
+class Canceled(Exception):
+    """Raised by check_cancel when the goal was canceled."""
+
+
+@dataclass
+class DetectionOutcome:
+    reason: str
+    message: str
+    observation_id: str = ""
+    instance_id: str = ""
+    suction_grasp_id: str = ""
+    score: float = 0.0
+    t_base_object: list = field(default_factory=lambda: [0.0] * 16)
+    prepare_position_m: list = field(default_factory=lambda: [0.0] * 3)
+    prepare_quaternion_wxyz: list = field(default_factory=lambda: [1.0, 0.0, 0.0, 0.0])
+    prepare_joint_degrees: list = field(default_factory=lambda: [0.0] * 6)
+    contact_position_m: list = field(default_factory=lambda: [0.0] * 3)
+    contact_quaternion_wxyz: list = field(default_factory=lambda: [1.0, 0.0, 0.0, 0.0])
+    contact_joint_degrees: list = field(default_factory=lambda: [0.0] * 6)
+    candidate_count: int = 0
+    instance_count: int = 0
+
+
+def _screen_instance(item, obs, model, settings, ik_port):
+    """Return (screened candidates, rejection rows) for one reliable WAPR pose."""
+    raw = settings.raw
+    candidates, rejected = screen_suction_grasps(
+        obs, np.asarray(item["pose_camera_object"], dtype=np.float64), model["annotation"],
+        motion_config=raw["suction_target"], suction=raw["suction"], collision_config=raw["suction_collision"],
+        ik_port=ik_port, T_flange_tcp=settings.T_flange_tcp,
+        joint_reference_degrees=np.rad2deg(obs["joint_positions_rad"]).tolist(),
+        joint_limits_degrees=settings.joint_limits_degrees, selection_config=settings.selection,
+        base_frame=settings.profile["base_frame"])
+    base_camera = np.asarray(obs["T_base_camera"], dtype=np.float64)
+    kept = []
+    for grasp in candidates:
+        if grasp.get("suction_collision", {}).get("status") not in ("clear", "unknown"):
+            continue
+        grasp["suction_contact_z_base_m"] = float((base_camera @ np.asarray(grasp["T_camera_contact"]))[2, 3])
+        kept.append(grasp)
+    return kept, rejected
+
+
+def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage: None,
+           check_cancel=lambda: None, deadline=None) -> DetectionOutcome:
+    """Run one detection. deadline (time.monotonic(), or None) caps every vision service wait."""
+    object_id = object_id or settings.default_object_id
+    model = settings.models.get(object_id)
+    if model is None:
+        return DetectionOutcome("invalid_goal", f"unknown object_id {object_id}")
+    if frame["T_base_camera"] is None:
+        return DetectionOutcome("calibration_unavailable", frame["calibration_detail"])
+    store = ObservationStore()
+    oid = store.freeze(rgb=frame["rgb"], depth_m=frame["depth_m"], K=frame["K"], timestamp_ns=frame["timestamp_ns"],
+                       camera_frame=frame["camera_frame"], T_base_camera=frame["T_base_camera"],
+                       object_id=object_id, joint_positions_rad=frame["joint_positions_rad"])
+    try:
+        check_cancel()
+        on_stage("segment")
+        try:
+            instances = vision.detect_and_segment(oid, frame["rgb"], deadline=deadline)
+        except VisionError as error:
+            return DetectionOutcome("vision_failed", f"segmentation: {error}", observation_id=oid)
+        vision_limits = settings.raw["vision"]
+        store.set_instances(oid, instances, {}, max_count=vision_limits["max_detections"],
+                            max_bytes=vision_limits["max_mask_bytes"])
+        usable = [iid for iid, item in store.get(oid)["instances"].items()
+                  if item.get("status") == "ok" and item.get("valid_depth_pixels", 0) >= 4]
+        if not usable:
+            return DetectionOutcome("no_object", f"{len(instances)} detections, none with a mask and valid depth",
+                                    observation_id=oid)
+
+        check_cancel()
+        on_stage("pose")
+        _, request = store.batch_request(oid, object_id=object_id, model_sha256=model["model_sha256"])
+        try:
+            results = vision.batch_register(request, object_id, model["model_sha256"], deadline=deadline)
+        except VisionError as error:
+            return DetectionOutcome("vision_failed", f"pose: {error}", observation_id=oid, instance_count=len(usable))
+
+        check_cancel()
+        on_stage("screen")
+        classified = classify_wapr_results(results, settings.raw["wapr_reliability"]["minimum_within_group"])
+        obs = store.get(oid)
+        eligible, unavailable, rows = [], [], []
+        for item in classified:
+            row = {"instance_id": item.get("instance_id"), "status": item.get("status"),
+                   "selection_status": item.get("selection_status"), "selection_reason": item.get("selection_reason"),
+                   "pose_reliable": item.get("pose_reliable"), "within_group": item.get("within_group"),
+                   "reliability_threshold": item.get("reliability_threshold")}
+            if item.get("status") == "ok" and item.get("pose_reliable") is True:
+                if model["annotation"] is None:
+                    row.update(selection_status="unavailable", selection_reason="SUCTION_ANNOTATION_UNAVAILABLE")
+                elif not model["suction_enabled"]:
+                    row.update(selection_status="unavailable", selection_reason="SUCTION_DISABLED_FOR_MODEL")
+                else:
+                    check_cancel()
+                    candidates, rejected = _screen_instance(item, obs, model, settings, ik_port)
+                    best = select_highest_suction_candidate(candidates)
+                    if best is not None:
+                        eligible.append((item, best))
+                        row.update(selection_status="eligible", suction_ready=True)
+                    else:
+                        reasons = [r.get("reason") for r in rejected]
+                        if "SUCTION_CHECK_UNAVAILABLE" in reasons:
+                            unavailable.append(next(r for r in rejected if r.get("reason") == "SUCTION_CHECK_UNAVAILABLE"))
+                        row.update(selection_status="no_candidate", suction_screening_rejections=rejected)
+            rows.append(row)
+
+        check_cancel()
+        on_stage("select")
+        if not eligible:
+            if unavailable:
+                errors = sorted({e for r in unavailable for e in r.get("check_errors", [])})
+                return DetectionOutcome("ik_unavailable", "suction IK checks could not run: " + "; ".join(errors),
+                                        observation_id=oid, instance_count=len(usable))
+            detail = ("model has no suction annotation" if model["annotation"] is None
+                      else batch_rejection_summary(rows))
+            return DetectionOutcome("no_candidate", detail, observation_id=oid, instance_count=len(usable))
+        item, best = min(eligible, key=lambda pair: (-pair[1]["suction_contact_z_base_m"],
+                                                     pair[1]["joint_travel_score_deg"], str(pair[0]["instance_id"])))
+        return _outcome(oid, item, best, obs, len(usable), len(eligible))
+    except Canceled:
+        return DetectionOutcome("canceled", "detection canceled", observation_id=oid)
+
+
+def _floats(values) -> list:
+    return [float(v) for v in values]
+
+
+def _outcome(oid, item, best, obs, instance_count, candidate_count) -> DetectionOutcome:
+    base_camera = np.asarray(obs["T_base_camera"], dtype=np.float64)
+    prepare_position, prepare_quaternion = to_pose(base_camera @ np.asarray(best["T_camera_prepare_tcp"]))
+    contact_position, contact_quaternion = to_pose(base_camera @ np.asarray(best["T_camera_suction_tcp"]))
+    base_object = base_camera @ np.asarray(item["pose_camera_object"], dtype=np.float64)
+    return DetectionOutcome(
+        "ok", f"instance {item['instance_id']} grasp {best['grasp_id']} roll {best['roll_degrees']} deg, "
+              f"contact z {best['suction_contact_z_base_m'] * 1000:.1f} mm in base",
+        observation_id=oid, instance_id=str(item["instance_id"]), suction_grasp_id=str(best["grasp_id"]),
+        score=float(item.get("score", 0.0)), t_base_object=base_object.reshape(-1).tolist(),
+        prepare_position_m=_floats(prepare_position), prepare_quaternion_wxyz=_floats(prepare_quaternion),
+        prepare_joint_degrees=_floats(best["pregrasp_ik"]["joint_solution_degrees"]),
+        contact_position_m=_floats(contact_position), contact_quaternion_wxyz=_floats(contact_quaternion),
+        contact_joint_degrees=_floats(best["analytic_ik"]["joint_solution_degrees"]),
+        candidate_count=candidate_count, instance_count=instance_count)

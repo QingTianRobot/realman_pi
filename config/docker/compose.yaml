@@ -375,6 +375,26 @@ services:
       - config_file:=${POLICY_BRIDGE_CONFIG_FILE:-/opt/rm65_ws/config/ros/policy_bridge.yaml}
       - active_side:=${POLICY_BRIDGE_ACTIVE_SIDE:-left}
 
+  # 6D pose perception: serves /pose6d_perception/detect_suction_target for the DetectPose6dTarget
+  # leaf. Needs the wrist RGB-D topics, hand-eye values in config/ros/camera_extrinsics.yaml, and the
+  # YOLO/SAM2/WAPR GPU services on 127.0.0.1:8093/8094/8092 (separate repositories, not started here).
+  # Opt-in: docker compose --profile pose6d up -d pose6d_perception
+  pose6d_perception:
+    <<: *realman-common
+    profiles: [pose6d]
+    # Environment comes from the anchor (REALMAN_CONFIG_ROOT etc.); POSE6D_MODEL_ROOT defaults to /models.
+    # A service-level volumes list replaces the anchor's, so config and logs are repeated here and the
+    # recordings mount is left out. POSE6D_MODEL_DIR is the host model directory (relative to the repo root).
+    volumes:
+      - ./config:/opt/rm65_ws/config:ro
+      - ./logs:/opt/rm65_ws/logs
+      - ${POSE6D_MODEL_DIR:-../pose6d-models}:/models:ro
+    command:
+      - ros2
+      - launch
+      - pose6d_perception
+      - pose6d_perception.launch.py
+
   # Training console (server5090 only, never on the robot): web UI + realman-train jobs on :8780,
   # see website/docs/development/training-console-web.md. Opt-in profile, so no robot command builds or
   # starts it: `docker compose --profile training up -d realman_training`. The console hands host paths to

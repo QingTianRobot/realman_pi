@@ -1,0 +1,110 @@
+# 6D pose perception (DetectSuctionTarget action, BT leaf DetectPose6dTarget).
+# Units: metres, radians unless the key says _deg / _degrees, seconds.
+version: 1
+default_profile: right_wrist
+
+# Wrist RGB-D profiles. Topics/frames must match config/ros/cameras_ros2.yaml; NOTE the wrist cameras
+# currently run colour-only (wrist_cameras.mode: color), so depth topics stay silent until depth is
+# enabled on site and capture returns capture_failed (missing depth).
+profiles:
+  right_wrist:
+    arm: r
+    base_frame: r/base_link
+    flange_frame: r/link_6
+    color_topic: /camera_right/color/image_raw
+    color_info_topic: /camera_right/color/camera_info
+    depth_topic: /camera_right/depth/image_raw
+    depth_info_topic: /camera_right/depth/camera_info
+    color_frame: camera_right_color_optical_frame
+    depth_frame: camera_right_depth_optical_frame
+    joint_topic: /r/joint_states
+    calibration: right_wrist        # key in config/ros/camera_extrinsics.yaml
+  left_wrist:
+    arm: l
+    base_frame: l/base_link
+    flange_frame: l/link_6
+    color_topic: /camera_left/color/image_raw
+    color_info_topic: /camera_left/color/camera_info
+    depth_topic: /camera_left/depth/image_raw
+    depth_info_topic: /camera_left/depth/camera_info
+    color_frame: camera_left_color_optical_frame
+    depth_frame: camera_left_depth_optical_frame
+    joint_topic: /l/joint_states
+    calibration: left_wrist
+
+# Frozen-frame admission (same meaning as the study grasp bridge).
+capture:
+  capture_timeout_sec: 5.0
+  maximum_pair_skew_sec: 0.02          # colour/depth/CameraInfo stamps
+  maximum_capture_age_sec: 0.75
+  settle_sec: 0.5                      # joints must be still this long
+  maximum_joint_velocity_rad_sec: 0.01
+  maximum_joint_state_age_sec: 0.25
+
+# Local GPU WebSocket services from the FoundationPose/WAPR and realman_pose_vision repositories.
+# They are not part of this repository; the hashes are the model files those services advertise.
+vision:
+  pose_ws_uri: ws://127.0.0.1:8092
+  yolo_ws_uri: ws://127.0.0.1:8093
+  sam2_ws_uri: ws://127.0.0.1:8094
+  connect_timeout_sec: 5.0
+  pose_timeout_sec: 90.0
+  yolo_timeout_sec: 45.0
+  sam2_timeout_sec: 90.0
+  yolo_model_sha256: fcc66bc2fa3fb605948704f26535ed6b9fe15cb13286496209b39dd075eac9ef
+  sam2_model_sha256: 7402e0d864fa82708a20fbd15bc84245c2f26dff0eb43a4b5b93452deb34be69
+  confidence_threshold: 0.5
+  max_detections: 16                   # 1..16
+  max_image_pixels: 1000000
+  max_mask_bytes: 16777216
+
+wapr_reliability:
+  minimum_within_group: 10.0           # below this a pose is not used for suction
+
+suction_selection:
+  maximum_down_angle_deg: 40.0
+  joint_travel_weights: [0.001, 0.001, 0.001, 0.001, 0.001, 1.0]
+
+# Depth corridor along the outward normal, checked on the frozen frame only (no arm links).
+suction_collision:
+  start_distance_m: 0.01
+  end_distance_m: 0.100
+  depth_tolerance_m: 0.002
+  minimum_cluster_pixels: 3
+  minimum_observed_fraction: 0.8
+  maximum_roi_pixels: 100000
+
+suction:
+  cup_diameter_m: 0.010
+  body_radius_m: 0.005
+  body_length_m: 0.010
+
+# Target geometry handed to the screening functions (their motion_config).
+suction_target:
+  tool_name: tcpsuck                   # must be the controller's active tool for /solve_ik
+  T_contact_tcp:
+    xyz_m: [0, 0, 0]                   # controller TCP is the suction contact centre
+    rpy_rad: [0, 0, 0]
+  prepare_distance_m: 0.04
+  contact_offset_m: 0.005              # contact target goes this far into the estimated surface
+  workspace_m: [[-0.498187, -0.252385, -0.15], [0.167103, 0.213348, 0.359098]]  # study fork values; re-measure
+  collision_margin_m: 0.003
+  cartesian_sample_step_m: 0.005
+  angular_sample_step_rad: 0.05
+
+ik:
+  service_timeout_sec: 2.0
+  # RM65 joint ranges in degrees [[min x6], [max x6]]; keep within the controller soft limits.
+  joint_limits_degrees: [[-178, -130, -135, -178, -128, -360], [178, 130, 135, 178, 128, 360]]
+
+# Meshes and suction annotations live outside the repository, under POSE6D_MODEL_ROOT
+# (default /models in the container). mesh_dir is relative to that root.
+default_object_id: eu_plug_1124
+models:
+  eu_plug_1124:
+    label: 欧规插头 1124
+    mesh_dir: eu_plug_1124
+    mesh_file: eu-plug-1124mtl.obj
+    annotation_file: eu-plug-1124mtl_grasps.json
+    annotation_object_id: eu-plug-1124mtl
+    suction_enabled: true

@@ -253,9 +253,7 @@ class Pose6dPerceptionNode(Node):
         self._goal_ik_service = "unknown"
         try:
             try:
-                problem = self._tool_problem()
-                if problem:
-                    return DetectionOutcome("tool_mismatch", problem)
+                # The tool is checked inside detect(), right before suction IK, so perception still runs.
                 stage("capture")
                 try:
                     frame = self._capture(min(deadline, time.monotonic() + self.settings.raw["capture"]["capture_timeout_sec"]),
@@ -263,7 +261,8 @@ class Pose6dPerceptionNode(Node):
                 except TimeoutError as error:
                     return DetectionOutcome("capture_failed", f"capture failed: {error}")
                 return detect(frame, goal.object_id, self.settings, self.vision, DriverIkPort(self._solve),
-                              on_stage=stage, check_cancel=check_cancel, deadline=deadline, trace=trace)
+                              on_stage=stage, check_cancel=check_cancel, deadline=deadline, trace=trace,
+                              tool_problem=self._tool_problem)
             except Canceled:
                 return DetectionOutcome("canceled", "detection canceled")
             except TimeoutError as error:

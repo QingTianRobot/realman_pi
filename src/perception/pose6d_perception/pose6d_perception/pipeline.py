@@ -58,12 +58,15 @@ def _screen_instance(item, obs, model, settings, ik_port):
 
 
 def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage: None,
-           check_cancel=lambda: None, deadline=None, trace=None) -> DetectionOutcome:
+           check_cancel=lambda: None, deadline=None, trace=None, tool_problem=lambda: None) -> DetectionOutcome:
     """Run one detection. deadline (time.monotonic(), or None) caps every vision service wait.
 
     ``trace`` (a dict, optional) receives the intermediate results for the debug bundle:
     ``frame``, ``instances`` (YOLO box/class/confidence + SAM mask), ``poses`` (WAPR results),
     ``rows`` (per-instance screening verdicts), ``eligible`` and ``selected``.
+
+    ``tool_problem`` returns why the controller's active tool cannot be used (or None). It is checked after
+    the poses, right before suction IK screening, so a wrong tool still yields YOLO/SAM/pose results.
     """
     trace = {} if trace is None else trace
     trace["frame"] = frame
@@ -107,6 +110,9 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
         on_stage("screen")
         classified = classify_wapr_results(results, settings.raw["wapr_reliability"]["minimum_within_group"])
         trace["poses"] = classified
+        problem = tool_problem()
+        if problem:
+            return DetectionOutcome("tool_mismatch", problem, observation_id=oid, instance_count=len(usable))
         obs = store.get(oid)
         eligible, unavailable, rows = [], [], []
         for item in classified:

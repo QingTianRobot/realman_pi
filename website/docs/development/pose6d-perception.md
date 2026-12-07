@@ -157,7 +157,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `vision_failed` | 视觉服务握手失败、响应身份不符、连接或响应超时（每次等待取配置超时与 goal 剩余时间的较小值）、服务端返回错误，或整个 goal 超过 `timeout_sec` |
 | `calibration_unavailable` | `camera_extrinsics.yaml` 中该 profile 的标定字段为空或无效、帧名与 profile 不一致，或采集时刻查不到 BASE ← 法兰的 TF，无法将相机系目标转到 BASE 系 |
 | `capture_failed` | 采集帧不满足要求：关节未停稳、RGB-D 时间戳差或帧龄超限、话题无数据（深度流未启用）、彩色内参指纹与 `intrinsics_sha256` 不同 |
-| `tool_mismatch` | `/<arm>/coordinates/state` 显示当前工具不是 `tcpsuck`（`current_tool` 不符或 `tool_matched` 为 false） |
+| `tool_mismatch` | `/<arm>/coordinates/state` 显示当前工具不是 `tcpsuck`（`current_tool` 不符或 `tool_matched` 为 false）。在位姿估计之后、吸取 IK 之前检查，所以 YOLO/SAM/位姿结果仍会记录，可在 `/pose6d.html` 查看 |
 | `ik_unavailable` | `/<arm>/solve_ik` 服务不可用或 IK 检查无法完成；服务不在时只在本 goal 第一次调用时等待 `ik.service_timeout_sec`，之后的调用立即失败 |
 | `invalid_goal` | goal 字段无效（未知 arm_id、超时为负等） |
 | `canceled` | goal 被 cancel |

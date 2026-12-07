@@ -87,12 +87,13 @@ def test_bad_timeout_is_invalid_goal(graph):
     assert wait_result(handle).reason == "invalid_goal"
 
 
-def test_tool_mismatch_before_capture(graph):
+def test_wrong_tool_does_not_block_capture(graph):
+    # The tool is checked inside detect() right before suction IK, so perception (and its debug bundle)
+    # still runs with another tool; without camera input this goal therefore ends in capture_failed.
     _, helper = graph
     keep = publish_tool(helper, "tcpgrip")
     _, handle = send(helper, {"arm_id": "r", "object_id": "", "timeout_sec": 2.0})
-    result = wait_result(handle)
-    assert result.reason == "tool_mismatch" and "tcpgrip" in result.message
+    assert wait_result(handle).reason == "capture_failed"
     del keep
 
 

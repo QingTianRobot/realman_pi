@@ -33,6 +33,7 @@ from .calibration_math import (
     decode_image,
     detect_charuco,
     fixed_camera_base_pose,
+    pose_outlier_indices,
     make_charuco_board,
     matrix_json,
     annotate_charuco,
@@ -626,7 +627,19 @@ class CameraCalibrationNode(Node):
                 }
             for camera_id, camera in self._fixed_cameras.items():
                 reference_arm = str(camera["reference_arm"])
-                camera_samples = samples[camera_id]
+                all_samples = samples[camera_id]
+                # Views with a partly occluded board give poorly conditioned rotations; drop clear
+                # outliers, then require enough inliers that agree within the spread limits.
+                outliers = set(
+                    pose_outlier_indices([np.asarray(sample["target_to_camera"]) for sample in all_samples])
+                )
+                camera_samples = [sample for index, sample in enumerate(all_samples) if index not in outliers]
+                needed = int(camera["minimum_samples"])
+                if len(camera_samples) < needed:
+                    raise ValueError(
+                        f"{camera_id} has {len(camera_samples)} consistent board detections after dropping "
+                        f"{len(outliers)} outliers; needs {needed}"
+                    )
                 base_to_optical, camera_to_board, translation_spread, rotation_spread = fixed_camera_base_pose(
                     base_to_board[reference_arm],
                     [np.asarray(sample["target_to_camera"]) for sample in camera_samples],
@@ -634,10 +647,11 @@ class CameraCalibrationNode(Node):
                 if translation_spread > translation_limit or rotation_spread > rotation_limit:
                     raise ValueError(
                         f"{camera_id} board-pose spread is {translation_spread:.4f}m/{rotation_spread:.4f}rad "
-                        "(the camera or the board moved during the session)"
+                        f"after dropping {len(outliers)} outliers (the camera or the board moved during the session)"
                     )
                 fixed_results[camera_id] = {
                     "sample_count": len(camera_samples),
+                    "rejected_sample_ids": [all_samples[index].get("sample_id", str(index)) for index in sorted(outliers)],
                     "reference_arm": reference_arm,
                     "reference_base_frame": self._config["robots"][reference_arm]["base_frame"],
                     "optical_frame": camera["optical_frame"],

@@ -9,6 +9,7 @@ from realman_camera_calibration.calibration_math import (
     detect_charuco,
     dictionary_from_name,
     fixed_camera_base_pose,
+    pose_outlier_indices,
     make_charuco_board,
     relative_pose_from_board_poses,
     solve_hand_eye,
@@ -190,3 +191,15 @@ def test_layout_update_leaves_the_pedestal_block_untouched(tmp_path):
         create_backup=False,
     )
     assert yaml.safe_load(path.read_text(encoding="utf-8"))["pedestal"] == before
+
+
+def test_pose_outlier_indices_drops_poorly_conditioned_views():
+    rng = np.random.default_rng(3)
+    base = transform_matrix(cv2.Rodrigues(np.array([0.1, -0.2, 0.3]))[0], [0.1, 0.0, 0.9])
+    poses = []
+    for _ in range(20):
+        jitter = transform_matrix(cv2.Rodrigues(rng.normal(0.0, 0.005, 3))[0], rng.normal(0.0, 0.001, 3))
+        poses.append(base @ jitter)
+    poses.append(base @ transform_matrix(cv2.Rodrigues(np.array([0.07, 0.0, 0.0]))[0], [0.0, 0.0, 0.0]))  # 4 degrees off
+    assert pose_outlier_indices(poses) == [20]
+    assert pose_outlier_indices(poses[:20]) == []

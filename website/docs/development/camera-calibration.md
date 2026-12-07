@@ -42,7 +42,9 @@ T_base_l_camera = T_base_l_board · inverse(mean(T_camera_board))
 T_world_d435_link = T_world_base_l · T_base_l_camera · inverse(T_d435_link_optical)
 ```
 
-固定相机至少需要 `minimum_samples` 次检测（默认 5），并受同一组离散度阈值约束。
+固定相机至少需要 `minimum_samples` 次检测（默认 5）。求解前先剔除明显离群的板位姿（与均值的平移或旋转偏差超过
+中位偏差的 3 倍，且大于 2 mm / 0.5°；常见于板被手臂挡住、只剩十几个角点的画面），剩下的样本仍须不少于
+`minimum_samples` 并满足同一组离散度阈值；被剔除的样本记录在结果的 `rejected_sample_ids`。
 
 ### D435 标定分辨率
 

@@ -205,9 +205,15 @@ def _parse_capture_calibration_sample(message: dict[str, Any]) -> dict[str, Any]
     start_new_session = message.get("start_new_session", False)
     if not isinstance(start_new_session, bool):
         raise ProtocolError("invalid_field", "start_new_session must be a boolean", request_id)
-    raw_arms = message.get("arm_ids", ["l", "m", "r"])
-    if not isinstance(raw_arms, list) or set(raw_arms) != ARMS or len(raw_arms) != 3:
-        raise ProtocolError("invalid_field", "arm_ids must contain l, m, and r", request_id)
+    # The calibration node checks the list against its configured sampling.required_arms; an
+    # empty list asks it to use that configured list.
+    raw_arms = message.get("arm_ids", [])
+    if (
+        not isinstance(raw_arms, list)
+        or len(raw_arms) != len(set(raw_arms))
+        or not set(raw_arms) <= ARMS
+    ):
+        raise ProtocolError("invalid_field", "arm_ids must be distinct arms from l, m and r", request_id)
     return {
         "type": "capture_calibration_sample",
         "request_id": request_id,

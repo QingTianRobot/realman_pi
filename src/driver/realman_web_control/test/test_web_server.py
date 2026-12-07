@@ -143,6 +143,33 @@ def test_calibration_sessions_list_only_valid_sessions_and_sample_counts(tmp_pat
     assert listed["created_at"].endswith("+00:00")
 
 
+def test_calibration_session_counts_follow_the_configured_arms_and_fixed_cameras(tmp_path):
+    static_root = tmp_path / "static"
+    static_root.mkdir()
+    (static_root / "index.html").write_text("ok", encoding="utf-8")
+    (static_root / "calibration.yaml").write_text(
+        "sampling: {required_arms: [l, r]}\n"
+        "cameras:\n  left: {arm_id: l}\n  right: {arm_id: r}\n  global: {fixed: true}\n",
+        encoding="utf-8",
+    )
+    batch = static_root / "logs" / "camera_calibration" / "session-20261207T102303.053863Z" / "batches" / "b1"
+    batch.mkdir(parents=True)
+    samples = {
+        "l-0000-b1": {"base_to_tool": [[1.0]]},
+        "r-0000-b1": {"base_to_tool": [[1.0]]},
+        "global-0000-b1": {"link_to_optical": [[1.0]]},
+        "global-0001-b1": {},  # incomplete fixed-camera sample is not counted
+        "m-0000-b1": {"base_to_tool": [[1.0]]},  # arm outside this calibration is not counted
+    }
+    for sample_id, body in samples.items():
+        (batch / f"{sample_id}.json").write_text(json.dumps({"sample_id": sample_id, **body}), encoding="utf-8")
+
+    response = asyncio.run(_server(static_root)._calibration_sessions(FakeRequest()))
+
+    listed = json.loads(response.body)["sessions"][0]
+    assert listed["sample_counts"] == {"l": 1, "r": 1, "global": 1}
+
+
 def test_calibration_session_cleanup_and_explicit_delete_are_scoped_to_sessions(tmp_path):
     static_root = tmp_path / "static"
     static_root.mkdir()

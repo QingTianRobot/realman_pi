@@ -50,6 +50,12 @@ test("calibration page loads config and sends atomic capture/solve requests", as
   await expect(page.locator("#config-state")).toHaveText("CONFIG LOADED");
   await expect(page.locator("#config")).toContainText("DICT_5X5_100");
   await expect(page.locator("#config")).toContainText("每臂最少样本：30");
+  await expect(page.locator("#config")).toContainText("参与机械臂：l / r");
+  await expect(page.locator("#config")).toContainText("固定相机 global：至少 5 次检测");
+  await expect(page.locator("#arm-list")).toContainText("LEFT / l / left");
+  await expect(page.locator("#arm-list")).toContainText("RIGHT / r / right");
+  await expect(page.locator("#arm-list")).toContainText("FIXED / global");
+  await expect(page.locator("#arm-list")).not.toContainText("MIDDLE");
   await expect(page.locator("#capture")).toBeEnabled();
   await page.evaluate(() => {
     (window as any).__calibrationSocket.emit("message", {
@@ -60,20 +66,29 @@ test("calibration page loads config and sends atomic capture/solve requests", as
           image_received: true, camera_info_received: true, image_age_sec: 0.02,
           camera_info_age_sec: 0.03, image_timestamp_delay_sec: 0.04,
           camera_info_timestamp_delay_sec: 0.04, image_camera_info_skew_sec: 0.01,
-          image_width: 640, image_height: 480,
+          image_width: 640, image_height: 480, fixed: false, required: true,
+        }, {
+          camera_id: "middle", arm_id: "m", status: "missing", message: "not installed",
+          fixed: false, required: false,
+        }, {
+          camera_id: "global", arm_id: "", status: "healthy", message: "Image and CameraInfo are current",
+          image_received: true, camera_info_received: true, image_width: 1920, image_height: 1080,
+          fixed: true, required: true, color_profile: "1920x1080x30",
         }],
       }),
     });
   });
   await expect(page.locator("#health-state")).toHaveText("HEALTHY");
   await expect(page.locator("#camera-health")).toContainText("640 × 480");
+  await expect(page.locator("#camera-health")).toContainText("1920x1080x30");
+  await expect(page.locator("#camera-health")).not.toContainText("MIDDLE");
 
   await page.locator("#capture").click();
   const capture = await page.evaluate(() => {
     const messages = (window as any).__calibrationMessages as string[];
     return JSON.parse(messages.find((value) => JSON.parse(value).type === "capture_calibration_sample")!);
   });
-  expect(capture.arm_ids).toEqual(["l", "m", "r"]);
+  expect(capture.arm_ids).toEqual(["l", "r"]);
   expect(capture.start_new_session).toBe(true);
 
   await page.evaluate((requestId) => {
@@ -84,12 +99,21 @@ test("calibration page loads config and sends atomic capture/solve requests", as
         success: true,
         session_id: "session-test",
         batch_id: "batch-1",
-        sample_counts: [1, 1, 1],
+        captured_arm_ids: ["l", "r"],
+        sample_counts: [1, 1],
+        fixed_camera_ids: ["global"],
+        fixed_sample_counts: [0],
+        camera_ids: ["left", "right", "global"],
+        latest_image_paths: ["/api/calibration/preview/a.png", "/api/calibration/preview/b.png", "/api/calibration/preview/c.png"],
+        detection_statuses: ["detected", "detected", "not_detected"],
+        detection_messages: ["l: detected 40", "r: detected 38", "global: ChArUco board not visible"],
         message: "captured",
       }),
     });
   }, capture.request_id);
-  await expect(page.locator("#session-state")).toHaveText("SAMPLES 1/30 · 1/30 · 1/30");
+  await expect(page.locator("#session-state")).toHaveText("SAMPLES L 1/30 · R 1/30 · GLOBAL 0/5");
+  await expect(page.locator("#preview-state")).toHaveText("2/3 DETECTED");
+  await expect(page.locator("#previews")).toContainText("FIXED / global · 未检测到 ChArUco");
   await expect(page.locator("#solve")).toBeEnabled();
 
   await page.locator("#solve").click();
@@ -106,6 +130,8 @@ test("calibration page loads config and sends atomic capture/solve requests", as
         success: true,
         layout_updated: true,
         layout_backup_file: "/opt/rm65_ws/config/ros/three_robots.yaml.bak",
+        camera_tf_updated: true,
+        camera_tf_files: ["/opt/rm65_ws/config/ros/cameras_ros2.local.yaml"],
         result_json: JSON.stringify({ hand_eye: { l: {} }, relative_base_poses: {} }),
         message: "solved",
       }),
@@ -114,6 +140,7 @@ test("calibration page loads config and sends atomic capture/solve requests", as
   await expect(page.locator("#solve-state")).toHaveText("SOLVED");
   await expect(page.locator("#result")).toContainText("relative_base_poses");
   await expect(page.locator("#log")).toContainText("相对位置已写回配置");
+  await expect(page.locator("#log")).toContainText("固定相机外参已写入 /opt/rm65_ws/config/ros/cameras_ros2.local.yaml");
 });
 
 test("calibration page loads a historical session and solves that exact session", async ({ page }) => {
@@ -136,7 +163,7 @@ test("calibration page loads a historical session and solves that exact session"
   await page.locator("#load-session").click();
   await expect(page.locator("#session")).toHaveValue("session-20260821T102303.053863Z");
   await expect(page.locator("#new-session")).not.toBeChecked();
-  await expect(page.locator("#session-state")).toContainText("LOADED L 30/30 · M 30/30 · R 30/30");
+  await expect(page.locator("#session-state")).toContainText("LOADED L 30/30 · R 30/30 · GLOBAL 0/5");
   await expect(page.locator("#solve")).toBeEnabled();
 
   await page.locator("#solve").click();

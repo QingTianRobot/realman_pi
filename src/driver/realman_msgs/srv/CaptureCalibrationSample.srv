@@ -1,5 +1,6 @@
 string session_id
 bool start_new_session
+# Must equal the calibration config's sampling.required_arms (any order); empty uses that list.
 string[] arm_ids
 ---
 bool success
@@ -10,7 +11,14 @@ uint32[] sample_counts
 string[] sample_ids
 string[] image_paths
 string[] preview_image_paths
+# Per-camera diagnostics of this attempt, parallel arrays: the required arms' wrist cameras first
+# (in arm order), then every fixed camera. latest_image_paths shows the ChArUco overlay when the
+# board was detected, otherwise the raw latest frame.
+string[] camera_ids
 string[] latest_image_paths
 string[] detection_statuses
 string[] detection_messages
+# Fixed (eye-to-hand) cameras never gate a batch; these are their accepted sample totals.
+string[] fixed_camera_ids
+uint32[] fixed_sample_counts
 string message

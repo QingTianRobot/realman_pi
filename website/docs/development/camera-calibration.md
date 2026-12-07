@@ -1,9 +1,9 @@
 ---
-title: 三臂 ChArUco 手眼标定
-description: 通过 ROS service 原子采样三臂图像/末端 TF，并求解三套手眼和相对位姿。
+title: ChArUco 手眼与固定相机标定
+description: 通过 ROS service 原子采样参与臂的图像/末端 TF 和固定 D435 画面，求解手眼、基座相对位姿和全局相机外参。
 ---
 
-# 三臂 ChArUco 手眼标定
+# ChArUco 手眼与固定相机标定
 
 `realman_camera_calibration` 位于 `src/sensor/`，与厂商相机驱动源码隔离。
 它通过两个 service 提供一个小而稳定的标定接口，网页只负责发起任务和展示
@@ -26,6 +26,36 @@ description: 通过 ROS service 原子采样三臂图像/末端 TF，并求解�
 动画里的采样姿态和相机安装位置只是示意；标定板尺寸、样本门槛、求解方法和阈值读自
 [`camera_calibration.yaml`](https://github.com/QingTianRobot/realman_pi/blob/main/config/ros/camera_calibration.yaml)，
 最后一章显示的左到中、左到右基座相对位姿则读自生产布局 `three_robots.yaml`。
+
+## 参与的机械臂和固定相机
+
+`sampling.required_arms` 决定每一批采样和求解必须包含哪些臂，必须包含参考臂 `l`；当前生产为
+`[l, r]`（中臂未安装时不阻塞标定）。三臂现场改为 `[l, m, r]` 即可，代码不需要改动。写回布局时
+只更新参与标定的非参考臂，其他臂在 `three_robots.yaml` 里逐字节保持不变。
+
+`cameras` 下 `fixed: true` 的输入是固定在工作台上的 eye-to-hand 相机（生产为全局 D435，id
+`global`）。它与腕部相机在同一次采样里抓图，但只是“顺带”的：看不到标定板时记为未检测，不会让整批
+失败。求解时用参考臂的板位姿把它连到世界：
+
+```text
+T_base_l_camera = T_base_l_board · inverse(mean(T_camera_board))
+T_world_d435_link = T_world_base_l · T_base_l_camera · inverse(T_d435_link_optical)
+```
+
+固定相机至少需要 `minimum_samples` 次检测（默认 5），并受同一组离散度阈值约束。
+
+### D435 标定分辨率自动切换
+
+D435 在 640×480 下只能检出约 3 个 ChArUco 角点，无法标定；1920×1080 下约 21 个。生产仍需 640×480，
+因此 `global.profile_switch` 让标定节点在第一次采样前通过 `/camera_global/d435` 的参数服务把
+`rgb_camera.color_profile` 切到 `1920x1080x30`（设置后关开一次 `enable_color`，约 2 s），并等待
+新尺寸的图像和 `CameraInfo` 到达。以下任一情况会切回 `640x480x30`：
+
+- 求解并写回成功；
+- 超过 `idle_restore_sec`（默认 600 s）没有新的采样；
+- 节点启动时发现相机仍停在标定分辨率（例如上次标定中途重启）。
+
+切换只改运行中相机的参数，不改相机启动配置；相机重启后自然回到生产分辨率。
 
 ## 数据流和坐标约定
 
@@ -53,7 +83,7 @@ T_base_l_base_m = T_base_l_board · inverse(T_base_m_board)
 ```text
 string session_id
 bool start_new_session
-string[] arm_ids       # 必须包含 l、m、r
+string[] arm_ids       # 空 = sampling.required_arms；否则必须等于该集合
 ---
 bool success
 string session_id
@@ -63,17 +93,20 @@ uint32[] sample_counts
 string[] sample_ids
 string[] image_paths
 string[] preview_image_paths
+string[] camera_ids          # latest_image_paths / detection_* 的逐项相机 id
 string[] latest_image_paths
 string[] detection_statuses
 string[] detection_messages
+string[] fixed_camera_ids
+uint32[] fixed_sample_counts
 string message
 ```
 
-调用一次会同时检查三路最新图像和 `CameraInfo`、ChArUco 角点数、图像时间
-偏差和三个末端 TF。每次尝试都会把三路最近画面保存到 session 的 `attempts/` 目录并返回
+调用一次会同时检查参与臂的最新图像和 `CameraInfo`、ChArUco 角点数、图像时间
+偏差和各臂末端 TF，并尝试检测固定相机。每次尝试都会把所有相机的最近画面保存到 session 的 `attempts/` 目录并返回
 `latest_image_paths`、`detection_statuses`、`detection_messages`，即使检测失败也能在网页查看
-哪一路没有看到标定板。任一路失败，整批不写入；全部通过后才保存三张原始 PNG、
-三张检测预览 PNG 和对应 JSON 样本。预览图叠加 ChArUco 角点/ID、棋盘坐标轴和
+哪一路没有看到标定板。任一参与臂失败，整批不写入；全部通过后才保存每路原始 PNG、
+检测预览 PNG 和对应 JSON 样本（固定相机只在检测到板时附带写入）。预览图叠加 ChArUco 角点/ID、棋盘坐标轴和
 重投影误差，便于确认板子确实被检测到。第一次调用设置 `start_new_session: true`，后续调用复用返回
 的 `session_id`。节点重启后，填写磁盘中已有的 `session-...` ID 可以恢复该
 会话的 JSON 样本并继续采样。
@@ -94,22 +127,33 @@ float64 mean_reprojection_error_px
 uint32[] sample_counts
 bool layout_updated
 string layout_backup_file
+string[] fixed_camera_ids
+uint32[] fixed_sample_counts
+bool camera_tf_updated
+string[] camera_tf_files
+string[] camera_tf_backup_files
 string message
 ```
 
-响应会回显实际求解的 `session_id`，便于网页在重连后关联结果文件。求解强制 `l/m/r` 都达到 `minimum_samples_per_arm`，并检查手眼残差和相对
-位姿离散度。任何一臂失败都会返回 `success: false`，不会生成“部分成功”的
-结果。成功时 `result_json` 与 `result_file` 内容一致，包含三套手眼矩阵和
-以左臂为参考的中、右臂相对位姿。默认最低数量为每臂 30 张，没有采样上限；
+响应会回显实际求解的 `session_id`，便于网页在重连后关联结果文件。求解强制 `required_arms` 都达到
+`minimum_samples_per_arm`、固定相机达到各自的 `minimum_samples`，并检查手眼残差和相对
+位姿离散度。任何一项失败都会返回 `success: false`，不会生成“部分成功”的
+结果。成功时 `result_json` 与 `result_file` 内容一致，包含参与臂的手眼矩阵、
+以左臂为参考的其他臂相对位姿，以及 `fixed_cameras.<id>`（`base_to_camera`、`world_link_pose` 等）。默认最低数量为每臂 30 张，没有采样上限；
 求解器使用会话中全部已接受样本，而不是只取前 30 张。最终 `base_to_board`
 使用所有样本对应板位姿的均值，以降低随机测量误差。
 
 默认情况下，求解成功后会自动更新 [`config/ros/three_robots.yaml`](https://github.com/QingTianRobot/realman_pi/blob/main/config/ros/three_robots.yaml)：
-左臂的布局保持不变，使用标定得到的左到中、左到右基座相对变换更新中臂和
-右臂的 `x/y/z/roll/pitch/yaw`。原文件会保留为同目录的 `.bak` 文件，结果中
+左臂的布局保持不变，使用标定得到的相对变换更新参与标定的其他臂的
+`x/y/z/roll/pitch/yaw`。原文件会保留为同目录的 `.bak` 文件，结果中
 `layout_update` 记录实际写入路径和备份路径。写回失败时 service 返回失败，
 不会报告“标定成功”。布局文件会影响下一次 bringup；当前运行中的
 `static_transform_publisher` 不会被自动重启。
+
+固定相机的外参写入 `tf_write_back` 指定的文件（生产为 `config/ros/cameras_ros2.local.yaml` 的
+`global_camera.tf`，即 `world → d435_link`；`d435_link → d435_color_optical_frame` 仍由驱动发布）。
+该文件是不入库的现场覆盖文件，会被相机启动脚本深度合并；同样保留 `.bak`。写入后需要**重启宿主机上的
+相机**（`rm65_camera_ros2 color`）才会发布新的 TF。
 
 ## 构建、启动和命令行验证
 
@@ -135,14 +179,14 @@ ros2 launch realman_camera_calibration camera_calibration.launch.py \
 
 写回使用同目录临时文件和原子替换。Docker 生产服务把
 `/opt/rm65_ws/config/ros/` 子目录单独挂载为可写，以便创建临时文件和 `.bak`；
-标定节点只会修改其中的 `three_robots.yaml`。
+标定节点只会修改其中的 `three_robots.yaml` 和固定相机的 `tf_write_back` 文件。
 
 手工调用：
 
 ```bash
 ros2 service call /camera_calibration/capture_sample \
   realman_msgs/srv/CaptureCalibrationSample \
-  "{session_id: '', start_new_session: true, arm_ids: [l, m, r]}"
+  "{session_id: '', start_new_session: true, arm_ids: []}"
 
 ros2 service call /camera_calibration/solve \
   realman_msgs/srv/SolveCalibration "{session_id: 'session-...'}"
@@ -150,7 +194,7 @@ ros2 service call /camera_calibration/solve \
 
 服务节点发布 `/camera_calibration/diagnostics`。结果和图像位于
 `REALMAN_LOG_ROOT/camera_calibration/<session_id>/`，不写入只读 `config/`。
-每一批先写入隐藏的临时目录，三个相机文件都成功后才提交到会话目录；因此
+每一批先写入隐藏的临时目录，所有相机文件都成功后才提交到会话目录；因此
 单路写盘失败不会增加样本计数。不要手动修改样本 JSON，否则恢复会话时该文件
 会被跳过或导致请求失败。
 
@@ -168,7 +212,7 @@ ros2 service call /camera_calibration/solve \
   `maximum_inter_camera_skew_sec`。
 
 这些阈值均位于 `config/ros/camera_calibration.yaml` 的 `sampling` 下。标定页面
-实时显示三张状态卡；当任一输入不健康时应先排查相机、DDS、USB 带宽或系统时钟，再采样。
+实时显示每路参与输入的状态卡（固定相机额外显示当前彩色分辨率）；当任一输入不健康时应先排查相机、DDS、USB 带宽或系统时钟，再采样。
 
 `missing` 表示标定节点从未收到相应的 Image 或 `CameraInfo`，并不等于相机未被枚举。生产端先在
 宿主机执行 `rm65_camera_ros2 color`，再确认 `.env` 的 `ROS_DOMAIN_ID`、`ROS_LOCALHOST_ONLY=0`
@@ -187,7 +231,7 @@ http://<工控机>:8765/calibration.html
 
 页面通过同一个认证 WebSocket 发送 `capture_calibration_sample` 和
 `solve_calibration` 消息，实时显示采样计数、失败原因、求解进度和最终 JSON。
-每次点击采样后，“最近一次检测画面”区域都会显示左/中/右三路画面；成功时显示角点预览，
+每次点击采样后，“最近一次检测画面”区域都会显示参与臂和固定相机的画面；成功时显示角点预览，
 失败时显示原始最近画面，并明确标注哪一路“未检测到 ChArUco”。图片通过
 `/api/calibration/preview/<relative-log-path>` 提供，只允许读取
 `REALMAN_LOG_ROOT` 下的 PNG/JPEG 文件。
@@ -195,13 +239,13 @@ http://<工控机>:8765/calibration.html
 分离，不会在标定界面发送 MOVEJ/MOVEL。
 
 “历史会话”下拉框通过 `GET /api/calibration/sessions` 读取
-`REALMAN_LOG_ROOT/camera_calibration/` 下名称合法的 `session-*` 目录。每项显示 l/m/r
+`REALMAN_LOG_ROOT/camera_calibration/` 下名称合法的 `session-*` 目录。每项显示参与臂和固定相机
 的已接受样本数以及是否已有 `calibration_result.json`；点击“加载所选会话”会将其填入
-`Session ID`、关闭“新建会话”，此后“执行三臂手眼标定”只会把这个明确的 `session_id`
+`Session ID`、关闭“新建会话”，此后“执行手眼标定”只会把这个明确的 `session_id`
 传给 `/camera_calibration/solve`。因此可以在节点或网页重启后复核并重新求解历史采样，
 而不会误建一个空会话。列表不暴露绝对路径，也不会把历史图片自动下载到浏览器。
 
-刷新按钮默认附带 `delete_empty=true`：服务端只会删除 l/m/r 三臂**均没有已接受样本**的
+刷新按钮默认附带 `delete_empty=true`：服务端只会删除参与臂**均没有已接受样本**的
 `0/30` 会话（例如仅留下失败检测的空目录），并在日志栏报告清理数量。取消“刷新时清理
 0/30 空会话”即可只读刷新。对非空或已求解的会话，操作者必须选中该项、点击“删除所选会话”
 并确认；`DELETE /api/calibration/sessions/<session_id>` 会永久删除这个 session 下的图片、样本
@@ -214,8 +258,8 @@ JSON 与结果文件。接口只接受合法的直接 `session-*` 子目录，�
   `marker_length_m < square_length_m`。
 - 默认末端帧为 `l/m/r/link_6`。如果真实 TF 使用法兰或工具帧，必须在配置中
   改为实际存在的帧，不能靠网页覆盖。
-- 当前实现假定每个相机是对应机械臂的 eye-in-hand 相机；若相机固定在工作台，
-  应改用独立的固定相机外参模型，不可直接套用本 service。
+- 腕部相机按 eye-in-hand 求解；工作台上的相机必须声明为 `fixed: true`，按上文的
+  固定相机模型求解，不能当作某臂的腕部相机。
 - 旋转/平移运动必须有足够可观测性；满足三十个样本不代表一定可解。不要在
   同一个静止姿态连续采三十帧，应改变末端平移和各轴旋转，并检查残差、覆盖率
   和实际点云/TF 方向。

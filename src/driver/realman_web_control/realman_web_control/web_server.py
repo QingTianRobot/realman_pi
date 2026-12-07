@@ -694,19 +694,39 @@ class WebControlServer:
         candidate = (root / session_id).resolve()
         return candidate if candidate.parent == root else None
 
+    def _calibration_sample_keys(self) -> tuple[list[str], list[str]]:
+        """Return (required arms, fixed camera ids) from the calibration config; l/m/r if unreadable."""
+        try:
+            with self.calibration_config_file.open(encoding="utf-8") as stream:
+                config = yaml.safe_load(stream) or {}
+            arms = [str(arm) for arm in config.get("sampling", {}).get("required_arms", ["l", "m", "r"])]
+            fixed = [
+                str(camera_id)
+                for camera_id, camera in (config.get("cameras") or {}).items()
+                if isinstance(camera, dict) and camera.get("fixed")
+            ]
+            return arms, fixed
+        except (OSError, AttributeError, yaml.YAMLError):
+            return ["l", "m", "r"], []
+
     def _calibration_session_summary(self, directory: Path) -> dict[str, Any] | None:
         session_id = directory.name
         if not self._valid_calibration_session_id(session_id):
             return None
-        sample_counts = {arm: 0 for arm in ("l", "m", "r")}
+        arms, fixed = self._calibration_sample_keys()
+        sample_counts = {key: 0 for key in [*arms, *fixed]}
         try:
             for metadata_path in (directory / "batches").glob("*/*.json"):
                 try:
                     sample = json.loads(metadata_path.read_text(encoding="utf-8"))
                     sample_id = str(sample.get("sample_id", ""))
-                    arm = sample_id.split("-", 1)[0]
-                    if arm in sample_counts and isinstance(sample.get("base_to_tool"), list):
-                        sample_counts[arm] += 1
+                    key = sample_id.split("-", 1)[0]
+                    if key not in sample_counts:
+                        continue
+                    # Arm samples carry the end-effector TF; fixed-camera samples carry the link TF.
+                    marker = "base_to_tool" if key in arms else "link_to_optical"
+                    if isinstance(sample.get(marker), list):
+                        sample_counts[key] += 1
                 except (OSError, ValueError, json.JSONDecodeError):
                     continue
             return {

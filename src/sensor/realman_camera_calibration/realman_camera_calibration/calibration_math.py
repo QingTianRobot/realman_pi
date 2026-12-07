@@ -325,10 +325,30 @@ def mean_transform_and_spread(poses: list[np.ndarray]) -> tuple[np.ndarray, floa
 
 def relative_pose_from_board_poses(
     base_to_board_by_arm: dict[str, np.ndarray],
+    reference_arm: str = "l",
 ) -> dict[str, list[list[float]]]:
-    reference = base_to_board_by_arm["l"]
+    """Return T_reference_base_arm_base for every non-reference arm that saw the same fixed board."""
+    reference = base_to_board_by_arm[reference_arm]
     return {
         arm: matrix_json(np.asarray(reference) @ np.linalg.inv(np.asarray(pose)))
         for arm, pose in base_to_board_by_arm.items()
-        if arm != "l"
+        if arm != reference_arm
     }
+
+
+def fixed_camera_base_pose(
+    reference_base_to_board: np.ndarray,
+    camera_to_board_samples: list[np.ndarray],
+) -> tuple[np.ndarray, np.ndarray, float, float]:
+    """Locate a fixed camera in an arm base through the shared, fixed board.
+
+    ``camera_to_board_samples`` are the camera's solvePnP poses (T_camera_board, the
+    ``target_to_camera`` of a sample). Returns ``(T_base_camera, mean T_camera_board,
+    translation spread m, rotation spread rad)``; the spreads measure how still the camera and
+    board stayed across the session.
+    """
+    mean_camera_to_board, translation_spread, rotation_spread = mean_transform_and_spread(
+        [np.asarray(sample, dtype=np.float64) for sample in camera_to_board_samples]
+    )
+    base_to_camera = np.asarray(reference_base_to_board, dtype=np.float64) @ np.linalg.inv(mean_camera_to_board)
+    return base_to_camera, mean_camera_to_board, translation_spread, rotation_spread

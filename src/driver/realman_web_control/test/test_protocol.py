@@ -111,7 +111,21 @@ def test_unknown_messages_and_oversized_payloads_are_rejected():
         parse_message("x" * 32, max_bytes=16)
 
 
-def test_calibration_messages_require_all_three_arms():
+def test_calibration_capture_accepts_an_arm_subset_and_defaults_to_config():
+    capture = parse_message(
+        '{"type":"capture_calibration_sample","request_id":"cap-3","arm_ids":["l","r"]}'
+    )
+    assert capture["arm_ids"] == ["l", "r"]
+    default = parse_message('{"type":"capture_calibration_sample","request_id":"cap-4"}')
+    assert default["arm_ids"] == []
+    for bad in ('["l","l"]', '["x"]', '"l"'):
+        with pytest.raises(ProtocolError, match="arm_ids"):
+            parse_message(
+                '{"type":"capture_calibration_sample","request_id":"cap-5","arm_ids":' + bad + "}"
+            )
+
+
+def test_calibration_messages_accept_all_three_arms():
     capture = parse_message(
         '{"type":"capture_calibration_sample","request_id":"cap-1",'
         '"session_id":"","start_new_session":true,"arm_ids":["l","m","r"]}'
@@ -125,11 +139,6 @@ def test_calibration_messages_require_all_three_arms():
         "request_id": "solve-1",
         "session_id": "session-1",
     }
-    with pytest.raises(ProtocolError, match="arm_ids"):
-        parse_message(
-            '{"type":"capture_calibration_sample","request_id":"cap-2",'
-            '"arm_ids":["l"]}'
-        )
 
 
 def test_kinematics_messages_are_normalized():

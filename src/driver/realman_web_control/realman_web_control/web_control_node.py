@@ -1163,12 +1163,15 @@ class WebControlNode(Node):
                     self._calibration_preview_url(path)
                     for path in response.preview_image_paths
                 ],
+                "camera_ids": list(response.camera_ids),
                 "latest_image_paths": [
                     self._calibration_preview_url(path)
                     for path in response.latest_image_paths
                 ],
                 "detection_statuses": list(response.detection_statuses),
                 "detection_messages": list(response.detection_messages),
+                "fixed_camera_ids": list(response.fixed_camera_ids),
+                "fixed_sample_counts": list(response.fixed_sample_counts),
                 "message": response.message,
             }
         except Exception as error:
@@ -1184,9 +1187,12 @@ class WebControlNode(Node):
                 "sample_ids": [],
                 "image_paths": [],
                 "preview_image_paths": [],
+                "camera_ids": [],
                 "latest_image_paths": [],
                 "detection_statuses": [],
                 "detection_messages": [],
+                "fixed_camera_ids": [],
+                "fixed_sample_counts": [],
                 "message": str(error),
             }
         self._server.send_event(event, client_id)
@@ -1232,6 +1238,11 @@ class WebControlNode(Node):
                 "sample_counts": list(response.sample_counts),
                 "layout_updated": bool(response.layout_updated),
                 "layout_backup_file": response.layout_backup_file,
+                "fixed_camera_ids": list(response.fixed_camera_ids),
+                "fixed_sample_counts": list(response.fixed_sample_counts),
+                "camera_tf_updated": bool(response.camera_tf_updated),
+                "camera_tf_files": list(response.camera_tf_files),
+                "camera_tf_backup_files": list(response.camera_tf_backup_files),
                 "message": response.message,
             }
         except Exception as error:
@@ -1248,6 +1259,11 @@ class WebControlNode(Node):
                 "sample_counts": [],
                 "layout_updated": False,
                 "layout_backup_file": "",
+                "fixed_camera_ids": [],
+                "fixed_sample_counts": [],
+                "camera_tf_updated": False,
+                "camera_tf_files": [],
+                "camera_tf_backup_files": [],
                 "message": str(error),
             }
         self._server.send_event(event, client_id)

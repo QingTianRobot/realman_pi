@@ -8,6 +8,7 @@ from realman_camera_calibration.calibration_math import (
     annotate_charuco,
     detect_charuco,
     dictionary_from_name,
+    fixed_camera_base_pose,
     make_charuco_board,
     relative_pose_from_board_poses,
     solve_hand_eye,
@@ -72,6 +73,34 @@ def test_detect_charuco_supports_opencv_45_board_dictionary_attribute():
     assert len(observation.ids) >= 4
 
 
+def test_relative_pose_handles_a_two_arm_subset():
+    right = transform_matrix(np.eye(3), [0.0, 2.0, 0.0])
+    result = relative_pose_from_board_poses({"l": np.eye(4), "r": right})
+    assert list(result) == ["r"]
+    assert np.allclose(np.asarray(result["r"])[:3, 3], [0.0, -2.0, 0.0])
+
+
+def test_fixed_camera_pose_recovers_the_camera_in_the_reference_base():
+    rng = np.random.default_rng(3)
+
+    def rotation(scale=0.6):
+        vector = rng.normal(size=3)
+        matrix, _ = cv2.Rodrigues(vector / np.linalg.norm(vector) * scale)
+        return matrix
+
+    base_to_board = transform_matrix(rotation(), [0.4, 0.1, 0.05])
+    base_to_camera = transform_matrix(rotation(1.2), [0.2, -0.5, 0.9])
+    camera_to_board = np.linalg.inv(base_to_camera) @ base_to_board
+    samples = []
+    for _ in range(6):
+        jitter = transform_matrix(cv2.Rodrigues(rng.normal(size=3) * 1.0e-4)[0], rng.normal(size=3) * 1.0e-4)
+        samples.append(camera_to_board @ jitter)
+    solved, mean_camera_to_board, translation_spread, rotation_spread = fixed_camera_base_pose(base_to_board, samples)
+    assert np.allclose(solved, base_to_camera, atol=1.0e-3)
+    assert np.allclose(mean_camera_to_board, camera_to_board, atol=1.0e-3)
+    assert translation_spread < 1.0e-3 and rotation_spread < 1.0e-3
+
+
 def test_relative_pose_uses_left_arm_as_reference():
     left = np.eye(4)
     middle = transform_matrix(np.eye(3), [1.0, 0.0, 0.0])
@@ -123,6 +152,26 @@ def test_layout_update_preserves_comments_and_composes_relative_pose(tmp_path):
     assert np.isclose(updated["robots"]["r"]["x"], -1.0)
     assert "Coordinates are expressed in metres" in path.read_text(encoding="utf-8")
     assert backup is not None and backup.is_file()
+
+
+def test_layout_update_with_only_r_keeps_m_text_unchanged(tmp_path):
+    source = Path(__file__).parents[4] / "config" / "ros" / "three_robots.yaml"
+    path = tmp_path / "three_robots.yaml"
+    path.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+    before_text = path.read_text(encoding="utf-8")
+    before = yaml.safe_load(before_text)["robots"]
+    update_layout_file(
+        path,
+        {"r": transform_matrix(np.eye(3), [0.5, -1.0, 0.0]).tolist()},
+        create_backup=False,
+    )
+    after_text = path.read_text(encoding="utf-8")
+    after = yaml.safe_load(after_text)["robots"]
+    assert after["m"] == before["m"]
+    assert after["l"] == before["l"]
+    assert np.isclose(after["r"]["x"], -0.5) and np.isclose(after["r"]["y"], -1.0)
+    m_block = lambda text: text.split("\n  m:\n", 1)[1].split("\n  r:\n", 1)[0]
+    assert m_block(after_text) == m_block(before_text)
 
 
 def test_layout_update_leaves_the_pedestal_block_untouched(tmp_path):

@@ -1,5 +1,5 @@
-// /pose6d.html: watch the 6DoF behavior tree and every DetectSuctionTarget run (YOLO boxes, SAM2
-// masks, WAPR poses, the chosen suction grasp) and trigger a perception-only test detection.
+// /pose6d.html: watch the 6DoF behavior tree and every DetectGraspTarget run (YOLO boxes, SAM2
+// masks, WAPR poses, the chosen gripper grasp) and trigger a perception-only test detection.
 import "./theme.css";
 import "./calibration.css";
 import "./pose6d.css";
@@ -19,10 +19,10 @@ type InstanceRow = Record<string, any>;
 type Report = Record<string, any> & { run_id: string; instances: InstanceRow[]; images: string[]; outcome: Record<string, any> };
 
 const STAGES = ["capture", "segment", "pose", "screen", "select"] as const;
-const STAGE_LABELS: Record<string, string> = { capture: "采集 RGB-D", segment: "YOLO + SAM2", pose: "WAPR 6D 位姿", screen: "吸取面筛选", select: "选择抓取" };
+const STAGE_LABELS: Record<string, string> = { capture: "采集 RGB-D", segment: "YOLO + SAM2", pose: "WAPR 6D 位姿", screen: "夹爪抓取筛选", select: "选择抓取" };
 const IMAGE_TABS: [string, string][] = [["pose.jpg", "6D 位姿与抓取"], ["yolo.jpg", "YOLO 检测"], ["sam.jpg", "SAM 分割"], ["depth.jpg", "深度"], ["rgb.jpg", "原图"]];
 const REASON_TEXT: Record<string, string> = {
-  ok: "识别成功", no_object: "没有可用目标", no_candidate: "没有可达吸取点", vision_failed: "视觉服务失败",
+  ok: "识别成功", no_object: "没有可用目标", no_candidate: "没有可达抓取位", vision_failed: "视觉服务失败",
   calibration_unavailable: "相机外参不可用", capture_failed: "采集失败", tool_mismatch: "工具不匹配",
   ik_unavailable: "IK 不可用", invalid_goal: "请求无效", canceled: "已取消",
 };
@@ -32,7 +32,7 @@ const PALETTE = ["rgb(255 180 60)", "rgb(80 200 80)", "rgb(60 140 255)", "rgb(22
 const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
   <header class="topbar">
-    <div class="brand"><span class="brand-mark">${ARM_ICON_SVG}</span><div><span class="eyebrow">REALMAN / POSE6D</span><h1>6DoF 识别监控</h1><p>行为树 · YOLO 检测 · SAM2 分割 · WAPR 6D 位姿 · 吸取抓取位置</p></div></div>
+    <div class="brand"><span class="brand-mark">${ARM_ICON_SVG}</span><div><span class="eyebrow">REALMAN / POSE6D</span><h1>6DoF 识别监控</h1><p>行为树 · YOLO 检测 · SAM2 分割 · WAPR 6D 位姿 · 夹爪抓取位置</p></div></div>
     <div class="top-actions"><a href="/" class="button ghost">返回控制界面</a><span id="connection" class="status offline">OFFLINE</span></div>
   </header>
   <main class="pose-grid">
@@ -46,7 +46,7 @@ app.innerHTML = `
     <section class="panel history-panel"><div class="panel-title"><div><span class="eyebrow">HISTORY</span><h2>识别记录</h2></div><button id="refresh" class="button ghost" type="button">刷新</button></div><ul id="runs" class="runs"><li class="hint">读取中…</li></ul></section>
     </div>
     <div class="pose-col pose-col-right">
-    <section class="panel image-panel"><div class="panel-title"><div><span class="eyebrow">OVERLAYS</span><h2>识别画面</h2></div><span id="image-run" class="status">—</span></div><div id="image-tabs" class="image-tabs" role="tablist"></div><figure class="image-stage"><img id="image" alt="" hidden /><figcaption id="image-empty" class="hint">选择一次识别记录后显示 YOLO 框、SAM 掩码、6D 坐标轴和抓取点。</figcaption></figure><p class="hint legend">坐标轴：<b class="ax-x">X</b> <b class="ax-y">Y</b> <b class="ax-z">Z</b>；粗轴 = 可靠位姿，细轴 = 未通过 within-group 阈值；灰点 = 候选吸取点，红点 = 选中接触点，黄箭头 = 预备点 → 接触点。</p></section>
+    <section class="panel image-panel"><div class="panel-title"><div><span class="eyebrow">OVERLAYS</span><h2>识别画面</h2></div><span id="image-run" class="status">—</span></div><div id="image-tabs" class="image-tabs" role="tablist"></div><figure class="image-stage"><img id="image" alt="" hidden /><figcaption id="image-empty" class="hint">选择一次识别记录后显示 YOLO 框、SAM 掩码、6D 坐标轴和抓取点。</figcaption></figure><p class="hint legend">坐标轴：<b class="ax-x">X</b> <b class="ax-y">Y</b> <b class="ax-z">Z</b>；粗轴 = 可靠位姿，细轴 = 未通过 within-group 阈值；灰点 = 候选抓取点，红点 = 选中抓取 TCP，紫线 = 夹爪闭合方向与物体宽度，黄箭头 = 预备点 → 抓取点。</p></section>
     <section class="panel grasp-panel"><div class="panel-title"><div><span class="eyebrow">GRASP</span><h2>生成的抓取位置</h2></div><span id="grasp-state" class="status">—</span></div><div id="grasp" class="grasp hint">无选中的抓取。</div></section>
     <section class="panel instance-panel"><div class="panel-title"><div><span class="eyebrow">INSTANCES</span><h2>实例明细</h2></div><span id="instance-count" class="status">0</span></div><div class="table-wrap"><table id="instances"><thead><tr><th></th><th>类别</th><th>置信度</th><th>掩码像素</th><th>有效深度</th><th>位姿</th><th>within-group</th><th>候选</th><th>结果</th></tr></thead><tbody><tr><td colspan="9" class="hint">—</td></tr></tbody></table></div></section>
     </div>
@@ -115,7 +115,7 @@ function reasonPill(reason?: string) {
 function detectNodes(root: BtTreeNode | undefined): BtTreeNode[] {
   const found: BtTreeNode[] = [];
   const walk = (node: BtTreeNode) => {
-    if (/pose6d|suction/i.test(node.registration_name) || /pose6d|suction/i.test(node.name)) found.push(node);
+    if (/pose6d|grasp/i.test(node.registration_name) || /pose6d|grasp/i.test(node.name)) found.push(node);
     node.children.forEach(walk);
   };
   if (root) walk(root);
@@ -258,16 +258,17 @@ function renderGrasp(report: Report) {
   grasp.className = "grasp";
   grasp.innerHTML = `
     <dl>
-      <div><dt>实例 / 吸取区</dt><dd>${escapeHtml(chosen.instance_id)} · ${escapeHtml(chosen.grasp_id)}</dd></div>
+      <div><dt>实例 / 抓取区</dt><dd>${escapeHtml(chosen.instance_id)} · ${escapeHtml(chosen.grasp_id)}</dd></div>
       <div><dt>WAPR 得分</dt><dd>${fmt(outcome.score)}</dd></div>
-      <div><dt>绕法线 roll</dt><dd>${fmt(chosen.roll_degrees, 1)}°</dd></div>
+      <div><dt>夹爪朝向 roll</dt><dd>${fmt(chosen.roll_degrees, 1)}°</dd></div>
+      <div><dt>物体宽度 (夹爪间)</dt><dd>${fmt((chosen.object_width_m ?? NaN) * 1000, 1)} mm</dd></div>
       <div><dt>接触点高度 (base z)</dt><dd>${fmt((chosen.contact_z_base_m ?? NaN) * 1000, 1)} mm</dd></div>
       <div class="wide"><dt>预备点 position (mm, ${escapeHtml(report.arm_id)}/base_link)</dt><dd>${mm(outcome.prepare_position_m)}</dd></div>
       <div class="wide"><dt>预备点 quaternion (w, x, y, z)</dt><dd>${list(outcome.prepare_quaternion_wxyz, 4)}</dd></div>
       <div class="wide"><dt>预备点关节 (°)</dt><dd>${list(outcome.prepare_joint_degrees, 2)}</dd></div>
-      <div class="wide"><dt>接触点 position (mm)</dt><dd>${mm(outcome.contact_position_m)}</dd></div>
-      <div class="wide"><dt>接触点 quaternion (w, x, y, z)</dt><dd>${list(outcome.contact_quaternion_wxyz, 4)}</dd></div>
-      <div class="wide"><dt>接触点关节 (°)</dt><dd>${list(outcome.contact_joint_degrees, 2)}</dd></div>
+      <div class="wide"><dt>抓取点 TCP position (mm)</dt><dd>${mm(outcome.grasp_position_m)}</dd></div>
+      <div class="wide"><dt>抓取点 quaternion (w, x, y, z)</dt><dd>${list(outcome.grasp_quaternion_wxyz, 4)}</dd></div>
+      <div class="wide"><dt>抓取点关节 (°)</dt><dd>${list(outcome.grasp_joint_degrees, 2)}</dd></div>
       <div><dt>候选 / 实例</dt><dd>${escapeHtml(outcome.candidate_count)} / ${escapeHtml(outcome.instance_count)}</dd></div>
       <div><dt>关节行程评分</dt><dd>${fmt(chosen.joint_travel_score_deg, 1)}°</dd></div>
     </dl>`;
@@ -320,7 +321,7 @@ async function loadConfig() {
   }
   armSelect.innerHTML = config.arms.map((arm) => `<option value="${escapeHtml(arm)}" ${arm === config!.default_arm ? "selected" : ""}>${escapeHtml(arm)}</option>`).join("");
   objectSelect.innerHTML = config.object_ids.map((id) => `<option value="${escapeHtml(id)}" ${id === config!.default_object_id ? "selected" : ""}>${escapeHtml(id)}</option>`).join("");
-  triggerHint.textContent = `只做感知，机械臂不会运动。需要 pose6d_perception 节点在运行、所选臂的工具为 ${config.tool_name || "吸盘工具"}，并且腕部相机输出深度。${config.debug_enabled ? `保留最近 ${config.keep_runs} 次记录。` : "（debug 记录已关闭，页面只能看到实时阶段。）"}`;
+  triggerHint.textContent = `只做感知，机械臂不会运动。需要 pose6d_perception 节点在运行、所选臂的工具为 ${config.tool_name || "tcpgrip"}，并且腕部相机输出深度。${config.debug_enabled ? `保留最近 ${config.keep_runs} 次记录。` : "（debug 记录已关闭，页面只能看到实时阶段。）"}`;
   updateButtons();
 }
 

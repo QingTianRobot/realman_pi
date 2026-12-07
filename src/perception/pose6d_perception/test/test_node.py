@@ -11,7 +11,7 @@ from rclpy.executors import MultiThreadedExecutor  # noqa: E402
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
 
-from realman_msgs.action import DetectSuctionTarget  # noqa: E402
+from realman_msgs.action import DetectGraspTarget  # noqa: E402
 from realman_msgs.srv import SolveIk  # noqa: E402
 
 from pose6d_perception.node import Pose6dPerceptionNode  # noqa: E402
@@ -47,9 +47,9 @@ def graph(tmp_path, monkeypatch):
 
 
 def send(helper, goal_fields):
-    client = ActionClient(helper, DetectSuctionTarget, "/pose6d_perception/detect_suction_target")
+    client = ActionClient(helper, DetectGraspTarget, "/pose6d_perception/detect_grasp_target")
     assert client.wait_for_server(timeout_sec=5)
-    goal = DetectSuctionTarget.Goal(**goal_fields)
+    goal = DetectGraspTarget.Goal(**goal_fields)
     handle_future = client.send_goal_async(goal)
     deadline = time.monotonic() + 10
     while not handle_future.done() and time.monotonic() < deadline:
@@ -88,10 +88,10 @@ def test_bad_timeout_is_invalid_goal(graph):
 
 
 def test_wrong_tool_does_not_block_capture(graph):
-    # The tool is checked inside detect() right before suction IK, so perception (and its debug bundle)
+    # The tool is checked inside detect() right before grasp IK, so perception (and its debug bundle)
     # still runs with another tool; without camera input this goal therefore ends in capture_failed.
     _, helper = graph
-    keep = publish_tool(helper, "tcpgrip")
+    keep = publish_tool(helper, "tcpother")
     _, handle = send(helper, {"arm_id": "r", "object_id": "", "timeout_sec": 2.0})
     assert wait_result(handle).reason == "capture_failed"
     del keep
@@ -99,7 +99,7 @@ def test_wrong_tool_does_not_block_capture(graph):
 
 def test_no_camera_input_is_capture_failed(graph):
     _, helper = graph
-    keep = publish_tool(helper, "tcpsuck")
+    keep = publish_tool(helper, "tcpgrip")
     _, handle = send(helper, {"arm_id": "r", "object_id": "", "timeout_sec": 1.5})
     result = wait_result(handle)
     assert result.reason == "capture_failed" and "missing" in result.message
@@ -108,7 +108,7 @@ def test_no_camera_input_is_capture_failed(graph):
 
 def test_second_goal_is_rejected_while_one_runs(graph):
     _, helper = graph
-    keep = publish_tool(helper, "tcpsuck")
+    keep = publish_tool(helper, "tcpgrip")
     _, first = send(helper, {"arm_id": "r", "object_id": "", "timeout_sec": 3.0})
     assert first.accepted
     _, second = send(helper, {"arm_id": "r", "object_id": "", "timeout_sec": 3.0})
@@ -119,7 +119,7 @@ def test_second_goal_is_rejected_while_one_runs(graph):
 
 def test_cancel_returns_canceled(graph):
     _, helper = graph
-    keep = publish_tool(helper, "tcpsuck")
+    keep = publish_tool(helper, "tcpgrip")
     _, handle = send(helper, {"arm_id": "r", "object_id": "", "timeout_sec": 5.0})
     time.sleep(.3)
     handle.cancel_goal_async()

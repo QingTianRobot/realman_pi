@@ -35,7 +35,7 @@ def test_ok_detection_writes_report_and_overlays(tmp_path):
     assert all((directory / name).is_file() for name in report["images"])
     [row] = report["instances"]
     assert row["class_name"] == "plug" and row["selected"] is True and row["pose_reliable"] is True
-    assert report["grasp"]["instance_id"] == row["instance_id"] and report["grasp"]["T_camera_suction_tcp"]
+    assert report["grasp"]["instance_id"] == row["instance_id"] and report["grasp"]["T_camera_grasp_tcp"]
 
 
 def test_failure_without_frame_still_writes_report(tmp_path):

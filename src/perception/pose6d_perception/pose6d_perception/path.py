@@ -28,15 +28,15 @@ def samples(start, target, config):
         yield from_pose((1 - fraction) * np.asarray(a) + fraction * np.asarray(b), q)
 
 
-def screen_workspace(poses, config, suction, guard=lambda: None):
+def screen_workspace(poses, config, envelope, guard=lambda: None):
     poses = list(poses)
     if not poses:
-        raise ValueError("suction path is empty")
+        raise ValueError("tool path is empty")
     bounds = np.asarray(config["workspace_m"])
-    radius = suction["body_radius_m"]
-    length = suction["body_length_m"]
+    radius = envelope["body_radius_m"]
+    length = envelope["body_length_m"]
     margin = config["collision_margin_m"]
-    inverse_tool = np.linalg.inv(configured_transform(config["T_contact_tcp"]))
+    inverse_tool = np.linalg.inv(configured_transform(config["T_grasp_tcp"]))
     for tcp in poses:
         guard()
         contact = tcp @ inverse_tool
@@ -45,4 +45,4 @@ def screen_workspace(poses, config, suction, guard=lambda: None):
         extent = .5 * length * np.abs(axis) + radius * np.sqrt(np.maximum(0, 1 - axis ** 2)) + margin
         if (np.any(center - extent < bounds[0]) or np.any(center + extent > bounds[1])
                 or np.any(tcp[:3, 3] < bounds[0]) or np.any(tcp[:3, 3] > bounds[1])):
-            raise ValueError("TCP or suction swept body exceeds configured workspace")
+            raise ValueError("TCP or gripper swept body exceeds configured workspace")

@@ -10,7 +10,7 @@
 #include "bt_core/leaf_node.hpp"
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
-#include "realman_msgs/action/detect_suction_target.hpp"
+#include "realman_msgs/action/detect_grasp_target.hpp"
 
 namespace realman_bt {
 
@@ -19,8 +19,8 @@ std::string formatPose(const std::array<double, 3>& position, const std::array<d
 // "a,b,c,d,e,f" in degrees, the format MoveJ's joint_degrees port parses.
 std::string formatJoints(const std::array<double, 6>& joints);
 
-// Runs one 6D pose detection through /pose6d_perception/detect_suction_target and writes the
-// selected suction target to the blackboard. Nothing moves.
+// Runs one 6D pose detection through /pose6d_perception/detect_grasp_target and writes the
+// selected gripper grasp target to the blackboard. Nothing moves.
 //
 // SUCCESS: reason=ok; all pose/joint outputs are written.
 // FAILURE with reason no_object / no_candidate: the scene has nothing to pick (normal end of a loop).
@@ -32,10 +32,10 @@ std::string formatJoints(const std::array<double, 6>& joints);
 class DetectPose6dTargetNode final : public bt_core::ActionNode {
  public:
   using bt_core::ActionNode::ActionNode;
-  using Action = realman_msgs::action::DetectSuctionTarget;
+  using Action = realman_msgs::action::DetectGraspTarget;
   using Client = rclcpp_action::Client<Action>;
   using GoalHandle = Client::GoalHandle;
-  static constexpr const char* kActionName = "/pose6d_perception/detect_suction_target";
+  static constexpr const char* kActionName = "/pose6d_perception/detect_grasp_target";
   // Extra time after timeout_sec for the server to deliver its own timeout result.
   static constexpr double kResultGraceSec = 2.0;
   // Each send carries the time left (deadline - now - grace), never less than this.
@@ -50,7 +50,8 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
   bt_core::NodeStatus poll();
   bt_core::NodeStatus fail(const std::string& reason);
   void writeOutputs(const std::string& prepare_pose, const std::string& prepare_joints,
-                    const std::string& contact_pose, const std::string& contact_joints);
+                    const std::string& grasp_pose, const std::string& grasp_joints,
+                    const std::string& grasp_width);
   void cancelGoal();
   void reset();
 

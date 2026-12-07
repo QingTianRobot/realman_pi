@@ -17,7 +17,7 @@ const okReport = {
   outcome: {
     reason: "ok", message: "selected box/0 grasp g3", score: 0.91, candidate_count: 4, instance_count: 2,
     prepare_position_m: [0.3, -0.1, 0.25], prepare_quaternion_wxyz: [0, 1, 0, 0], prepare_joint_degrees: [1, 2, 3, 4, 5, 6],
-    contact_position_m: [0.3, -0.1, 0.2], contact_quaternion_wxyz: [0, 1, 0, 0], contact_joint_degrees: [1, 2, 3, 4, 5, 7],
+    grasp_position_m: [0.3, -0.1, 0.2], grasp_quaternion_wxyz: [0, 1, 0, 0], grasp_joint_degrees: [1, 2, 3, 4, 5, 7], object_width_m: 0.031,
   },
   instances: [
     { instance_id: "box/0", colour_index: 0, class_name: "box", confidence: 0.93, mask_pixels: 5120, valid_depth_pixels: 4800,
@@ -27,7 +27,7 @@ const okReport = {
       pose_status: "failed", selection_status: "rejected", selection_reason: "too_few_depth_points", candidate_count: 0,
       rejection_reasons: ["depth"], selected: false },
   ],
-  grasp: { instance_id: "box/0", grasp_id: "g3", roll_degrees: 15, contact_z_base_m: 0.2, joint_travel_score_deg: 12.5 },
+  grasp: { instance_id: "box/0", grasp_id: "g3", roll_degrees: 180, contact_z_base_m: 0.2, object_width_m: 0.031, joint_travel_score_deg: 12.5 },
   images: ["rgb.jpg", "yolo.jpg", "sam.jpg", "pose.jpg", "depth.jpg"],
 };
 const failedReport = {
@@ -60,7 +60,7 @@ test.beforeEach(async ({ page }) => {
   });
   let runs = [{ run_id: OLD_RUN, reason: "ok", arm_id: "l", object_id: "box", duration_sec: 1.84, instance_count: 2, message: "selected" }];
   await page.route("**/api/pose6d/config", (route) => route.fulfill({ json: {
-    default_arm: "l", arms: ["l", "r"], default_object_id: "box", object_ids: ["box", "cable"], tool_name: "tcpsuck", debug_enabled: true, keep_runs: 50,
+    default_arm: "l", arms: ["l", "r"], default_object_id: "box", object_ids: ["box", "cable"], tool_name: "tcpgrip", debug_enabled: true, keep_runs: 50,
   } }));
   await page.route("**/api/pose6d/runs?**", (route) => route.fulfill({ json: { runs } }));
   await page.route("**/api/pose6d/runs/*/*", (route) => {
@@ -78,6 +78,8 @@ test("pose6d page shows the latest run's overlays, instances and grasp", async (
   await expect(page.locator("#grasp-state")).toHaveText("READY");
   await expect(page.locator("#grasp")).toContainText("300.0, -100.0, 250.0");
   await expect(page.locator("#grasp")).toContainText("box/0 · g3");
+  await expect(page.locator("#grasp")).toContainText("300.0, -100.0, 200.0");
+  await expect(page.locator("#grasp")).toContainText("31.0 mm");
   await expect(page.locator("#instances tbody tr")).toHaveCount(2);
   await expect(page.locator("#instances tbody tr.selected")).toContainText("选中");
   await expect(page.locator("#instances")).toContainText("too_few_depth_points");

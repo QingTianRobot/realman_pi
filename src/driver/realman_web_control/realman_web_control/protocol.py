@@ -224,7 +224,7 @@ def _parse_capture_calibration_sample(message: dict[str, Any]) -> dict[str, Any]
 
 
 def _parse_detect_pose6d(message: dict[str, Any]) -> dict[str, Any]:
-    """One DetectSuctionTarget goal from the /pose6d.html test page (perception only, nothing moves)."""
+    """One DetectGraspTarget goal from the /pose6d.html test page (perception only, nothing moves)."""
     request_id = _request_id(message)
     arm = message.get("arm_id")
     if arm not in ARMS:

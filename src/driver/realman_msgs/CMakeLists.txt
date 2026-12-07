@@ -15,7 +15,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "action/CartesianPose.action"
   "action/ExecuteMotion.action"
   "action/ExecuteTrajectory.action"
-  "action/DetectSuctionTarget.action"
+  "action/DetectGraspTarget.action"
   "srv/SelectFrame.srv"
   "srv/VerifyCoordinates.srv"
   "srv/GetCurrentPose.srv"

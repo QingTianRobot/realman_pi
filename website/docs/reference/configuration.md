@@ -30,7 +30,7 @@ description: 仓库根目录 config/ 下每个配置文件的职责、消费者�
 | `gripper_overrides.yaml`（`config/ros/` 下，git 忽略） | 网页"行程设置"保存的开/闭位覆盖，运行时状态，优先于 `gripper.yaml` | `gripper_manager`、Web | [夹爪控制](../development/gripper-control) |
 | `policy_bridge.yaml` | 策略服务地址、观测/动作 topic、滚动时域、看门狗 | `policy_bridge` | [策略桥接](../development/policy-bridge) |
 | `xbox_controller.yaml` | SDL 手柄去抖、按键名称、日志策略 | `game_controller_node`、`xbox_controller_driver` | [Xbox 手柄](../development/xbox-controller) |
-| `pose6d_perception.yaml` | 视觉服务 URI / 超时 / SHA-256、相机 profile（话题、坐标系、标定 key）、吸盘几何、吸取点筛选阈值、工作区、IK 参数、模型注册表 | `pose6d_perception` | [6D 位姿识别](../development/pose6d-perception) |
+| `pose6d_perception.yaml` | 视觉服务 URI / 超时 / SHA-256、相机 profile（话题、坐标系、标定 key）、夹爪几何、抓取筛选阈值、工作区、IK 参数、模型注册表 | `pose6d_perception` | [6D 位姿识别](../development/pose6d-perception) |
 | `camera_extrinsics.yaml`（skip-worktree） | 腕部手眼标定结果（`T_flange_color`、`calibration_id`、`intrinsics_sha256`）；仓库只跟踪全 null 模板，真实值在机器人主机上用 skip-worktree 保留 | `pose6d_perception` | [6D 位姿识别](../development/pose6d-perception#手眼外参-camera_extrinsicsyaml) |
 
 `pika_config.yaml` 和 `keyboard_control.yaml` 不能越过 `realman_motion.yaml` 的限值：router 在启动时校验，超限直接拒绝启动，而不是在第一次运动时才失败。

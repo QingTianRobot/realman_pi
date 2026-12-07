@@ -5,16 +5,16 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from pose6d_perception.geometry import suction_pose
-from pose6d_perception.suction_collision import check_suction_path
+from pose6d_perception.geometry import surface_contact_pose
+from pose6d_perception.grasp_collision import check_grasp_path
 
 
 IK = {"checked": True, "reachable": True}
-SUCTION = {"cup_diameter_m": .01}
+CORRIDOR = {"diameter_m": .01}
 
 
 def scene(normal=(0, 0, -1)):
-    contact, _ = suction_pose(np.eye(4), {
+    contact, _ = surface_contact_pose(np.eye(4), {
         "center_obj": [0, 0, .5], "normal_obj": normal, "tangent_ref_obj": [0, 1, 0]})
     K = np.array([[800., 0, 100], [0, 800., 100], [0, 0, 1.]])
     vv, uu = np.indices((200, 200))
@@ -25,7 +25,7 @@ def scene(normal=(0, 0, -1)):
 
 
 def check(obs, contact, **kwargs):
-    return check_suction_path(obs, contact, IK, kwargs.pop("suction", SUCTION), kwargs or None)
+    return check_grasp_path(obs, contact, IK, kwargs.pop("corridor", CORRIDOR), kwargs or None)
 
 
 @pytest.mark.parametrize("normal", [(0, 0, -1), (.6, 0, -.8), (0, .8, -.6)])
@@ -53,7 +53,7 @@ def test_object_inside_cylinder_collides_regardless_of_mask(normal):
     for mask in (None, np.zeros(obs["depth_m"].shape), np.ones(obs["depth_m"].shape), np.ones((1, 1))):
         obs["mask"] = mask
         result = check(obs, contact)
-        assert result["status"] == "collision" and result["reason"] == "吸取路径上有物体"
+        assert result["status"] == "collision" and result["reason"] == "抓取接近路径上有物体"
         assert result["largest_cluster_pixels"] >= 3
         counts.append(result["collision_pixels"])
     assert len(set(counts)) == 1
@@ -106,7 +106,7 @@ def test_diameter_is_read_from_current_tool_configuration():
     obs, contact, _ = scene()
     obs["depth_m"][99:102, 113:116] = .48
     assert check(obs, contact)["status"] == "clear"
-    assert check(obs, contact, suction={"cup_diameter_m": .02})["status"] == "collision"
+    assert check(obs, contact, corridor={"diameter_m": .02})["status"] == "collision"
 
 
 @pytest.mark.parametrize("depth", [0, np.nan, .44])
@@ -139,5 +139,5 @@ def test_invalid_interval_is_unknown(config):
 
 @pytest.mark.parametrize("ik", [{"checked": True, "reachable": False}, {"checked": False, "reachable": None}])
 def test_no_confirmed_ik_skips_all_depth_work(ik):
-    result = check_suction_path(None, None, ik, None)
+    result = check_grasp_path(None, None, ik, None)
     assert result == {"status": "skipped", "reason": "NO_CONFIRMED_ANALYTIC_IK", "elapsed_ms": 0.0}

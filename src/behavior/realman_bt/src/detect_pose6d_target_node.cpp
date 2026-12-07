@@ -38,23 +38,26 @@ std::string formatJoints(const std::array<double, 6>& joints) { return join(join
 
 bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
   return bt_core::makePorts(
-      bt_core::InputPort<std::string>("arm_id", "r", "Arm whose wrist camera and suction tool are used: l, m or r"),
+      bt_core::InputPort<std::string>("arm_id", "r", "Arm whose wrist camera and gripper tool (tcpgrip) are used: l, m or r"),
       bt_core::InputPort<std::string>("object_id", "", "Model id; empty uses default_object_id"),
       bt_core::InputPort<bool>("dry_run", "true", "Validate ports only; send no goal"),
       bt_core::InputPort<double>("timeout_sec", "60", "Whole detection budget in seconds"),
       bt_core::OutputPort<std::string>("prepare_pose", "Prepare TCP pose x,y,z,qw,qx,qy,qz in base (m)"),
       bt_core::OutputPort<std::string>("prepare_joint_degrees", "Prepare joints a,b,c,d,e,f (deg), MoveJ format"),
-      bt_core::OutputPort<std::string>("contact_pose", "Contact TCP pose x,y,z,qw,qx,qy,qz in base (m)"),
-      bt_core::OutputPort<std::string>("contact_joint_degrees", "Contact joints a,b,c,d,e,f (deg)"),
+      bt_core::OutputPort<std::string>("grasp_pose", "Grasp TCP pose x,y,z,qw,qx,qy,qz in base (m), tool tcpgrip"),
+      bt_core::OutputPort<std::string>("grasp_joint_degrees", "Grasp joints a,b,c,d,e,f (deg), MoveJ format"),
+      bt_core::OutputPort<std::string>("grasp_width_m", "Object width between the jaws (m); open the gripper wider than this"),
       bt_core::OutputPort<std::string>("reason", "Action result reason; vision_failed when the server is missing, times out or does not succeed"));
 }
 
 void DetectPose6dTargetNode::writeOutputs(const std::string& prepare_pose, const std::string& prepare_joints,
-                                          const std::string& contact_pose, const std::string& contact_joints) {
+                                          const std::string& grasp_pose, const std::string& grasp_joints,
+                                          const std::string& grasp_width) {
   setOutput<std::string>("prepare_pose", prepare_pose);
   setOutput<std::string>("prepare_joint_degrees", prepare_joints);
-  setOutput<std::string>("contact_pose", contact_pose);
-  setOutput<std::string>("contact_joint_degrees", contact_joints);
+  setOutput<std::string>("grasp_pose", grasp_pose);
+  setOutput<std::string>("grasp_joint_degrees", grasp_joints);
+  setOutput<std::string>("grasp_width_m", grasp_width);
 }
 
 bt_core::NodeStatus DetectPose6dTargetNode::fail(const std::string& reason) {
@@ -69,7 +72,7 @@ bt_core::NodeStatus DetectPose6dTargetNode::fail(const std::string& reason) {
 bt_core::NodeStatus DetectPose6dTargetNode::start() {
   // Fix 5: clear outputs and reason before requireRosNode so a failure there never
   // leaves stale values from a previous run.
-  writeOutputs("", "", "", "");
+  writeOutputs("", "", "", "", "");
   setOutput<std::string>("reason", "");
   try {
     ros_node_ = &requireRosNode(blackboard());
@@ -126,9 +129,9 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
       setOutput<std::string>("reason", result.reason);
       writeOutputs(formatPose(result.prepare_position_m, result.prepare_quaternion_wxyz),
                    formatJoints(result.prepare_joint_degrees),
-                   formatPose(result.contact_position_m, result.contact_quaternion_wxyz),
-                   formatJoints(result.contact_joint_degrees));
-      const std::string detail = "target " + result.instance_id + " / " + result.suction_grasp_id + ": " + result.message;
+                   formatPose(result.grasp_position_m, result.grasp_quaternion_wxyz),
+                   formatJoints(result.grasp_joint_degrees), join(std::array<double, 1>{result.object_width_m}));
+      const std::string detail = "target " + result.instance_id + " / " + result.grasp_id + ": " + result.message;
       recordPolicyEvent(blackboard(), "INFO", name(), "detect", detail);
       RCLCPP_INFO(ros_node_->get_logger(), "[%s] %s", name().c_str(), detail.c_str());
       reset();

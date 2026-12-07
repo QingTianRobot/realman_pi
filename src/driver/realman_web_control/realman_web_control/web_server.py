@@ -839,7 +839,7 @@ class WebControlServer:
             },
             "default_object_id": str(raw.get("default_object_id", "")),
             "object_ids": sorted(str(key) for key in models) if isinstance(models, dict) else [],
-            "tool_name": str((raw.get("suction_target") or {}).get("tool_name", "")),
+            "tool_name": str((raw.get("grasp_target") or {}).get("tool_name", "")),
             "debug_enabled": bool(debug.get("enabled", True)),
             "output_subdirectory": str(debug.get("output_subdirectory", "pose6d")),
             "keep_runs": int(debug.get("keep_runs", 50)),

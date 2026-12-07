@@ -5,27 +5,41 @@ import pytest
 
 from pose6d_perception.ik import DriverIkPort
 from pose6d_perception.pipeline import Canceled, detect
-from pose6d_perception.suction_screening import validate_suction_selection_config
+from pose6d_perception.grasp_screening import validate_gripper_config, validate_grasp_selection_config
 from pose6d_perception.vision import VisionError
 
 ANNOTATION = {"grasps": [{"grasp_id": "top", "status": "reliable", "contact_region": {
     "center_obj": [0., 0., .0], "normal_obj": [0., 0., -1.], "tangent_ref_obj": [1., 0., 0.], "radius_m": .004}}]}
 
 
+
+def box_vertices(size_x, size_y, size_z, z_low=0.0):
+    """Eight corners of an axis-aligned box centred on x/y, spanning z_low..z_low+size_z (object frame)."""
+    return np.array([[sx * size_x / 2, sy * size_y / 2, z_low + sz * size_z]
+                     for sx in (-1, 1) for sy in (-1, 1) for sz in (0, 1)], dtype=np.float64)
+
+
+# The contact is on the camera-facing face (object z = 0, normal -Z); the body extends to +Z, 60 mm along
+# object X and 20 mm along object Y, so the jaws must close along object Y with a 20 mm width.
+VERTICES = box_vertices(.06, .02, .03)
+GRIPPER = validate_gripper_config({"max_opening_m": .09, "finger_depth_m": .04, "finger_thickness_m": .012,
+                                   "clearance_m": .005, "closing_axis": "y"})
+
+
 def settings(annotation=ANNOTATION):
     raw = {"wapr_reliability": {"minimum_within_group": 10.0},
-           "suction_collision": {"start_distance_m": .01, "end_distance_m": .1, "depth_tolerance_m": .002,
+           "grasp_collision": {"start_distance_m": .01, "end_distance_m": .1, "depth_tolerance_m": .002,
                                  "minimum_cluster_pixels": 3, "minimum_observed_fraction": .8,
                                  "maximum_roi_pixels": 100000},
-           "suction": {"cup_diameter_m": .01, "body_radius_m": .005, "body_length_m": .01},
-           "suction_target": {"tool_name": "tcpsuck", "T_contact_tcp": {"xyz_m": [0, 0, 0], "rpy_rad": [0, 0, 0]},
-                              "prepare_distance_m": .04, "contact_offset_m": .005,
+           "grasp_target": {"tool_name": "tcpgrip", "T_grasp_tcp": {"xyz_m": [0, 0, 0], "rpy_rad": [0, 0, 0]},
+                              "prepare_distance_m": .04, "grasp_depth_m": .015,
                               "workspace_m": [[-2, -2, -2], [2, 2, 2]], "collision_margin_m": .001,
                               "cartesian_sample_step_m": .005, "angular_sample_step_rad": .05},
            "vision": {"max_detections": 16, "max_mask_bytes": 1 << 24}}
-    return NS(raw=raw, profile={"base_frame": "r/base_link"}, tool_name="tcpsuck", T_flange_tcp=np.eye(4),
-              models={"plug": {"model_sha256": "p" * 64, "annotation": annotation, "suction_enabled": True}},
-              default_object_id="plug", selection=validate_suction_selection_config({}),
+    return NS(raw=raw, profile={"base_frame": "r/base_link"}, tool_name="tcpgrip", T_flange_tcp=np.eye(4),
+              models={"plug": {"model_sha256": "p" * 64, "annotation": annotation, "grasp_enabled": True,
+                               "vertices_obj": VERTICES}},
+              default_object_id="plug", selection=validate_grasp_selection_config({}), gripper=GRIPPER,
               joint_limits_degrees=([-178.0] * 6, [178.0] * 6))
 
 
@@ -77,10 +91,17 @@ def test_ok_returns_base_poses_and_joints():
     outcome = detect(frame(), "plug", settings(), FakeVision(), ik(), on_stage=stages.append)
     assert outcome.reason == "ok", outcome.message
     assert outcome.instance_count == 1 and outcome.candidate_count == 1
-    assert outcome.suction_grasp_id == "top" and outcome.score == 4.0
+    assert outcome.grasp_id == "top" and outcome.score == 4.0
     # Object surface at camera z 0.5 = base z 0.5; the outward normal points up towards the camera.
     assert np.isclose(outcome.prepare_position_m[2], .5 + .04)   # prepare_distance_m above the surface
-    assert np.isclose(outcome.contact_position_m[2], .5 - .005)  # contact_offset_m into the surface
+    assert np.isclose(outcome.grasp_position_m[2], .5 - .015)    # grasp_depth_m below the surface
+    assert np.isclose(outcome.object_width_m, .02)
+    # Jaws close along TCP Y, which must lie along object Y (camera Y = base -Y): the narrow side.
+    w, x, y, z = outcome.grasp_quaternion_wxyz
+    tcp_y = np.array([2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)])
+    assert np.isclose(abs(tcp_y[1]), 1.0)
+    tcp_z = np.array([2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)])
+    assert np.allclose(tcp_z, [0, 0, -1])                         # approach straight down
     assert outcome.prepare_joint_degrees == [1, 2, 3, 4, 5, 6]
     assert stages == ["segment", "pose", "screen", "select"]
 
@@ -156,8 +177,15 @@ def test_goal_deadline_reaches_every_vision_call():
     assert vision.deadlines == [123.5, 123.5]
 
 
-def test_model_with_suction_disabled_is_no_candidate_with_reason():
+def test_model_with_grasp_disabled_is_no_candidate_with_reason():
     config = settings()
-    config.models["plug"]["suction_enabled"] = False
+    config.models["plug"]["grasp_enabled"] = False
     outcome = detect(frame(), "plug", config, FakeVision(), ik())
-    assert outcome.reason == "no_candidate" and "禁用吸取" in outcome.message
+    assert outcome.reason == "no_candidate" and "禁用抓取" in outcome.message
+
+
+def test_object_wider_than_gripper_is_no_candidate_with_reason():
+    config = settings()
+    config.models["plug"]["vertices_obj"] = box_vertices(.12, .10, .03)
+    outcome = detect(frame(), "plug", config, FakeVision(), ik())
+    assert outcome.reason == "no_candidate" and "最大开口" in outcome.message

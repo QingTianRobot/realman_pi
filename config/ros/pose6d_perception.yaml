@@ -1,4 +1,4 @@
-# 6D pose perception (DetectSuctionTarget action, BT leaf DetectPose6dTarget).
+# 6D pose perception for a parallel gripper (DetectGraspTarget action, BT leaf DetectPose6dTarget).
 # Units: metres, radians unless the key says _deg / _degrees, seconds.
 version: 1
 default_profile: right_wrist
@@ -67,14 +67,16 @@ vision:
   max_mask_bytes: 16777216
 
 wapr_reliability:
-  minimum_within_group: 10.0           # below this a pose is not used for suction
+  minimum_within_group: 10.0           # below this a pose is not used for grasping
 
-suction_selection:
+grasp_selection:
   maximum_down_angle_deg: 40.0
   joint_travel_weights: [0.001, 0.001, 0.001, 0.001, 0.001, 1.0]
 
-# Depth corridor along the outward normal, checked on the frozen frame only (no arm links).
-suction_collision:
+# Depth corridor along the outward normal, checked on the frozen frame only (no arm links). Its diameter
+# is the open gripper span (max_opening_m + 2 x finger_thickness_m). The fingers' path beside the object,
+# below the contact surface, is not checked.
+grasp_collision:
   start_distance_m: 0.01
   end_distance_m: 0.100
   depth_tolerance_m: 0.002
@@ -82,19 +84,26 @@ suction_collision:
   minimum_observed_fraction: 0.8
   maximum_roi_pixels: 100000
 
-suction:
-  cup_diameter_m: 0.010
-  body_radius_m: 0.005
-  body_length_m: 0.010
+# Parallel gripper geometry. Values follow the Changingtek AG2F90-C model in end_effectors.yaml (fingers on
+# the gripper base +-Y, mounted on the flange with rpy 0, so the jaws close along TCP Y); measure the
+# installed gripper and correct them before any motion uses the result.
+gripper:
+  max_opening_m: 0.090                 # widest jaw gap
+  finger_depth_m: 0.040                # how far the pads reach below the contact surface
+  finger_thickness_m: 0.012
+  clearance_m: 0.005                   # per side, added to the object width before comparing
+  closing_axis: y                      # TCP axis the jaws close along: x or y
 
 # Target geometry handed to the screening functions (their motion_config).
-suction_target:
-  tool_name: tcpsuck                   # must be the controller's active tool for /solve_ik
-  T_contact_tcp:
-    xyz_m: [0, 0, 0]                   # controller TCP is the suction contact centre
+grasp_target:
+  # Must be the controller's active tool for /solve_ik. tcpgrip is every arm's default tool: flange +Z
+  # 0.25 m, identity rotation (config/ros/realman_coordinates.yaml).
+  tool_name: tcpgrip
+  T_grasp_tcp:
+    xyz_m: [0, 0, 0]                   # the controller TCP is the grasp centre between the pads
     rpy_rad: [0, 0, 0]
-  prepare_distance_m: 0.04
-  contact_offset_m: 0.005              # contact target goes this far into the estimated surface
+  prepare_distance_m: 0.10             # pre-grasp TCP this far out along the outward normal
+  grasp_depth_m: 0.015                 # grasp TCP goes this far below the contact surface
   workspace_m: [[-0.498187, -0.252385, -0.15], [0.167103, 0.213348, 0.359098]]  # study fork values; re-measure
   collision_margin_m: 0.003
   cartesian_sample_step_m: 0.005
@@ -105,8 +114,10 @@ ik:
   # RM65 joint ranges in degrees [[min x6], [max x6]]; keep within the controller soft limits.
   joint_limits_degrees: [[-178, -130, -135, -178, -128, -360], [178, 130, 135, 178, 128, 360]]
 
-# Meshes and suction annotations live outside the repository, under POSE6D_MODEL_ROOT
-# (default /models in the container). mesh_dir is relative to that root.
+# Meshes and contact-region annotations live outside the repository, under POSE6D_MODEL_ROOT
+# (default /models in the container). mesh_dir is relative to that root. Each annotated contact region
+# (centre + outward normal) becomes one gripper grasp; the mesh vertices decide the jaw direction, so the
+# mesh must be in metres (or set mesh_scale_to_m, e.g. 0.001 for millimetres).
 default_object_id: eu_plug_1124
 models:
   eu_plug_1124:
@@ -115,4 +126,4 @@ models:
     mesh_file: eu-plug-1124mtl.obj
     annotation_file: eu-plug-1124mtl_grasps.json
     annotation_object_id: eu-plug-1124mtl
-    suction_enabled: true
+    grasp_enabled: true

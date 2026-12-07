@@ -56,8 +56,8 @@ def configured_transform(value):
     return rigid(result)
 
 
-def suction_pose(T_base_object, region):
-    """Return the base-frame contact pose and outward unit normal."""
+def surface_contact_pose(T_base_object, region):
+    """Return the annotated contact pose (+Z into the surface) and the outward unit normal."""
     transform = rigid(T_base_object)
     center = np.asarray(region["center_obj"], dtype=np.float64)
     normal = np.asarray(region["normal_obj"], dtype=np.float64)
@@ -101,7 +101,7 @@ def angle_to_vertical_down_degrees(T_base_pose):
     return math.degrees(math.acos(cosine))
 
 
-def tcp_targets(T_base_camera, suction_tcp, prepare_tcp, base_frame):
+def tcp_targets(T_base_camera, grasp_tcp, prepare_tcp, base_frame):
     """Return operator-facing target coordinates in mm/degrees."""
     base = rigid(T_base_camera) if T_base_camera is not None else np.eye(4)
 
@@ -113,5 +113,69 @@ def tcp_targets(T_base_camera, suction_tcp, prepare_tcp, base_frame):
                 "rpy_deg": np.rad2deg(pose[3:]).tolist()}
 
     return {"frame": base_frame if T_base_camera is not None else "相机",
-            "suction": display(suction_tcp), "prepare": display(prepare_tcp)}
+            "grasp": display(grasp_tcp), "prepare": display(prepare_tcp)}
 
+
+
+def jaw_closing_direction(vertices_obj, region, finger_depth_m, step_degrees=5.0):
+    """Pick the in-surface direction across which the object is narrowest near the contact.
+
+    Only mesh vertices from the contact surface down to ``finger_depth_m`` along the inward normal count:
+    that is the slab the fingers close on. Directions are tried every ``step_degrees`` over 0..180 in the
+    plane perpendicular to the normal, starting from the annotation's tangent. Returns
+    ``(direction_obj, width_m)``: the unit closing direction in the object frame and the slab's extent
+    along it. Raises ValueError when the slab holds fewer than three vertices.
+    """
+    vertices = np.asarray(vertices_obj, dtype=np.float64)
+    center = np.asarray(region["center_obj"], dtype=np.float64)
+    normal = np.asarray(region["normal_obj"], dtype=np.float64)
+    tangent = np.asarray(region["tangent_ref_obj"], dtype=np.float64)
+    if vertices.ndim != 2 or vertices.shape[1] != 3 or not np.isfinite(vertices).all():
+        raise ValueError("mesh vertices must be an N x 3 finite array")
+    if not np.isclose(np.linalg.norm(normal), 1.0, atol=1e-4):
+        raise ValueError("surface normal must be a unit vector")
+    if not (np.isfinite(finger_depth_m) and finger_depth_m > 0 and 0 < step_degrees <= 90):
+        raise ValueError("finger depth must be positive and the step 0..90 degrees")
+    u = tangent - np.dot(tangent, normal) * normal
+    if np.linalg.norm(u) <= 1e-3:
+        raise ValueError("tangent is parallel to the surface normal")
+    u /= np.linalg.norm(u)
+    w = np.cross(normal, u)
+    offsets = vertices - center
+    depth = -(offsets @ normal)
+    slab = offsets[(depth >= -1e-4) & (depth <= finger_depth_m)]
+    if len(slab) < 3:
+        raise ValueError("fewer than three mesh vertices within finger depth of the contact")
+    best = None
+    for angle in np.arange(0.0, 180.0, step_degrees):
+        radians = math.radians(angle)
+        direction = math.cos(radians) * u + math.sin(radians) * w
+        projection = slab @ direction
+        width = float(projection.max() - projection.min())
+        if best is None or width < best[1] - 1e-9:
+            best = (direction, width)
+    return best
+
+
+def gripper_grasp_frame(contact, closing_direction, closing_axis):
+    """Return the grasp frame at the contact origin: +Z along the contact +Z (into the surface) and the
+    gripper's ``closing_axis`` ("x" or "y") along ``closing_direction`` (projected into the surface)."""
+    contact = rigid(contact)
+    z = contact[:3, 2]
+    direction = np.asarray(closing_direction, dtype=np.float64)
+    direction = direction - np.dot(direction, z) * z
+    if np.linalg.norm(direction) <= 1e-6:
+        raise ValueError("closing direction is parallel to the approach axis")
+    direction /= np.linalg.norm(direction)
+    if closing_axis == "x":
+        x = direction
+        y = np.cross(z, x)
+    elif closing_axis == "y":
+        y = direction
+        x = np.cross(y, z)
+    else:
+        raise ValueError("closing_axis must be x or y")
+    result = np.eye(4)
+    result[:3, :3] = np.column_stack((x, y, z))
+    result[:3, 3] = contact[:3, 3]
+    return rigid(result)

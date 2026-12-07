@@ -93,7 +93,7 @@ HTTP / WebSocket `:8765`，浏览器不直接访问 ROS。它调用上面的 Act
 
 | 名称 | 类型 | 说明 |
 | --- | --- | --- |
-| `/pose6d_perception/detect_suction_target` | Action `DetectSuctionTarget` | 采集一帧腕部 RGB-D → YOLO + SAM2 分割 → WAPR 位姿估计 → 筛选吸取点 → 返回准备位/接触位的位姿与关节角；不运动 |
+| `/pose6d_perception/detect_grasp_target` | Action `DetectGraspTarget` | 采集一帧腕部 RGB-D → YOLO + SAM2 分割 → WAPR 位姿估计 → 筛选二指夹爪抓取位 → 返回准备位/接触位的位姿与关节角；不运动 |
 
 ## 数据录制 `realman_recording`
 

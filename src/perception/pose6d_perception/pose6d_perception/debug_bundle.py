@@ -191,7 +191,7 @@ def render_images(trace: dict, report: dict) -> dict[str, np.ndarray]:
         length = 0.04 if item.get("pose_reliable") else 0.02
         _axes(cv2, pose, K, T, length, 3 if item.get("pose_reliable") else 1)
     grasp = report.get("grasp")
-    for instance_id, candidates in (trace.get("candidates") or {}).items():
+    for candidates in (trace.get("candidates") or {}).values():
         for candidate in candidates:
             point = candidate.get("T_camera_contact")
             projected = _project(K, np.asarray(point, dtype=np.float64)[:3, 3]) if point is not None else None

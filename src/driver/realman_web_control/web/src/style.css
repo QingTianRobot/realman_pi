@@ -1,5 +1,5 @@
 /* Control page layout; colors and shared primitives come from theme.css. */
-.topbar { position: sticky; top: 0; z-index: 20; min-height: 64px; margin: 0 auto; padding: 10px clamp(16px, 3vw, 42px); display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); background: oklch(1 0 0 / 0.86); backdrop-filter: blur(12px); }
+.topbar { position: sticky; top: 0; z-index: 20; min-height: 64px; margin: 0 auto; padding: 10px clamp(16px, 3vw, 42px); display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; border-bottom: 1px solid var(--line); background: oklch(1 0 0 / 0.86); backdrop-filter: blur(12px); }
 .brand { margin-right: auto; }
 /* Topbar link strip under the title: one icon + one dot per device for arms, cameras and grippers; hover card with link details. */
 .link-strip { display: flex; flex-wrap: nowrap; align-items: center; gap: 10px; margin-top: 3px; }
@@ -35,6 +35,25 @@
 .status-pill, .mini-state { padding: 5px 10px; border: 1px solid transparent; border-radius: 999px; background: var(--btn-bg); color: var(--btn-content); font-size: 10px; font-weight: 700; letter-spacing: .08em; white-space: nowrap; }
 .status-pill.offline { color: var(--danger); background: var(--danger-bg); }
 .status-pill.ready { color: var(--ok); background: var(--ok-bg); }
+/* Topbar groups: state (arm + pills), page links (one segmented strip), actions (stop last, never wrapped). */
+.topbar .button { white-space: nowrap; }
+.topbar-group { display: flex; align-items: center; gap: 8px; flex: none; }
+.topbar-nav { padding-left: 12px; border-left: 1px solid var(--line); }
+/* On a narrow desktop the actions drop to a second row, right-aligned, instead of overflowing. */
+.topbar-actions { margin-left: auto; }
+.status-stack { display: flex; align-items: center; gap: 6px; }
+.topbar-nav { gap: 0; }
+.topbar-nav .button { padding: 7px 11px; border-radius: 0; border-color: var(--line); background: transparent; color: var(--text-2); font-weight: 600; }
+.topbar-nav .button + .button { margin-left: -1px; }
+.topbar-nav .button:first-child { border-radius: var(--radius-control) 0 0 var(--radius-control); }
+.topbar-nav .button:last-child { border-radius: 0 var(--radius-control) var(--radius-control) 0; }
+.topbar-nav .button:hover { background: var(--btn-bg); color: var(--btn-content); transform: none; }
+.topbar-actions .button { padding: 8px 12px; }
+.topbar-actions #stop-button { padding: 8px 16px; }
+@media (max-width: 1500px) {
+  .status-stack { flex-direction: column; align-items: stretch; gap: 3px; }
+  .status-stack .status-pill { padding: 2px 8px; font-size: 9px; text-align: center; }
+}
 .topbar .button.danger:not(:disabled) { background: var(--danger); color: #fff; }
 .topbar .button.danger:hover:not(:disabled) { background: oklch(0.52 0.19 25); box-shadow: 0 6px 16px oklch(0.58 0.19 25 / 0.3); }
 
@@ -296,6 +315,9 @@ dialog input { width: 100%; margin: 8px 0 18px; }
 @media (max-width: 980px) {
   .topbar { flex-wrap: wrap; position: static; }
   .brand { width: 100%; }
+  .topbar-nav { padding-left: 0; border-left: 0; }
+  .topbar-group { flex-wrap: wrap; }
+  .status-stack { flex-direction: row; }
   .workspace { grid-template-columns: 1fr; }
   .controls { position: static; max-height: none; overflow: visible; }
   /* Single column: put the operating controls right after the live view and status, telemetry last. */

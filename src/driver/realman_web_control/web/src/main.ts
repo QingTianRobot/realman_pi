@@ -144,18 +144,26 @@ const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
   <header class="topbar">
     <div class="brand"><span class="brand-mark">${ARM_ICON_SVG}</span><div><strong>RealMan Web Control</strong><div id="link-strip" class="link-strip" aria-label="连接状态"></div></div></div>
-    <label class="arm-picker">ARM <select id="arm-select"><option value="l">LEFT / 123</option><option value="m">MIDDLE / 125</option><option value="r">RIGHT / 124</option></select></label>
-    <span id="connection" class="status-pill offline">OFFLINE</span>
-    <span id="mode" class="status-pill ready">CONTROL READY</span>
-    <span id="auth-button" class="status-pill ready">CONTROL OPEN</span>
-    <a href="/calibration.html" class="button ghost">相机标定</a>
-    <a href="/pose6d.html" class="button ghost">6DoF 识别</a>
-    <a href="/params.html" class="button ghost">参数调试</a>
-    <span id="docker-restart-state" class="status-pill" hidden></span>
-    <button id="docker-restart" class="button ghost" type="button" hidden>重启 Docker</button>
-    <button id="cancel-motion" class="button ghost" type="button" disabled>取消 Action</button>
-    <button id="recover-motion" class="button secondary" type="button" disabled>恢复机械臂</button>
-    <button id="stop-button" class="button danger" type="button" disabled>■ 软件停止</button>
+    <div class="topbar-group topbar-state">
+      <label class="arm-picker">ARM <select id="arm-select"><option value="l">LEFT / 123</option><option value="m">MIDDLE / 125</option><option value="r">RIGHT / 124</option></select></label>
+      <div class="status-stack">
+        <span id="connection" class="status-pill offline">OFFLINE</span>
+        <span id="mode" class="status-pill ready">CONTROL READY</span>
+        <span id="auth-button" class="status-pill ready">CONTROL OPEN</span>
+      </div>
+    </div>
+    <nav class="topbar-group topbar-nav" aria-label="其他页面">
+      <a href="/calibration.html" class="button ghost">相机标定</a>
+      <a href="/pose6d.html" class="button ghost">6DoF 识别</a>
+      <a href="/params.html" class="button ghost">参数调试</a>
+    </nav>
+    <div class="topbar-group topbar-actions">
+      <span id="docker-restart-state" class="status-pill" hidden></span>
+      <button id="docker-restart" class="button ghost" type="button" hidden>重启 Docker</button>
+      <button id="cancel-motion" class="button ghost" type="button" disabled>取消 Action</button>
+      <button id="recover-motion" class="button secondary" type="button" disabled>恢复机械臂</button>
+      <button id="stop-button" class="button danger" type="button" disabled>■ 软件停止</button>
+    </div>
   </header>
   <main class="workspace">
     <div class="visualization-column">

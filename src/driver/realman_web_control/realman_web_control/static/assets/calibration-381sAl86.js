@@ -1,4 +1,4 @@
-import{A as K}from"./arm_icon-DOBN1WBZ.js";const Q=document.querySelector("#app");Q.innerHTML=`
+import{A as K}from"./arm_icon-DOBN1WBZ.js";/* empty css                    */const Q=document.querySelector("#app");Q.innerHTML=`
   <header class="topbar">
     <div class="brand"><span class="brand-mark">${K}</span><div><span class="eyebrow">REALMAN / CALIBRATION</span><h1>ChArUco 手眼标定</h1><p>多臂原子采样 · 手眼求解 · 相对位姿 · 固定相机外参</p></div></div>
     <div class="top-actions"><a href="/" class="button ghost">返回控制界面</a><span id="connection" class="status offline">OFFLINE</span></div>

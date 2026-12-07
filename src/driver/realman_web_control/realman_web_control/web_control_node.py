@@ -27,7 +27,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
-from realman_msgs.action import CartesianVelocity, ExecuteMotion, ExecuteTrajectory
+from realman_msgs.action import CartesianVelocity, DetectSuctionTarget, ExecuteMotion, ExecuteTrajectory
 from realman_msgs.msg import CartesianVelocityState, InputModeState, MotionWaypoint
 from realman_recording_msgs.msg import QualityMark, RecordingStatus
 from realman_msgs.srv import (
@@ -78,6 +78,10 @@ def _serialized_control(method):
         with self._control_lock:
             return method(self, *args, **kwargs)
     return call
+
+
+POSE6D_ACTION = "/pose6d_perception/detect_suction_target"
+POSE6D_EVENTS_TOPIC = "/pose6d_perception/events"
 
 
 class WebControlNode(Node):
@@ -380,6 +384,19 @@ class WebControlNode(Node):
                 callback_group=self._callback_group,
             )
         )
+        # /pose6d.html: live detection stages/results and a perception-only test trigger.
+        self._pose6d_client = ActionClient(
+            self, DetectSuctionTarget, POSE6D_ACTION, callback_group=self._callback_group
+        )
+        self._web_subscriptions.append(
+            self.create_subscription(
+                String,
+                POSE6D_EVENTS_TOPIC,
+                self._pose6d_event_message,
+                QoSProfile(depth=20, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE),
+                callback_group=self._callback_group,
+            )
+        )
         # Live deviation marks for the recorder (annotation only: never starts a recording) and the
         # recorder's status, condensed for the page's marking strip.
         self._wall_clock = Clock(clock_type=ClockType.SYSTEM_TIME)
@@ -486,6 +503,7 @@ class WebControlNode(Node):
             description_root=description_root,
             calibration_config_file=calibration_config_file,
             calibration_log_root=calibration_log_root,
+            pose6d_config_file=config_root / "ros" / "pose6d_perception.yaml",
             on_command=self._enqueue_command,
             on_client_connected=lambda client_id: self._enqueue_command(client_id, {"type": "client_connected"}),
             logger=self.get_logger(),
@@ -611,6 +629,8 @@ class WebControlNode(Node):
             self._capture_calibration_sample(client_id, message)
         elif message_type == "solve_calibration":
             self._solve_calibration(client_id, message)
+        elif message_type == "detect_pose6d":
+            self._detect_pose6d(client_id, message)
         elif message_type == "quality_mark":
             self._quality_mark(client_id, message)
         else:
@@ -1724,6 +1744,73 @@ class WebControlNode(Node):
         self._cartesian_velocity_states[arm] = state
         self._server.send_event(
             {"type": "cartesian_velocity_state", "arm": arm, "state": state}
+        )
+
+    def _pose6d_event_message(self, message: String) -> None:
+        try:
+            payload = json.loads(message.data)
+        except json.JSONDecodeError as error:
+            self.get_logger().warn(f"invalid pose6d event: {error}")
+            return
+        if not isinstance(payload, dict) or payload.get("type") not in ("pose6d_stage", "pose6d_result"):
+            return
+        self._server.send_event({"type": "pose6d_event", "event": payload})
+
+    def _detect_pose6d(self, client_id: str, message: dict[str, Any]) -> None:
+        if not self._pose6d_client.server_is_ready():
+            raise ProtocolError(
+                "pose6d_unavailable",
+                f"{POSE6D_ACTION} is not available (start the pose6d_perception node)",
+                message["request_id"],
+            )
+        goal = DetectSuctionTarget.Goal()
+        goal.arm_id = message["arm_id"]
+        goal.object_id = message["object_id"]
+        goal.timeout_sec = float(message["timeout_sec"])
+        request_id = message["request_id"]
+        future = self._pose6d_client.send_goal_async(goal)
+        future.add_done_callback(lambda done: self._pose6d_goal_response(client_id, request_id, done))
+
+    def _pose6d_goal_response(self, client_id: str, request_id: str, future: Any) -> None:
+        try:
+            handle = future.result()
+        except Exception as error:  # noqa: BLE001 - report to the page
+            self._pose6d_result_event(client_id, request_id, False, "goal_failed", str(error))
+            return
+        if not handle.accepted:
+            self._pose6d_result_event(client_id, request_id, False, "busy", "pose6d_perception rejected the goal (a detection is already running)")
+            return
+        handle.get_result_async().add_done_callback(
+            lambda done: self._pose6d_goal_result(client_id, request_id, done)
+        )
+
+    def _pose6d_goal_result(self, client_id: str, request_id: str, future: Any) -> None:
+        try:
+            result = future.result().result
+        except Exception as error:  # noqa: BLE001 - report to the page
+            self._pose6d_result_event(client_id, request_id, True, "goal_failed", str(error))
+            return
+        self._pose6d_result_event(
+            client_id, request_id, True, result.reason, result.message,
+            {
+                "observation_id": result.observation_id,
+                "instance_id": result.instance_id,
+                "suction_grasp_id": result.suction_grasp_id,
+                "score": float(result.score),
+                "prepare_position_m": list(result.prepare_position_m),
+                "contact_position_m": list(result.contact_position_m),
+                "candidate_count": int(result.candidate_count),
+                "instance_count": int(result.instance_count),
+            },
+        )
+
+    def _pose6d_result_event(
+        self, client_id: str, request_id: str, accepted: bool, reason: str, text: str, extra: dict[str, Any] | None = None
+    ) -> None:
+        self._server.send_event(
+            {"type": "pose6d_detect_result", "request_id": request_id, "accepted": accepted,
+             "reason": reason, "message": text, **(extra or {})},
+            client_id,
         )
 
     def _camera_health_message(self, message: String) -> None:

@@ -232,6 +232,8 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 **`ik`**：`service_timeout_sec`（每次 IK 调用的超时，同时受 goal 剩余时间限制）、`joint_limits_degrees`（逐关节角度范围：`/solve_ik` 返回的解超出范围即判为不可达并淘汰该候选；不用于生成种子，种子始终是采集时的关节角）。
 
+**`debug`**：识别记录。`enabled`（默认开）时每次 goal 结束都写一份记录；`output_subdirectory`（默认 `pose6d`，位于 `$REALMAN_LOG_ROOT` 下）；`keep_runs`（只保留最近多少次，默认 50）。
+
 **`default_object_id` / `models`**：`models` 注册表每条包含 `mesh_dir`（相对于 `POSE6D_MODEL_ROOT`）、`mesh_file`、`annotation_file`、`annotation_object_id`、`suction_enabled`。
 
 ## 启动与验证
@@ -249,6 +251,51 @@ ros2 action send_goal /pose6d_perception/detect_suction_target \
   realman_msgs/action/DetectSuctionTarget \
   "{arm_id: r, object_id: '', timeout_sec: 60}" --feedback
 ```
+
+## 监控网页 /pose6d.html
+
+`:8765` 控制界面顶栏的「6DoF 识别」按钮打开 `/pose6d.html`。这个页面只用来观察和测试，不会让机械臂运动。
+
+| 面板 | 内容 | 数据来源 |
+| --- | --- | --- |
+| 行为树运行 | 当前树及各节点状态；`DetectPose6dTarget`（以及名称含 pose6d/suction 的节点）被单独列出并高亮 | WS `bt_runtime` |
+| 识别流水线 | 采集 → YOLO+SAM2 → WAPR 位姿 → 吸取面筛选 → 选择抓取，每段耗时和最终 reason | WS `pose6d_event` |
+| 执行一次识别 | 选臂、物体、超时，发一次 `DetectSuctionTarget` goal（只做感知） | WS 命令 `detect_pose6d` |
+| 识别画面 | 6D 位姿与抓取、YOLO 检测、SAM 分割、深度、原图五张叠加图 | 识别记录 |
+| 生成的抓取位置 | 预备点/接触点的位置（mm，`<arm>/base_link`）、四元数、关节角，WAPR 得分，roll，候选数 | 识别记录 `report.json` |
+| 实例明细 | 每个实例的类别、置信度、掩码与有效深度像素、位姿状态、within-group / 阈值、候选数、淘汰原因 | 识别记录 `report.json` |
+| 识别记录 | 最近 `keep_runs` 次识别，点击切换 | `GET /api/pose6d/runs` |
+
+「6D 位姿与抓取」图例：粗坐标轴为可靠位姿，细坐标轴为未通过 within-group 阈值的位姿；灰点为候选吸取点，红点为选中的接触点，黄箭头从预备点指向接触点。
+
+行为树里的 `DetectPose6dTarget` 和网页上的测试按钮走同一个 Action，所以两种来源的识别都会出现在流水线和识别记录里。
+
+### 识别记录
+
+每次 goal 结束（无论成败），节点在 `$REALMAN_LOG_ROOT/pose6d/<run_id>/` 写一份记录。`run_id` 形如 `20261207T055853_788Z-0d0d0d0d`（UTC 时间 + 随机后缀），按名字排序就是时间顺序。
+
+| 文件 | 内容 |
+| --- | --- |
+| `report.json` | 运行信息（臂、物体、各阶段 `elapsed_sec`/`duration_sec`、总耗时）、`outcome`（与 Action Result 同字段）、`instances`、`grasp`、`T_base_camera`；最后写入，存在即表示记录完整 |
+| `rgb.jpg` | 采集到的原图 |
+| `yolo.jpg` | YOLO 检测框、类别和置信度 |
+| `sam.jpg` | SAM2 掩码，颜色与实例明细里的色块一致 |
+| `pose.jpg` | WAPR 位姿坐标轴、候选吸取点、选中的接触点和预备点 |
+| `depth.jpg` | 伪彩色深度 |
+
+采集前就失败的识别只有 `report.json`，网页上对应的图片标签会变灰。
+
+### 接口
+
+| 接口 | 说明 |
+| --- | --- |
+| 话题 `/pose6d_perception/events`（`std_msgs/String`，JSON） | `pose6d_stage`：`run_id`、`stage`（`start`/`capture`/`segment`/`pose`/`screen`/`select`）、`elapsed_sec`；`pose6d_result`：`run_id`、`bundle`、`reason`、`message`、`duration_sec`、`instance_count`、`candidate_count` |
+| WS 命令 `detect_pose6d` | `{arm_id, object_id, timeout_sec}`，`timeout_sec` 默认 20、上限 120；结果以 `pose6d_detect_result` 返回，Action 不可用时返回错误码 `pose6d_unavailable` |
+| `GET /api/pose6d/config` | 页面下拉框用的臂、物体、工具名和记录设置，来自 `config/ros/pose6d_perception.yaml` |
+| `GET /api/pose6d/runs?limit=N` | 最近的识别记录摘要，最新在前 |
+| `GET /api/pose6d/runs/<run_id>/<文件>` | 只允许上表里的六个文件名 |
+
+页面要有内容，需要 `pose6d_perception` 节点、三个 GPU 视觉服务和腕部深度流都在运行。
 
 ## 限制
 

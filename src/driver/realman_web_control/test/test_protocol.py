@@ -321,3 +321,14 @@ def test_pika_switch_needs_request_id_and_boolean_enabled():
                 {"request_id": "p-3", "enabled": "true"}):
         with pytest.raises(ProtocolError):
             parse_message(json.dumps({"type": "pika_switch", **bad}))
+
+
+def test_detect_pose6d_is_validated():
+    from realman_web_control.protocol import ProtocolError, parse_message
+    parsed = parse_message(json.dumps({"type": "detect_pose6d", "request_id": "p1", "arm_id": "r"}))
+    assert parsed == {"type": "detect_pose6d", "request_id": "p1", "arm_id": "r", "object_id": "", "timeout_sec": 20.0}
+    for bad in ({"arm_id": "x"}, {"arm_id": "r", "timeout_sec": 0}, {"arm_id": "r", "timeout_sec": 500},
+                {"arm_id": "r", "object_id": 3}):
+        with pytest.raises(ProtocolError) as error:
+            parse_message(json.dumps({"type": "detect_pose6d", "request_id": "p2", **bad}))
+        assert error.value.request_id == "p2"

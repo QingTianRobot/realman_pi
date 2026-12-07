@@ -2,6 +2,8 @@
 
 from collections import deque
 import json
+import os
+from pathlib import Path
 import threading
 import time
 
@@ -22,6 +24,7 @@ from realman_msgs.action import DetectSuctionTarget
 from realman_msgs.srv import SolveIk
 
 from .capture import CaptureNotReady, freeze_frame
+from .debug_bundle import new_run_id, write_bundle
 from .config import default_config_root, load_settings
 from .frames import from_pose
 from .ik import DriverIkPort
@@ -29,6 +32,7 @@ from .pipeline import Canceled, DetectionOutcome, detect
 from .vision import VisionClient
 
 ACTION_NAME = "~/detect_suction_target"
+EVENTS_TOPIC = "~/events"
 
 
 class Pose6dPerceptionNode(Node):
@@ -66,6 +70,15 @@ class Pose6dPerceptionNode(Node):
         # Once "unavailable", every later IK call of the same goal fails at once (ik_unavailable)
         # instead of waiting service_timeout_sec again until the goal times out.
         self._goal_ik_service = "unknown"
+        debug = self.settings.raw.get("debug", {}) or {}
+        self.debug_enabled = bool(debug.get("enabled", True))
+        self.debug_keep_runs = int(debug.get("keep_runs", 50))
+        self.debug_root = Path(os.environ.get("REALMAN_LOG_ROOT", str(Path.cwd() / "logs"))) / str(
+            debug.get("output_subdirectory", "pose6d"))
+        self._run_context = None  # (run_id, run, stages, started) while a goal executes
+        # Live stage/result events for the :8765 /pose6d.html page (one JSON object per message).
+        self.events = self.create_publisher(String, EVENTS_TOPIC, QoSProfile(
+            depth=20, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE))
         self.server = ActionServer(self, DetectSuctionTarget, ACTION_NAME, self._execute,
                                    goal_callback=self._accept, cancel_callback=lambda _: CancelResponse.ACCEPT,
                                    callback_group=ReentrantCallbackGroup())
@@ -156,14 +169,44 @@ class Pose6dPerceptionNode(Node):
             time.sleep(.02)
         raise TimeoutError(problem)
 
-    def _execute(self, goal_handle):
+    def _emit(self, payload):
         try:
-            outcome = self._run(goal_handle)
+            self.events.publish(String(data=json.dumps(payload, separators=(",", ":"))))
+        except Exception as error:  # noqa: BLE001 - monitoring must never break a detection
+            self.get_logger().warning(f"pose6d event publish failed: {error}")
+
+    def _execute(self, goal_handle):
+        goal = goal_handle.request
+        started = time.monotonic()
+        run_id = new_run_id(token=os.urandom(4).hex())
+        trace = {}
+        stages = []
+        run = {"arm_id": goal.arm_id, "object_id": goal.object_id, "timeout_sec": goal.timeout_sec,
+               "started_at": time.time(), "stages": stages}
+        self._run_context = (run_id, run, stages, started)
+        self._emit({"type": "pose6d_stage", "run_id": run_id, "stage": "start", "arm_id": goal.arm_id,
+                    "object_id": goal.object_id, "elapsed_sec": 0.0})
+        try:
+            outcome = self._run(goal_handle, trace)
         except Exception as error:  # never leave a goal without a result
             self.get_logger().error(f"detection crashed: {type(error).__name__}: {error}")
             outcome = DetectionOutcome("vision_failed", f"internal error: {type(error).__name__}: {error}")
         finally:
+            self._run_context = None
             self.busy.release()
+        run["duration_sec"] = time.monotonic() - started
+        if stages:
+            stages[-1]["duration_sec"] = run["duration_sec"] - stages[-1]["elapsed_sec"]
+        bundle = ""
+        if self.debug_enabled:
+            try:
+                bundle = write_bundle(self.debug_root, run_id, run, trace, outcome, keep_runs=self.debug_keep_runs).name
+            except Exception as error:  # noqa: BLE001 - the detection result matters more than its record
+                self.get_logger().warning(f"pose6d debug bundle not written: {type(error).__name__}: {error}")
+        self._emit({"type": "pose6d_result", "run_id": run_id, "bundle": bundle, "arm_id": goal.arm_id,
+                    "object_id": trace.get("object_id", goal.object_id), "reason": outcome.reason,
+                    "message": outcome.message, "duration_sec": run["duration_sec"],
+                    "instance_count": outcome.instance_count, "candidate_count": outcome.candidate_count})
         result = DetectSuctionTarget.Result()
         for key, value in outcome.__dict__.items():
             setattr(result, key, value)
@@ -175,7 +218,7 @@ class Pose6dPerceptionNode(Node):
         level(f"detection {outcome.reason}: {outcome.message}")
         return result
 
-    def _run(self, goal_handle):
+    def _run(self, goal_handle, trace=None):
         goal = goal_handle.request
         if goal.arm_id != self.arm:
             return DetectionOutcome("invalid_goal", f"this node serves arm {self.arm}, not {goal.arm_id!r}")
@@ -194,6 +237,14 @@ class Pose6dPerceptionNode(Node):
         def stage(name):
             feedback = DetectSuctionTarget.Feedback(stage=name)
             goal_handle.publish_feedback(feedback)
+            context = self._run_context
+            if context is not None:
+                run_id, _run, stages, started = context
+                elapsed = time.monotonic() - started
+                if stages:
+                    stages[-1]["duration_sec"] = elapsed - stages[-1]["elapsed_sec"]
+                stages.append({"stage": name, "elapsed_sec": elapsed})
+                self._emit({"type": "pose6d_stage", "run_id": run_id, "stage": name, "elapsed_sec": elapsed})
 
         # Publish per-goal state for _solve so it can bound its waits.
         # Cleared in the finally block even if an exception propagates.
@@ -212,7 +263,7 @@ class Pose6dPerceptionNode(Node):
                 except TimeoutError as error:
                     return DetectionOutcome("capture_failed", f"capture failed: {error}")
                 return detect(frame, goal.object_id, self.settings, self.vision, DriverIkPort(self._solve),
-                              on_stage=stage, check_cancel=check_cancel, deadline=deadline)
+                              on_stage=stage, check_cancel=check_cancel, deadline=deadline, trace=trace)
             except Canceled:
                 return DetectionOutcome("canceled", "detection canceled")
             except TimeoutError as error:

@@ -223,6 +223,28 @@ def _parse_capture_calibration_sample(message: dict[str, Any]) -> dict[str, Any]
     }
 
 
+def _parse_detect_pose6d(message: dict[str, Any]) -> dict[str, Any]:
+    """One DetectSuctionTarget goal from the /pose6d.html test page (perception only, nothing moves)."""
+    request_id = _request_id(message)
+    arm = message.get("arm_id")
+    if arm not in ARMS:
+        raise ProtocolError("invalid_arm", "arm_id must be one of l, m, or r", request_id)
+    try:
+        object_id = _string(message.get("object_id", ""), "object_id", maximum=96, allow_empty=True)
+        timeout_sec = _number(message.get("timeout_sec", 20.0), "timeout_sec", positive=True)
+    except ProtocolError as error:
+        raise ProtocolError(error.code, error.message, request_id) from error
+    if timeout_sec > 120.0:
+        raise ProtocolError("invalid_field", "timeout_sec must be at most 120 seconds", request_id)
+    return {
+        "type": "detect_pose6d",
+        "request_id": request_id,
+        "arm_id": arm,
+        "object_id": object_id,
+        "timeout_sec": timeout_sec,
+    }
+
+
 def _parse_solve_calibration(message: dict[str, Any]) -> dict[str, Any]:
     return {
         "type": "solve_calibration",
@@ -505,6 +527,7 @@ _ARMLESS_PARSERS = {
     "keyboard_state": _parse_keyboard_state,
     "capture_calibration_sample": _parse_capture_calibration_sample,
     "solve_calibration": _parse_solve_calibration,
+    "detect_pose6d": _parse_detect_pose6d,
     "gripper_command": _parse_gripper_command,
 }
 

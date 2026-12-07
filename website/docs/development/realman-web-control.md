@@ -946,7 +946,8 @@ PYTHONPATH=src/driver/realman_web_control \
 
 前端源代码在 `src/driver/realman_web_control/web/src/`，控制页面和
 `calibration.html` 标定页面共用一个 WebSocket 服务。标定页按操作顺序排列：桌面端第一行是三路相机输入状态，
-然后是“保存样本 | 执行标定”、检测预览，最后是标定板配置与实时反馈；配置在
+然后是“保存样本 | 执行标定”、检测预览，最后是标定板配置与实时反馈。`pose6d.html` 6DoF 识别监控页
+（行为树、YOLO/SAM 叠加图、抓取位置、测试识别）也用同一个服务，见 [6D 位姿识别](./pose6d-perception.md#监控网页-pose6d-html)；配置在
 `config/web-control/vite.config.mjs`。普通 ROS 镜像不依赖 Node，提交的 `static/` 是可复现
 构建产物；源码变更后在仓库 `website/` 目录执行：
 

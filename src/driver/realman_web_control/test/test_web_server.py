@@ -261,3 +261,51 @@ def test_repo_config_enables_the_pika_switch():
     # Worst helper start: status_timeout_sec 5 + timeout_sec 20 + status 5 (config/docker/pika_helper.json).
     assert config.pika_helper_timeout_sec > 30
     assert config.pika_off_mode_timeout_sec == 10.0
+
+
+def _pose6d_server(tmp_path: Path) -> WebControlServer:
+    static_root = tmp_path / "static"
+    static_root.mkdir()
+    server = _server(static_root)
+    config = Path(__file__).resolve().parents[4] / "config/ros/pose6d_perception.yaml"
+    server.pose6d_config_file = config
+    return server
+
+
+class FakeRunRequest:
+    def __init__(self, run_id: str, name: str):
+        self.match_info = {"run_id": run_id, "name": name}
+        self.query = {}
+
+
+def test_pose6d_config_lists_arms_objects_and_debug_settings(tmp_path):
+    response = asyncio.run(_pose6d_server(tmp_path)._pose6d_config(FakeRequest()))
+    payload = json.loads(response.body)
+    assert payload["default_arm"] in payload["arms"]
+    assert payload["default_object_id"] in payload["object_ids"]
+    assert payload["output_subdirectory"] == "pose6d" and payload["debug_enabled"] is True
+
+
+def test_pose6d_runs_list_newest_complete_bundles_and_serve_whitelisted_files(tmp_path):
+    server = _pose6d_server(tmp_path)
+    root = tmp_path / "static" / "logs" / "pose6d"
+    older, newer, partial = "20261207T010000_000Z-aaaaaaaa", "20261207T020000_000Z-bbbbbbbb", "20261207T030000_000Z-cccccccc"
+    for run_id, reason in ((older, "no_object"), (newer, "ok")):
+        (root / run_id).mkdir(parents=True)
+        (root / run_id / "report.json").write_text(json.dumps({
+            "run_id": run_id, "arm_id": "r", "object_id": "plug", "duration_sec": 1.5,
+            "outcome": {"reason": reason, "message": "m", "candidate_count": 1},
+            "instances": [{"instance_id": "x"}], "images": ["yolo.jpg"]}), encoding="utf-8")
+        (root / run_id / "yolo.jpg").write_bytes(b"\xff\xd8jpeg")
+    (root / partial).mkdir()  # no report.json yet
+    (root / "not-a-run").mkdir()
+
+    payload = json.loads(asyncio.run(server._pose6d_runs(FakeRequest())).body)
+    assert [run["run_id"] for run in payload["runs"]] == [newer, older]
+    assert payload["runs"][0]["reason"] == "ok" and payload["runs"][0]["instance_count"] == 1
+
+    response = asyncio.run(server._pose6d_run_file(FakeRunRequest(newer, "yolo.jpg")))
+    assert Path(response._path).name == "yolo.jpg"
+    for run_id, name in ((newer, "../report.json"), (newer, "secret.txt"), ("../x", "report.json"), (partial, "report.json")):
+        with pytest.raises(web.HTTPNotFound):
+            asyncio.run(server._pose6d_run_file(FakeRunRequest(run_id, name)))

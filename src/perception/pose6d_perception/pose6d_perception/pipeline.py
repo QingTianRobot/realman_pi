@@ -58,9 +58,17 @@ def _screen_instance(item, obs, model, settings, ik_port):
 
 
 def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage: None,
-           check_cancel=lambda: None, deadline=None) -> DetectionOutcome:
-    """Run one detection. deadline (time.monotonic(), or None) caps every vision service wait."""
+           check_cancel=lambda: None, deadline=None, trace=None) -> DetectionOutcome:
+    """Run one detection. deadline (time.monotonic(), or None) caps every vision service wait.
+
+    ``trace`` (a dict, optional) receives the intermediate results for the debug bundle:
+    ``frame``, ``instances`` (YOLO box/class/confidence + SAM mask), ``poses`` (WAPR results),
+    ``rows`` (per-instance screening verdicts), ``eligible`` and ``selected``.
+    """
+    trace = {} if trace is None else trace
+    trace["frame"] = frame
     object_id = object_id or settings.default_object_id
+    trace["object_id"] = object_id
     model = settings.models.get(object_id)
     if model is None:
         return DetectionOutcome("invalid_goal", f"unknown object_id {object_id}")
@@ -80,6 +88,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
         vision_limits = settings.raw["vision"]
         store.set_instances(oid, instances, {}, max_count=vision_limits["max_detections"],
                             max_bytes=vision_limits["max_mask_bytes"])
+        trace["instances"] = store.get(oid)["instances"]
         usable = [iid for iid, item in store.get(oid)["instances"].items()
                   if item.get("status") == "ok" and item.get("valid_depth_pixels", 0) >= 4]
         if not usable:
@@ -97,6 +106,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
         check_cancel()
         on_stage("screen")
         classified = classify_wapr_results(results, settings.raw["wapr_reliability"]["minimum_within_group"])
+        trace["poses"] = classified
         obs = store.get(oid)
         eligible, unavailable, rows = [], [], []
         for item in classified:
@@ -113,6 +123,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                     check_cancel()
                     candidates, rejected = _screen_instance(item, obs, model, settings, ik_port)
                     best = select_highest_suction_candidate(candidates)
+                    trace.setdefault("candidates", {})[str(item.get("instance_id"))] = candidates
                     if best is not None:
                         eligible.append((item, best))
                         row.update(selection_status="eligible", suction_ready=True)
@@ -122,6 +133,8 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                             unavailable.append(next(r for r in rejected if r.get("reason") == "SUCTION_CHECK_UNAVAILABLE"))
                         row.update(selection_status="no_candidate", suction_screening_rejections=rejected)
             rows.append(row)
+        trace["rows"] = rows
+        trace["eligible"] = eligible
 
         check_cancel()
         on_stage("select")
@@ -135,6 +148,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
             return DetectionOutcome("no_candidate", detail, observation_id=oid, instance_count=len(usable))
         item, best = min(eligible, key=lambda pair: (-pair[1]["suction_contact_z_base_m"],
                                                      pair[1]["joint_travel_score_deg"], str(pair[0]["instance_id"])))
+        trace["selected"] = (item, best)
         return _outcome(oid, item, best, obs, len(usable), len(eligible))
     except Canceled:
         return DetectionOutcome("canceled", "detection canceled", observation_id=oid)

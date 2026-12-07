@@ -1,0 +1,368 @@
+// /pose6d.html: watch the 6DoF behavior tree and every DetectSuctionTarget run (YOLO boxes, SAM2
+// masks, WAPR poses, the chosen suction grasp) and trigger a perception-only test detection.
+import "./theme.css";
+import "./calibration.css";
+import "./pose6d.css";
+import { ARM_ICON_SVG } from "./arm_icon";
+import { buildBtTree, renderBtNode, statusPill, type BtRuntime, type BtTreeNode } from "./bt_tree";
+
+type EventMessage = Record<string, any> & { type: string };
+type Pose6dConfig = {
+  default_arm: string; arms: string[]; default_object_id: string; object_ids: string[];
+  tool_name: string; debug_enabled: boolean; keep_runs: number;
+};
+type RunSummary = {
+  run_id: string; started_at?: number; duration_sec?: number; arm_id?: string; object_id?: string;
+  reason?: string; message?: string; instance_count?: number; candidate_count?: number; images?: string[];
+};
+type InstanceRow = Record<string, any>;
+type Report = Record<string, any> & { run_id: string; instances: InstanceRow[]; images: string[]; outcome: Record<string, any> };
+
+const STAGES = ["capture", "segment", "pose", "screen", "select"] as const;
+const STAGE_LABELS: Record<string, string> = { capture: "采集 RGB-D", segment: "YOLO + SAM2", pose: "WAPR 6D 位姿", screen: "吸取面筛选", select: "选择抓取" };
+const IMAGE_TABS: [string, string][] = [["pose.jpg", "6D 位姿与抓取"], ["yolo.jpg", "YOLO 检测"], ["sam.jpg", "SAM 分割"], ["depth.jpg", "深度"], ["rgb.jpg", "原图"]];
+const REASON_TEXT: Record<string, string> = {
+  ok: "识别成功", no_object: "没有可用目标", no_candidate: "没有可达吸取点", vision_failed: "视觉服务失败",
+  calibration_unavailable: "相机外参不可用", capture_failed: "采集失败", tool_mismatch: "工具不匹配",
+  ik_unavailable: "IK 不可用", invalid_goal: "请求无效", canceled: "已取消",
+};
+// Instance colours match debug_bundle.PALETTE (BGR there, RGB here).
+const PALETTE = ["rgb(255 180 60)", "rgb(80 200 80)", "rgb(60 140 255)", "rgb(220 80 200)", "rgb(220 220 40)", "rgb(255 90 90)", "rgb(80 200 255)", "rgb(160 160 160)"];
+
+const app = document.querySelector<HTMLDivElement>("#app")!;
+app.innerHTML = `
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark">${ARM_ICON_SVG}</span><div><span class="eyebrow">REALMAN / POSE6D</span><h1>6DoF 识别监控</h1><p>行为树 · YOLO 检测 · SAM2 分割 · WAPR 6D 位姿 · 吸取抓取位置</p></div></div>
+    <div class="top-actions"><a href="/" class="button ghost">返回控制界面</a><span id="connection" class="status offline">OFFLINE</span></div>
+  </header>
+  <main class="pose-grid">
+    <section class="panel bt-watch"><div class="panel-title"><div><span class="eyebrow">BEHAVIOR TREE</span><h2>行为树运行</h2></div><span id="bt-state" class="status">WAITING</span></div><div id="bt-detect" class="detect-nodes"></div><ul id="bt-tree" class="bt-tree"><li class="hint">等待行为树执行器…</li></ul></section>
+    <section class="panel pipeline-panel"><div class="panel-title"><div><span class="eyebrow">PIPELINE</span><h2>识别流水线</h2></div><span id="run-state" class="status">IDLE</span></div><ol id="stages" class="stages"></ol><div id="run-summary" class="run-summary hint">尚无识别记录。行为树里的 DetectPose6dTarget 或下方“执行一次识别”都会出现在这里。</div></section>
+    <section class="panel trigger-panel"><div class="panel-title"><div><span class="eyebrow">TEST DETECTION</span><h2>执行一次识别</h2></div><span id="trigger-state" class="status">READY</span></div>
+      <div class="trigger-row"><label>机械臂<select id="arm"></select></label><label>物体<select id="object"></select></label><label>超时 (s)<input id="timeout" type="number" min="1" max="120" step="1" value="20" /></label></div>
+      <button id="detect" class="button primary" type="button" disabled>执行一次识别（不运动）</button>
+      <p id="trigger-hint" class="hint">只做感知：采集 → 分割 → 位姿 → 筛选 → 选点，机械臂不会运动。</p></section>
+    <section class="panel image-panel"><div class="panel-title"><div><span class="eyebrow">OVERLAYS</span><h2>识别画面</h2></div><span id="image-run" class="status">—</span></div><div id="image-tabs" class="image-tabs" role="tablist"></div><figure class="image-stage"><img id="image" alt="" hidden /><figcaption id="image-empty" class="hint">选择一次识别记录后显示 YOLO 框、SAM 掩码、6D 坐标轴和抓取点。</figcaption></figure><p class="hint legend">坐标轴：<b class="ax-x">X</b> <b class="ax-y">Y</b> <b class="ax-z">Z</b>；粗轴 = 可靠位姿，细轴 = 未通过 within-group 阈值；灰点 = 候选吸取点，红点 = 选中接触点，黄箭头 = 预备点 → 接触点。</p></section>
+    <section class="panel grasp-panel"><div class="panel-title"><div><span class="eyebrow">GRASP</span><h2>生成的抓取位置</h2></div><span id="grasp-state" class="status">—</span></div><div id="grasp" class="grasp hint">无选中的抓取。</div></section>
+    <section class="panel instance-panel"><div class="panel-title"><div><span class="eyebrow">INSTANCES</span><h2>实例明细</h2></div><span id="instance-count" class="status">0</span></div><div class="table-wrap"><table id="instances"><thead><tr><th></th><th>类别</th><th>置信度</th><th>掩码像素</th><th>有效深度</th><th>位姿</th><th>within-group</th><th>候选</th><th>结果</th></tr></thead><tbody><tr><td colspan="9" class="hint">—</td></tr></tbody></table></div></section>
+    <section class="panel history-panel"><div class="panel-title"><div><span class="eyebrow">HISTORY</span><h2>识别记录</h2></div><button id="refresh" class="button ghost" type="button">刷新</button></div><ul id="runs" class="runs"><li class="hint">读取中…</li></ul></section>
+    <section class="panel log-panel"><div class="panel-title"><div><span class="eyebrow">EVENTS</span><h2>实时事件</h2></div></div><pre id="log"></pre></section>
+  </main>
+`;
+
+const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
+const connection = $("#connection");
+const btState = $("#bt-state");
+const btTree = $("#bt-tree");
+const btDetect = $("#bt-detect");
+const stagesList = $("#stages");
+const runState = $("#run-state");
+const runSummary = $("#run-summary");
+const armSelect = $<HTMLSelectElement>("#arm");
+const objectSelect = $<HTMLSelectElement>("#object");
+const timeoutInput = $<HTMLInputElement>("#timeout");
+const detectButton = $<HTMLButtonElement>("#detect");
+const triggerState = $("#trigger-state");
+const triggerHint = $("#trigger-hint");
+const imageTabs = $("#image-tabs");
+const image = $<HTMLImageElement>("#image");
+const imageEmpty = $("#image-empty");
+const imageRun = $("#image-run");
+const grasp = $("#grasp");
+const graspState = $("#grasp-state");
+const instancesBody = $("#instances").querySelector("tbody")!;
+const instanceCount = $("#instance-count");
+const runsList = $("#runs");
+const log = $("#log");
+
+let socket: WebSocket | undefined;
+let connected = false;
+let detectRequest = "";
+let config: Pose6dConfig | undefined;
+let runs: RunSummary[] = [];
+let shownRun = "";
+let shownImages: string[] = [];
+let activeImage = "pose.jpg";
+// Live run as reported by /pose6d_perception/events.
+let live: { run_id: string; stages: { stage: string; elapsed_sec: number }[]; arm_id?: string; object_id?: string; result?: Record<string, any> } | undefined;
+const btToggled = new Map<string, boolean>();
+
+function escapeHtml(value: unknown) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => `&#${character.charCodeAt(0)};`);
+}
+function requestId(prefix: string) { return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`; }
+function writeLog(message: string) { log.textContent = `${new Date().toLocaleTimeString()} ${message}\n${log.textContent}`.slice(0, 12000); }
+function send(message: Record<string, any>) { socket?.send(JSON.stringify(message)); }
+function fmt(value: unknown, digits = 2) { return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "—"; }
+function mm(values: unknown) { return Array.isArray(values) ? values.map((value) => fmt(Number(value) * 1000, 1)).join(", ") : "—"; }
+function list(values: unknown, digits = 3) { return Array.isArray(values) ? values.map((value) => fmt(Number(value), digits)).join(", ") : "—"; }
+function runTime(run: { started_at?: number; run_id: string }) {
+  if (typeof run.started_at === "number") return new Date(run.started_at * 1000).toLocaleString();
+  const match = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})/.exec(run.run_id);
+  return match ? new Date(Date.UTC(+match[1], +match[2] - 1, +match[3], +match[4], +match[5], +match[6])).toLocaleString() : run.run_id;
+}
+function reasonPill(reason?: string) {
+  const ok = reason === "ok";
+  return `<span class="status ${ok ? "ready" : reason ? "offline" : ""}">${escapeHtml(reason ? `${reason} · ${REASON_TEXT[reason] ?? ""}` : "—")}</span>`;
+}
+
+// ---- behavior tree -------------------------------------------------------------------------
+
+function detectNodes(root: BtTreeNode | undefined): BtTreeNode[] {
+  const found: BtTreeNode[] = [];
+  const walk = (node: BtTreeNode) => {
+    if (/pose6d|suction/i.test(node.registration_name) || /pose6d|suction/i.test(node.name)) found.push(node);
+    node.children.forEach(walk);
+  };
+  if (root) walk(root);
+  return found;
+}
+
+function renderBt(runtime: BtRuntime) {
+  if (!runtime.available) {
+    btState.textContent = "OFFLINE"; btState.className = "status offline";
+    btTree.innerHTML = `<li class="hint">行为树执行器不可用。</li>`;
+    btDetect.innerHTML = "";
+    return;
+  }
+  btState.textContent = `${runtime.tree_id} · ${runtime.root_status}`;
+  btState.className = `status ${runtime.root_status === "FAILURE" ? "offline" : runtime.root_status === "RUNNING" || runtime.root_status === "SUCCESS" ? "ready" : ""}`;
+  const root = buildBtTree(runtime.nodes);
+  const nodes = detectNodes(root);
+  btDetect.innerHTML = nodes.length
+    ? nodes.map((node) => `<div class="detect-node"><strong>${escapeHtml(node.name || node.registration_name)}</strong>${statusPill(node.status)}${node.failure_reason ? `<span>${escapeHtml(node.failure_reason)}</span>` : ""}</div>`).join("")
+    : `<p class="hint">当前树 ${escapeHtml(runtime.tree_id)} 不含 DetectPose6dTarget 识别节点。</p>`;
+  btTree.innerHTML = root ? renderBtNode(root, btToggled) : `<li class="hint">空树</li>`;
+  for (const node of nodes) btTree.querySelector(`[data-path="${CSS.escape(node.path)}"]`)?.classList.add("detect-highlight");
+}
+
+btTree.addEventListener("click", (event) => {
+  const toggle = (event.target as HTMLElement).closest<HTMLElement>("[data-bt-toggle]");
+  if (!toggle) return;
+  const path = toggle.dataset.btToggle!;
+  btToggled.set(path, toggle.getAttribute("aria-expanded") === "true");
+  if (lastRuntime) renderBt(lastRuntime);
+});
+let lastRuntime: BtRuntime | undefined;
+
+// ---- live pipeline -------------------------------------------------------------------------
+
+function renderStages() {
+  const stages = live?.stages ?? [];
+  const reached = new Map(stages.map((item, index) => [item.stage, { ...item, duration: (stages[index + 1]?.elapsed_sec ?? (live?.result ? live.result.duration_sec : undefined)) }]));
+  const finished = Boolean(live?.result);
+  const failed = finished && live?.result?.reason !== "ok";
+  const lastStage = stages[stages.length - 1]?.stage;
+  stagesList.innerHTML = STAGES.map((stage) => {
+    const item = reached.get(stage);
+    let state = "waiting";
+    if (item) state = !finished && stage === lastStage ? "running" : failed && stage === lastStage ? "failed" : "done";
+    const duration = item && typeof item.duration === "number" ? `${((item.duration - item.elapsed_sec) * 1000).toFixed(0)} ms` : state === "running" ? "…" : "";
+    return `<li class="stage ${state}"><span class="stage-dot"></span><strong>${STAGE_LABELS[stage]}</strong><span>${escapeHtml(stage)}</span><em>${duration}</em></li>`;
+  }).join("");
+  if (!live) return;
+  if (live.result) {
+    runState.textContent = live.result.reason === "ok" ? "OK" : String(live.result.reason).toUpperCase();
+    runState.className = `status ${live.result.reason === "ok" ? "ready" : "offline"}`;
+    runSummary.innerHTML = `<div>${reasonPill(live.result.reason)} <span>${escapeHtml(live.result.message)}</span></div><div class="meta">运行 ${escapeHtml(live.run_id)} · 臂 ${escapeHtml(live.arm_id ?? live.result.arm_id)} · 物体 ${escapeHtml(live.result.object_id || live.object_id || "默认")} · ${fmt(live.result.duration_sec, 2)} s · 实例 ${escapeHtml(live.result.instance_count)} · 候选 ${escapeHtml(live.result.candidate_count)}</div>`;
+  } else {
+    runState.textContent = "RUNNING"; runState.className = "status ready running";
+    runSummary.innerHTML = `<div class="meta">运行 ${escapeHtml(live.run_id)} · 臂 ${escapeHtml(live.arm_id)} · 物体 ${escapeHtml(live.object_id || "默认")} · 阶段 ${escapeHtml(lastStage ?? "start")}</div>`;
+  }
+}
+
+function onPose6dEvent(event: Record<string, any>) {
+  if (event.type === "pose6d_stage") {
+    if (event.stage === "start" || !live || live.run_id !== event.run_id) {
+      live = { run_id: event.run_id, stages: [], arm_id: event.arm_id, object_id: event.object_id };
+      writeLog(`识别开始 ${event.run_id}（臂 ${event.arm_id}，物体 ${event.object_id || "默认"}）`);
+    }
+    if (event.stage !== "start") {
+      live.stages.push({ stage: event.stage, elapsed_sec: Number(event.elapsed_sec) || 0 });
+      writeLog(`阶段 ${event.stage} @ ${fmt(event.elapsed_sec, 2)} s`);
+    }
+  } else if (event.type === "pose6d_result") {
+    if (!live || live.run_id !== event.run_id) live = { run_id: event.run_id, stages: [], arm_id: event.arm_id, object_id: event.object_id };
+    live.result = event;
+    writeLog(`识别结束 ${event.reason}：${event.message}`);
+    void refreshRuns().then(() => { if (event.bundle) void showRun(event.bundle); });
+  }
+  renderStages();
+}
+
+// ---- runs and bundles ----------------------------------------------------------------------
+
+async function refreshRuns() {
+  try {
+    const response = await fetch("/api/pose6d/runs?limit=50", { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    runs = (await response.json()).runs ?? [];
+  } catch (error) {
+    runsList.innerHTML = `<li class="hint">读取识别记录失败：${escapeHtml(error)}</li>`;
+    return;
+  }
+  runsList.innerHTML = runs.length
+    ? runs.map((run) => `<li><button type="button" class="run${run.run_id === shownRun ? " selected" : ""}" data-run="${escapeHtml(run.run_id)}"><span class="run-time">${escapeHtml(runTime(run))}</span>${reasonPill(run.reason)}<span class="run-meta">臂 ${escapeHtml(run.arm_id)} · ${escapeHtml(run.object_id || "默认")} · ${fmt(run.duration_sec, 1)} s · 实例 ${escapeHtml(run.instance_count)}</span><span class="run-message">${escapeHtml(run.message)}</span></button></li>`).join("")
+    : `<li class="hint">还没有识别记录（需要 pose6d_perception 节点运行并开启 debug）。</li>`;
+}
+
+runsList.addEventListener("click", (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLElement>("[data-run]");
+  if (button) void showRun(button.dataset.run!);
+});
+
+function renderImageTabs() {
+  imageTabs.innerHTML = IMAGE_TABS.map(([name, label]) => `<button type="button" role="tab" data-image="${name}" class="${name === activeImage ? "selected" : ""}" ${shownImages.includes(name) ? "" : "disabled"}>${label}</button>`).join("");
+  if (shownRun && shownImages.includes(activeImage)) {
+    image.src = `/api/pose6d/runs/${encodeURIComponent(shownRun)}/${activeImage}`;
+    image.alt = `${shownRun} ${activeImage}`;
+    image.hidden = false; imageEmpty.hidden = true;
+  } else {
+    image.hidden = true; imageEmpty.hidden = false;
+    imageEmpty.textContent = shownRun ? "这次识别没有该画面（多半在采集或分割前就失败了）。" : "选择一次识别记录后显示 YOLO 框、SAM 掩码、6D 坐标轴和抓取点。";
+  }
+}
+
+imageTabs.addEventListener("click", (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-image]");
+  if (!button || button.disabled) return;
+  activeImage = button.dataset.image!;
+  renderImageTabs();
+});
+
+function renderInstances(rows: InstanceRow[]) {
+  instanceCount.textContent = String(rows.length);
+  instancesBody.innerHTML = rows.length ? rows.map((row) => {
+    const pose = row.pose_status ? `${escapeHtml(row.pose_status)}${row.pose_reliable === true ? " · 可靠" : row.pose_reliable === false ? " · 不可靠" : ""}` : "—";
+    const verdict = row.selected ? `<b class="chosen">选中</b>` : escapeHtml([row.selection_status, row.selection_reason].filter(Boolean).join(" · ") || row.segmentation_message || "—");
+    const rejections = (row.rejection_reasons ?? []).length ? `<div class="reasons">${escapeHtml(row.rejection_reasons.join(", "))}</div>` : "";
+    return `<tr class="${row.selected ? "selected" : ""}"><td><span class="swatch" style="background:${PALETTE[row.colour_index ?? 0]}"></span></td><td>${escapeHtml(row.class_name ?? "—")}</td><td>${fmt(row.confidence)}</td><td>${escapeHtml(row.mask_pixels ?? 0)}</td><td>${escapeHtml(row.valid_depth_pixels ?? 0)}</td><td>${pose}${row.pose_score !== undefined && row.pose_score !== null ? `<div class="reasons">score ${fmt(row.pose_score)}</div>` : ""}</td><td>${fmt(row.within_group, 1)} / ${fmt(row.reliability_threshold, 1)}</td><td>${escapeHtml(row.candidate_count ?? 0)}</td><td>${verdict}${rejections}</td></tr>`;
+  }).join("") : `<tr><td colspan="9" class="hint">这次识别没有分割出实例。</td></tr>`;
+}
+
+function renderGrasp(report: Report) {
+  const outcome = report.outcome ?? {};
+  const chosen = report.grasp;
+  if (outcome.reason !== "ok" || !chosen) {
+    graspState.textContent = outcome.reason ? String(outcome.reason).toUpperCase() : "—";
+    graspState.className = `status ${outcome.reason ? "offline" : ""}`;
+    grasp.className = "grasp hint";
+    grasp.textContent = outcome.message ? `未生成抓取：${outcome.message}` : "无选中的抓取。";
+    return;
+  }
+  graspState.textContent = "READY"; graspState.className = "status ready";
+  grasp.className = "grasp";
+  grasp.innerHTML = `
+    <dl>
+      <div><dt>实例 / 吸取区</dt><dd>${escapeHtml(chosen.instance_id)} · ${escapeHtml(chosen.grasp_id)}</dd></div>
+      <div><dt>WAPR 得分</dt><dd>${fmt(outcome.score)}</dd></div>
+      <div><dt>绕法线 roll</dt><dd>${fmt(chosen.roll_degrees, 1)}°</dd></div>
+      <div><dt>接触点高度 (base z)</dt><dd>${fmt((chosen.contact_z_base_m ?? NaN) * 1000, 1)} mm</dd></div>
+      <div class="wide"><dt>预备点 position (mm, ${escapeHtml(report.arm_id)}/base_link)</dt><dd>${mm(outcome.prepare_position_m)}</dd></div>
+      <div class="wide"><dt>预备点 quaternion (w, x, y, z)</dt><dd>${list(outcome.prepare_quaternion_wxyz, 4)}</dd></div>
+      <div class="wide"><dt>预备点关节 (°)</dt><dd>${list(outcome.prepare_joint_degrees, 2)}</dd></div>
+      <div class="wide"><dt>接触点 position (mm)</dt><dd>${mm(outcome.contact_position_m)}</dd></div>
+      <div class="wide"><dt>接触点 quaternion (w, x, y, z)</dt><dd>${list(outcome.contact_quaternion_wxyz, 4)}</dd></div>
+      <div class="wide"><dt>接触点关节 (°)</dt><dd>${list(outcome.contact_joint_degrees, 2)}</dd></div>
+      <div><dt>候选 / 实例</dt><dd>${escapeHtml(outcome.candidate_count)} / ${escapeHtml(outcome.instance_count)}</dd></div>
+      <div><dt>关节行程评分</dt><dd>${fmt(chosen.joint_travel_score_deg, 1)}°</dd></div>
+    </dl>`;
+}
+
+async function showRun(runId: string) {
+  let report: Report;
+  try {
+    const response = await fetch(`/api/pose6d/runs/${encodeURIComponent(runId)}/report.json`, { cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    report = await response.json();
+  } catch (error) {
+    writeLog(`读取识别记录 ${runId} 失败：${String(error)}`);
+    return;
+  }
+  shownRun = runId;
+  shownImages = report.images ?? [];
+  if (!shownImages.includes(activeImage)) activeImage = IMAGE_TABS.map(([name]) => name).find((name) => shownImages.includes(name)) ?? "pose.jpg";
+  imageRun.textContent = `${runTime(report)} · ${report.outcome?.reason ?? "—"}`;
+  imageRun.className = `status ${report.outcome?.reason === "ok" ? "ready" : "offline"}`;
+  renderImageTabs();
+  renderInstances(report.instances ?? []);
+  renderGrasp(report);
+  if (!live || live.run_id !== runId) {
+    // Show the stored timings for a historical run.
+    live = { run_id: runId, stages: (report.stages ?? []).map((item: any) => ({ stage: item.stage, elapsed_sec: Number(item.elapsed_sec) || 0 })), arm_id: report.arm_id, object_id: report.object_id,
+      result: { ...report.outcome, duration_sec: report.duration_sec, object_id: report.object_id, arm_id: report.arm_id } };
+    renderStages();
+  }
+  runsList.querySelectorAll(".run").forEach((element) => element.classList.toggle("selected", (element as HTMLElement).dataset.run === runId));
+}
+
+// ---- trigger -------------------------------------------------------------------------------
+
+function updateButtons() {
+  detectButton.disabled = !connected || !config || Boolean(detectRequest);
+  triggerState.textContent = detectRequest ? "RUNNING" : connected ? "READY" : "OFFLINE";
+  triggerState.className = `status ${detectRequest ? "ready running" : connected ? "ready" : "offline"}`;
+}
+
+async function loadConfig() {
+  try {
+    const response = await fetch("/api/pose6d/config", { cache: "no-store" });
+    if (!response.ok) throw new Error(await response.text() || `HTTP ${response.status}`);
+    config = await response.json() as Pose6dConfig;
+  } catch (error) {
+    triggerHint.textContent = `读取 config/ros/pose6d_perception.yaml 失败：${String(error)}`;
+    updateButtons();
+    return;
+  }
+  armSelect.innerHTML = config.arms.map((arm) => `<option value="${escapeHtml(arm)}" ${arm === config!.default_arm ? "selected" : ""}>${escapeHtml(arm)}</option>`).join("");
+  objectSelect.innerHTML = config.object_ids.map((id) => `<option value="${escapeHtml(id)}" ${id === config!.default_object_id ? "selected" : ""}>${escapeHtml(id)}</option>`).join("");
+  triggerHint.textContent = `只做感知，机械臂不会运动。需要 pose6d_perception 节点在运行、所选臂的工具为 ${config.tool_name || "吸盘工具"}，并且腕部相机输出深度。${config.debug_enabled ? `保留最近 ${config.keep_runs} 次记录。` : "（debug 记录已关闭，页面只能看到实时阶段。）"}`;
+  updateButtons();
+}
+
+detectButton.addEventListener("click", () => {
+  const timeout = Number(timeoutInput.value);
+  detectRequest = requestId("pose6d");
+  send({ type: "detect_pose6d", request_id: detectRequest, arm_id: armSelect.value, object_id: objectSelect.value, timeout_sec: Number.isFinite(timeout) && timeout > 0 ? timeout : 20 });
+  writeLog(`请求识别：臂 ${armSelect.value}，物体 ${objectSelect.value || "默认"}`);
+  updateButtons();
+});
+
+// ---- socket --------------------------------------------------------------------------------
+
+function handle(message: EventMessage) {
+  if (message.type === "hello") {
+    connected = true; connection.textContent = "CONNECTED"; connection.className = "status ready"; updateButtons();
+  } else if (message.type === "bt_runtime") {
+    lastRuntime = message.runtime?.available === true ? message.runtime as BtRuntime : { available: false };
+    renderBt(lastRuntime);
+  } else if (message.type === "pose6d_event") {
+    onPose6dEvent(message.event ?? {});
+  } else if (message.type === "pose6d_detect_result") {
+    if (message.request_id !== detectRequest) return;
+    detectRequest = "";
+    writeLog(message.accepted ? `识别完成：${message.reason} ${message.message}` : `识别未执行：${message.message}`);
+    updateButtons();
+  } else if (message.type === "error") {
+    if (message.request_id && message.request_id === detectRequest) {
+      detectRequest = "";
+      writeLog(`${message.code}: ${message.message}`);
+      updateButtons();
+    }
+  }
+}
+
+function connect() {
+  const protocol = location.protocol === "https:" ? "wss" : "ws";
+  socket = new WebSocket(`${protocol}://${location.host}/ws`);
+  socket.addEventListener("open", () => { connected = true; connection.textContent = "CONNECTED"; connection.className = "status ready"; updateButtons(); });
+  socket.addEventListener("close", () => { connected = false; connection.textContent = "OFFLINE"; connection.className = "status offline"; updateButtons(); window.setTimeout(connect, 2000); });
+  socket.addEventListener("message", (event) => { try { handle(JSON.parse(event.data)); } catch { writeLog("收到无法解析的服务器消息"); } });
+}
+
+$("#refresh").addEventListener("click", () => { void refreshRuns(); });
+renderStages();
+renderImageTabs();
+void loadConfig();
+void refreshRuns().then(() => { if (runs[0]) void showRun(runs[0].run_id); });
+connect();

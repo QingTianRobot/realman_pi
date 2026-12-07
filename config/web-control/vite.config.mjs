@@ -212,6 +212,7 @@ export default defineConfig({
         control: resolve(webDirectory, "index.html"),
         calibration: resolve(webDirectory, "calibration.html"),
         params: resolve(webDirectory, "params.html"),
+        pose6d: resolve(webDirectory, "pose6d.html"),
       },
     },
   },

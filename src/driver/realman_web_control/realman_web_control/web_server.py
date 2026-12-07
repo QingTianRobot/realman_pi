@@ -24,6 +24,11 @@ from .param_tuning import ChangeError, ConflictError, ParamWriteError
 from .protocol import ProtocolError, parse_message
 
 
+# pose6d_perception debug bundles (see pose6d_perception/debug_bundle.py).
+POSE6D_RUN_ID = re.compile(r"\d{8}T\d{6}_\d{3}Z-[0-9a-f]{8}")
+POSE6D_RUN_FILES = frozenset({"report.json", "rgb.jpg", "yolo.jpg", "sam.jpg", "pose.jpg", "depth.jpg"})
+
+
 @dataclass(frozen=True)
 class WebServerConfig:
     bind_host: str
@@ -215,6 +220,7 @@ class WebControlServer:
         calibration_config_file: str | Path,
         calibration_log_root: str | Path,
         on_command: Callable[[str, dict[str, Any]], None],
+        pose6d_config_file: str | Path | None = None,
         on_client_connected: Callable[[str], None] | None,
         logger: Any,
         param_store: Any = None,
@@ -228,6 +234,8 @@ class WebControlServer:
         self.description_root = Path(description_root).resolve()
         self.calibration_config_file = Path(calibration_config_file).resolve()
         self.calibration_log_root = Path(calibration_log_root).resolve()
+        # /pose6d.html: detection bundles live under <log root>/<debug.output_subdirectory>/<run_id>/.
+        self.pose6d_config_file = Path(pose6d_config_file).resolve() if pose6d_config_file else None
         self.on_command = on_command
         self.on_client_connected = on_client_connected
         self.logger = logger
@@ -332,6 +340,9 @@ class WebControlServer:
             "/api/calibration/sessions/{session_id}", self._delete_calibration_session
         )
         app.router.add_get("/api/calibration/preview/{path:.*}", self._calibration_preview)
+        app.router.add_get("/api/pose6d/config", self._pose6d_config)
+        app.router.add_get("/api/pose6d/runs", self._pose6d_runs)
+        app.router.add_get("/api/pose6d/runs/{run_id}/{name}", self._pose6d_run_file)
         app.router.add_get("/ws", self._websocket)
         app.router.add_get("/models/{path:.*}", self._model_asset)
         app.router.add_get("/{path:.*}", self._static_asset)
@@ -807,6 +818,107 @@ class WebControlServer:
         if not candidate.is_file() or candidate.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
             raise web.HTTPNotFound()
         return web.FileResponse(candidate)
+
+    def _pose6d_settings(self) -> dict[str, Any]:
+        """The parts of pose6d_perception.yaml the page needs; raises when unreadable."""
+        if self.pose6d_config_file is None:
+            raise FileNotFoundError("pose6d perception config is not configured")
+        with self.pose6d_config_file.open(encoding="utf-8") as stream:
+            raw = yaml.safe_load(stream) or {}
+        profiles = raw.get("profiles") or {}
+        default_profile = str(raw.get("default_profile", ""))
+        debug = raw.get("debug") or {}
+        models = raw.get("models") or {}
+        return {
+            "default_profile": default_profile,
+            "default_arm": str((profiles.get(default_profile) or {}).get("arm", "")),
+            "arms": sorted({str(profile.get("arm")) for profile in profiles.values() if isinstance(profile, dict) and profile.get("arm")}),
+            "profiles": {
+                name: {key: profile.get(key) for key in ("arm", "base_frame", "color_topic", "depth_topic")}
+                for name, profile in profiles.items() if isinstance(profile, dict)
+            },
+            "default_object_id": str(raw.get("default_object_id", "")),
+            "object_ids": sorted(str(key) for key in models) if isinstance(models, dict) else [],
+            "tool_name": str((raw.get("suction_target") or {}).get("tool_name", "")),
+            "debug_enabled": bool(debug.get("enabled", True)),
+            "output_subdirectory": str(debug.get("output_subdirectory", "pose6d")),
+            "keep_runs": int(debug.get("keep_runs", 50)),
+        }
+
+    def _pose6d_root(self) -> Path:
+        try:
+            subdirectory = self._pose6d_settings()["output_subdirectory"]
+        except (OSError, ValueError, yaml.YAMLError):
+            subdirectory = "pose6d"
+        if not re.fullmatch(r"[A-Za-z0-9_\-]+", subdirectory):
+            subdirectory = "pose6d"
+        return (self.calibration_log_root / subdirectory).resolve()
+
+    async def _pose6d_config(self, _request: Any) -> Any:
+        from aiohttp import web
+
+        try:
+            payload = self._pose6d_settings()
+        except (OSError, ValueError, yaml.YAMLError) as error:
+            raise web.HTTPServiceUnavailable(text=f"pose6d configuration unavailable: {error}") from error
+        return web.json_response(payload, headers={"Cache-Control": "no-store"})
+
+    @staticmethod
+    def _pose6d_run_summary(report: dict[str, Any]) -> dict[str, Any]:
+        outcome = report.get("outcome") or {}
+        return {
+            "run_id": report.get("run_id"),
+            "started_at": report.get("started_at"),
+            "duration_sec": report.get("duration_sec"),
+            "arm_id": report.get("arm_id"),
+            "object_id": report.get("object_id"),
+            "reason": outcome.get("reason"),
+            "message": outcome.get("message"),
+            "instance_count": len(report.get("instances") or []),
+            "candidate_count": outcome.get("candidate_count"),
+            "images": report.get("images") or [],
+        }
+
+    async def _pose6d_runs(self, request: Any) -> Any:
+        from aiohttp import web
+
+        root = self._pose6d_root()
+        limit = 50
+        try:
+            limit = max(1, min(200, int(request.query.get("limit", "50"))))
+        except ValueError:
+            pass
+        runs: list[dict[str, Any]] = []
+        if root.is_dir():
+            directories = sorted(
+                (path for path in root.iterdir() if path.is_dir() and POSE6D_RUN_ID.fullmatch(path.name)),
+                key=lambda path: path.name,
+                reverse=True,
+            )
+            for directory in directories:
+                if len(runs) >= limit:
+                    break
+                try:
+                    report = json.loads((directory / "report.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue  # still being written, or damaged
+                runs.append(self._pose6d_run_summary(report))
+        return web.json_response({"runs": runs}, headers={"Cache-Control": "no-store"})
+
+    async def _pose6d_run_file(self, request: Any) -> Any:
+        from aiohttp import web
+
+        run_id = request.match_info["run_id"]
+        name = request.match_info["name"]
+        if not POSE6D_RUN_ID.fullmatch(run_id) or name not in POSE6D_RUN_FILES:
+            raise web.HTTPNotFound()
+        candidate = self._pose6d_root() / run_id / name
+        if not candidate.is_file():
+            raise web.HTTPNotFound()
+        if name == "report.json":
+            return web.FileResponse(candidate, headers={"Cache-Control": "no-store", "Content-Type": "application/json"})
+        # Bundles are immutable once report.json exists.
+        return web.FileResponse(candidate, headers={"Cache-Control": "max-age=3600"})
 
     def _origin_allowed(self, request: Any) -> bool:
         origin = request.headers.get("Origin")

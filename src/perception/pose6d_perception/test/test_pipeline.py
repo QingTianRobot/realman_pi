@@ -118,6 +118,18 @@ def test_unreachable_everywhere_is_no_candidate():
     assert detect(frame(), "plug", settings(), FakeVision(), ik((False, 1, [], "no solution"))).reason == "no_candidate"
 
 
+def test_wrong_tool_stops_before_ik_but_keeps_perception():
+    calls = []
+    port = DriverIkPort(lambda position, quaternion, seed: calls.append(position) or (True, 0, [0] * 6, "ok"))
+    stages, trace = [], {}
+    outcome = detect(frame(), "plug", settings(), FakeVision(), port, on_stage=stages.append, trace=trace,
+                     tool_problem=lambda: "active tool is tcpgrip")
+    assert outcome.reason == "tool_mismatch" and "tcpgrip" in outcome.message
+    assert outcome.instance_count == 1 and outcome.observation_id
+    assert stages == ["segment", "pose", "screen"] and not calls
+    assert trace["instances"] and trace["poses"]
+
+
 def test_ik_service_down_is_ik_unavailable():
     outcome = detect(frame(), "plug", settings(), FakeVision(), ik((False, -1, [], "arm not connected")))
     assert outcome.reason == "ik_unavailable" and "arm not connected" in outcome.message

@@ -1,4 +1,5 @@
 // Read-only behavior-tree view fed by /api/bt/runtime (the executor's per-tick snapshot).
+import "./bt_tree.css";
 
 export type BtStatus = "IDLE" | "RUNNING" | "SUCCESS" | "FAILURE" | "SKIPPED";
 export type BtRuntimeNode = {

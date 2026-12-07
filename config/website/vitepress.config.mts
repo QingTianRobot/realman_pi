@@ -111,7 +111,7 @@ export default withMermaid(defineConfig({
         text: "末端、感知与策略",
         items: [
           { text: "Changingtek 夹爪控制", link: "/development/gripper-control" },
-          { text: "三臂 ChArUco 手眼标定", link: "/development/camera-calibration" },
+          { text: "ChArUco 手眼与固定相机标定", link: "/development/camera-calibration" },
           { text: "三臂配置驱动可视化", link: "/development/three-arm-visualization" },
           { text: "VLA 策略桥接节点", link: "/development/policy-bridge" },
           { text: "Policy 任务（行为树监督）", link: "/development/policy-task" },

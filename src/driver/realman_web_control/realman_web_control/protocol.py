@@ -205,15 +205,43 @@ def _parse_capture_calibration_sample(message: dict[str, Any]) -> dict[str, Any]
     start_new_session = message.get("start_new_session", False)
     if not isinstance(start_new_session, bool):
         raise ProtocolError("invalid_field", "start_new_session must be a boolean", request_id)
-    raw_arms = message.get("arm_ids", ["l", "m", "r"])
-    if not isinstance(raw_arms, list) or set(raw_arms) != ARMS or len(raw_arms) != 3:
-        raise ProtocolError("invalid_field", "arm_ids must contain l, m, and r", request_id)
+    # The calibration node checks the list against its configured sampling.required_arms; an
+    # empty list asks it to use that configured list.
+    raw_arms = message.get("arm_ids", [])
+    if (
+        not isinstance(raw_arms, list)
+        or len(raw_arms) != len(set(raw_arms))
+        or not set(raw_arms) <= ARMS
+    ):
+        raise ProtocolError("invalid_field", "arm_ids must be distinct arms from l, m and r", request_id)
     return {
         "type": "capture_calibration_sample",
         "request_id": request_id,
         "session_id": session_id,
         "start_new_session": start_new_session,
         "arm_ids": [str(arm) for arm in raw_arms],
+    }
+
+
+def _parse_detect_pose6d(message: dict[str, Any]) -> dict[str, Any]:
+    """One DetectSuctionTarget goal from the /pose6d.html test page (perception only, nothing moves)."""
+    request_id = _request_id(message)
+    arm = message.get("arm_id")
+    if arm not in ARMS:
+        raise ProtocolError("invalid_arm", "arm_id must be one of l, m, or r", request_id)
+    try:
+        object_id = _string(message.get("object_id", ""), "object_id", maximum=96, allow_empty=True)
+        timeout_sec = _number(message.get("timeout_sec", 20.0), "timeout_sec", positive=True)
+    except ProtocolError as error:
+        raise ProtocolError(error.code, error.message, request_id) from error
+    if timeout_sec > 120.0:
+        raise ProtocolError("invalid_field", "timeout_sec must be at most 120 seconds", request_id)
+    return {
+        "type": "detect_pose6d",
+        "request_id": request_id,
+        "arm_id": arm,
+        "object_id": object_id,
+        "timeout_sec": timeout_sec,
     }
 
 
@@ -499,6 +527,7 @@ _ARMLESS_PARSERS = {
     "keyboard_state": _parse_keyboard_state,
     "capture_calibration_sample": _parse_capture_calibration_sample,
     "solve_calibration": _parse_solve_calibration,
+    "detect_pose6d": _parse_detect_pose6d,
     "gripper_command": _parse_gripper_command,
 }
 

@@ -1,0 +1,130 @@
+import { expect, test } from "@playwright/test";
+
+// 1x1 transparent PNG stands in for every overlay image.
+const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=", "base64");
+const OLD_RUN = "20261207T080000_000Z-aaaaaaaa";
+const NEW_RUN = "20261207T081500_000Z-bbbbbbbb";
+
+const okReport = {
+  run_id: OLD_RUN, arm_id: "l", object_id: "box", started_at: 1796630400, duration_sec: 1.84,
+  stages: [
+    { stage: "capture", elapsed_sec: 0.01, duration_sec: 0.2 },
+    { stage: "segment", elapsed_sec: 0.21, duration_sec: 0.9 },
+    { stage: "pose", elapsed_sec: 1.11, duration_sec: 0.5 },
+    { stage: "screen", elapsed_sec: 1.61, duration_sec: 0.2 },
+    { stage: "select", elapsed_sec: 1.81, duration_sec: 0.03 },
+  ],
+  outcome: {
+    reason: "ok", message: "selected box/0 grasp g3", score: 0.91, candidate_count: 4, instance_count: 2,
+    prepare_position_m: [0.3, -0.1, 0.25], prepare_quaternion_wxyz: [0, 1, 0, 0], prepare_joint_degrees: [1, 2, 3, 4, 5, 6],
+    contact_position_m: [0.3, -0.1, 0.2], contact_quaternion_wxyz: [0, 1, 0, 0], contact_joint_degrees: [1, 2, 3, 4, 5, 7],
+  },
+  instances: [
+    { instance_id: "box/0", colour_index: 0, class_name: "box", confidence: 0.93, mask_pixels: 5120, valid_depth_pixels: 4800,
+      pose_status: "ok", pose_score: 0.91, within_group: 2.1, reliability_threshold: 5, pose_reliable: true,
+      selection_status: "selected", candidate_count: 4, rejection_reasons: [], selected: true },
+    { instance_id: "box/1", colour_index: 1, class_name: "box", confidence: 0.61, mask_pixels: 900, valid_depth_pixels: 30,
+      pose_status: "failed", selection_status: "rejected", selection_reason: "too_few_depth_points", candidate_count: 0,
+      rejection_reasons: ["depth"], selected: false },
+  ],
+  grasp: { instance_id: "box/0", grasp_id: "g3", roll_degrees: 15, contact_z_base_m: 0.2, joint_travel_score_deg: 12.5 },
+  images: ["rgb.jpg", "yolo.jpg", "sam.jpg", "pose.jpg", "depth.jpg"],
+};
+const failedReport = {
+  run_id: NEW_RUN, arm_id: "l", object_id: "", duration_sec: 0.4, stages: [{ stage: "capture", elapsed_sec: 0.01 }, { stage: "segment", elapsed_sec: 0.2 }],
+  outcome: { reason: "no_object", message: "YOLO found no object", candidate_count: 0, instance_count: 0 },
+  instances: [], grasp: null, images: ["rgb.jpg", "yolo.jpg"],
+};
+
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => {
+    class FakeWebSocket {
+      readyState = 0;
+      listeners: Record<string, ((event: any) => void)[]> = {};
+      sent: string[] = [];
+      constructor() {
+        (window as any).__pose6dMessages = this.sent;
+        (window as any).__pose6dSocket = this;
+        setTimeout(() => {
+          this.readyState = 1;
+          this.emit("open", {});
+          this.emit("message", { data: JSON.stringify({ type: "hello", read_only: false }) });
+        }, 10);
+      }
+      addEventListener(type: string, callback: (event: any) => void) { (this.listeners[type] ||= []).push(callback); }
+      emit(type: string, event: any) { for (const callback of this.listeners[type] || []) callback(event); }
+      send(value: string) { this.sent.push(value); }
+      close() { this.readyState = 3; }
+    }
+    (window as any).WebSocket = FakeWebSocket;
+  });
+  let runs = [{ run_id: OLD_RUN, reason: "ok", arm_id: "l", object_id: "box", duration_sec: 1.84, instance_count: 2, message: "selected" }];
+  await page.route("**/api/pose6d/config", (route) => route.fulfill({ json: {
+    default_arm: "l", arms: ["l", "r"], default_object_id: "box", object_ids: ["box", "cable"], tool_name: "tcpsuck", debug_enabled: true, keep_runs: 50,
+  } }));
+  await page.route("**/api/pose6d/runs?**", (route) => route.fulfill({ json: { runs } }));
+  await page.route("**/api/pose6d/runs/*/*", (route) => {
+    const [runId, name] = new URL(route.request().url()).pathname.split("/").slice(-2);
+    if (name === "report.json") return route.fulfill({ json: runId === OLD_RUN ? okReport : failedReport });
+    return route.fulfill({ body: PIXEL, contentType: "image/png" });
+  });
+  (page as any).__setRuns = (value: typeof runs) => { runs = value; };
+});
+
+test("pose6d page shows the latest run's overlays, instances and grasp", async ({ page }) => {
+  await page.goto("pose6d.html");
+  await expect(page.getByRole("heading", { level: 1, name: "6DoF 识别监控" })).toBeVisible();
+  await expect(page.locator("#image")).toHaveAttribute("src", `/api/pose6d/runs/${OLD_RUN}/pose.jpg`);
+  await expect(page.locator("#grasp-state")).toHaveText("READY");
+  await expect(page.locator("#grasp")).toContainText("300.0, -100.0, 250.0");
+  await expect(page.locator("#grasp")).toContainText("box/0 · g3");
+  await expect(page.locator("#instances tbody tr")).toHaveCount(2);
+  await expect(page.locator("#instances tbody tr.selected")).toContainText("选中");
+  await expect(page.locator("#instances")).toContainText("too_few_depth_points");
+  await expect(page.locator("#stages .stage.done")).toHaveCount(5);
+  await page.getByRole("tab", { name: "SAM 分割" }).click();
+  await expect(page.locator("#image")).toHaveAttribute("src", `/api/pose6d/runs/${OLD_RUN}/sam.jpg`);
+});
+
+test("pose6d page sends a test detection and follows live events", async ({ page }) => {
+  await page.goto("pose6d.html");
+  await expect(page.locator("#detect")).toBeEnabled();
+  await expect(page.locator("#object")).toHaveValue("box");
+  await page.locator("#arm").selectOption("r");
+  await page.locator("#detect").click();
+  const sent = await page.evaluate(() => (window as any).__pose6dMessages.map((value: string) => JSON.parse(value)));
+  const request = sent.find((message: any) => message.type === "detect_pose6d");
+  expect(request).toMatchObject({ arm_id: "r", object_id: "box", timeout_sec: 20 });
+  await expect(page.locator("#detect")).toBeDisabled();
+
+  const emit = (payload: object) => page.evaluate((data) => (window as any).__pose6dSocket.emit("message", { data: JSON.stringify(data) }), payload);
+  await emit({ type: "pose6d_event", event: { type: "pose6d_stage", run_id: NEW_RUN, stage: "start", arm_id: "r", object_id: "box", elapsed_sec: 0 } });
+  await emit({ type: "pose6d_event", event: { type: "pose6d_stage", run_id: NEW_RUN, stage: "capture", elapsed_sec: 0.01 } });
+  await emit({ type: "pose6d_event", event: { type: "pose6d_stage", run_id: NEW_RUN, stage: "segment", elapsed_sec: 0.2 } });
+  await expect(page.locator("#stages .stage.running")).toContainText("YOLO + SAM2");
+  await expect(page.locator("#run-state")).toHaveText("RUNNING");
+
+  (page as any).__setRuns([{ run_id: NEW_RUN, reason: "no_object", arm_id: "r", duration_sec: 0.4, instance_count: 0 }]);
+  await emit({ type: "pose6d_event", event: { type: "pose6d_result", run_id: NEW_RUN, bundle: NEW_RUN, arm_id: "r", object_id: "box", reason: "no_object", message: "YOLO found no object", duration_sec: 0.4, instance_count: 0, candidate_count: 0 } });
+  await emit({ type: "pose6d_detect_result", request_id: request.request_id, accepted: true, reason: "no_object", message: "YOLO found no object" });
+  await expect(page.locator("#stages .stage.failed")).toContainText("YOLO + SAM2");
+  await expect(page.locator("#run-state")).toHaveText("NO_OBJECT");
+  await expect(page.locator("#grasp")).toContainText("未生成抓取");
+  await expect(page.locator("#image")).toHaveAttribute("src", `/api/pose6d/runs/${NEW_RUN}/yolo.jpg`);
+  await expect(page.getByRole("tab", { name: "SAM 分割" })).toBeDisabled();
+  await expect(page.locator("#detect")).toBeEnabled();
+});
+
+test("pose6d page highlights the DetectPose6dTarget node of the running tree", async ({ page }) => {
+  await page.goto("pose6d.html");
+  await page.evaluate(() => (window as any).__pose6dSocket.emit("message", { data: JSON.stringify({
+    type: "bt_runtime",
+    runtime: { available: true, tree_id: "pose6d_pick", sequence: 1, timestamp_ms: 0, root_status: "RUNNING", failure_reason: "", nodes: [
+      { path: "0", name: "Root", registration_name: "Sequence", kind: "Control", status: "RUNNING", failure_reason: "" },
+      { path: "0/0", name: "Detect", registration_name: "DetectPose6dTarget", kind: "Action", status: "RUNNING", failure_reason: "" },
+    ] },
+  }) }));
+  await expect(page.locator("#bt-state")).toContainText("pose6d_pick");
+  await expect(page.locator("#bt-detect")).toContainText("Detect");
+  await expect(page.locator(".bt-node.detect-highlight")).toHaveCount(1);
+});

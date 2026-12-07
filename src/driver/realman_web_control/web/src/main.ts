@@ -149,6 +149,7 @@ app.innerHTML = `
     <span id="mode" class="status-pill ready">CONTROL READY</span>
     <span id="auth-button" class="status-pill ready">CONTROL OPEN</span>
     <a href="/calibration.html" class="button ghost">相机标定</a>
+    <a href="/pose6d.html" class="button ghost">6DoF 识别</a>
     <a href="/params.html" class="button ghost">参数调试</a>
     <span id="docker-restart-state" class="status-pill" hidden></span>
     <button id="docker-restart" class="button ghost" type="button" hidden>重启 Docker</button>

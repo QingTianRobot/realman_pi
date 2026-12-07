@@ -32,6 +32,14 @@ profiles:
     joint_topic: /l/joint_states
     calibration: left_wrist
 
+# Per-detection debug bundle for the :8765 /pose6d.html page: report.json plus YOLO / SAM2 / 6D pose
+# overlays under $REALMAN_LOG_ROOT/<output_subdirectory>/<run_id>/; the oldest runs beyond keep_runs are
+# deleted. Live stage/result events go to /pose6d_perception/events (std_msgs/String JSON).
+debug:
+  enabled: true
+  output_subdirectory: pose6d
+  keep_runs: 50
+
 # Frozen-frame admission (same meaning as the study grasp bridge).
 capture:
   capture_timeout_sec: 5.0

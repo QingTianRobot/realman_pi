@@ -143,6 +143,33 @@ def test_calibration_sessions_list_only_valid_sessions_and_sample_counts(tmp_pat
     assert listed["created_at"].endswith("+00:00")
 
 
+def test_calibration_session_counts_follow_the_configured_arms_and_fixed_cameras(tmp_path):
+    static_root = tmp_path / "static"
+    static_root.mkdir()
+    (static_root / "index.html").write_text("ok", encoding="utf-8")
+    (static_root / "calibration.yaml").write_text(
+        "sampling: {required_arms: [l, r]}\n"
+        "cameras:\n  left: {arm_id: l}\n  right: {arm_id: r}\n  global: {fixed: true}\n",
+        encoding="utf-8",
+    )
+    batch = static_root / "logs" / "camera_calibration" / "session-20261207T102303.053863Z" / "batches" / "b1"
+    batch.mkdir(parents=True)
+    samples = {
+        "l-0000-b1": {"base_to_tool": [[1.0]]},
+        "r-0000-b1": {"base_to_tool": [[1.0]]},
+        "global-0000-b1": {"link_to_optical": [[1.0]]},
+        "global-0001-b1": {},  # incomplete fixed-camera sample is not counted
+        "m-0000-b1": {"base_to_tool": [[1.0]]},  # arm outside this calibration is not counted
+    }
+    for sample_id, body in samples.items():
+        (batch / f"{sample_id}.json").write_text(json.dumps({"sample_id": sample_id, **body}), encoding="utf-8")
+
+    response = asyncio.run(_server(static_root)._calibration_sessions(FakeRequest()))
+
+    listed = json.loads(response.body)["sessions"][0]
+    assert listed["sample_counts"] == {"l": 1, "r": 1, "global": 1}
+
+
 def test_calibration_session_cleanup_and_explicit_delete_are_scoped_to_sessions(tmp_path):
     static_root = tmp_path / "static"
     static_root.mkdir()
@@ -234,3 +261,51 @@ def test_repo_config_enables_the_pika_switch():
     # Worst helper start: status_timeout_sec 5 + timeout_sec 20 + status 5 (config/docker/pika_helper.json).
     assert config.pika_helper_timeout_sec > 30
     assert config.pika_off_mode_timeout_sec == 10.0
+
+
+def _pose6d_server(tmp_path: Path) -> WebControlServer:
+    static_root = tmp_path / "static"
+    static_root.mkdir()
+    server = _server(static_root)
+    config = Path(__file__).resolve().parents[4] / "config/ros/pose6d_perception.yaml"
+    server.pose6d_config_file = config
+    return server
+
+
+class FakeRunRequest:
+    def __init__(self, run_id: str, name: str):
+        self.match_info = {"run_id": run_id, "name": name}
+        self.query = {}
+
+
+def test_pose6d_config_lists_arms_objects_and_debug_settings(tmp_path):
+    response = asyncio.run(_pose6d_server(tmp_path)._pose6d_config(FakeRequest()))
+    payload = json.loads(response.body)
+    assert payload["default_arm"] in payload["arms"]
+    assert payload["default_object_id"] in payload["object_ids"]
+    assert payload["output_subdirectory"] == "pose6d" and payload["debug_enabled"] is True
+
+
+def test_pose6d_runs_list_newest_complete_bundles_and_serve_whitelisted_files(tmp_path):
+    server = _pose6d_server(tmp_path)
+    root = tmp_path / "static" / "logs" / "pose6d"
+    older, newer, partial = "20261207T010000_000Z-aaaaaaaa", "20261207T020000_000Z-bbbbbbbb", "20261207T030000_000Z-cccccccc"
+    for run_id, reason in ((older, "no_object"), (newer, "ok")):
+        (root / run_id).mkdir(parents=True)
+        (root / run_id / "report.json").write_text(json.dumps({
+            "run_id": run_id, "arm_id": "r", "object_id": "plug", "duration_sec": 1.5,
+            "outcome": {"reason": reason, "message": "m", "candidate_count": 1},
+            "instances": [{"instance_id": "x"}], "images": ["yolo.jpg"]}), encoding="utf-8")
+        (root / run_id / "yolo.jpg").write_bytes(b"\xff\xd8jpeg")
+    (root / partial).mkdir()  # no report.json yet
+    (root / "not-a-run").mkdir()
+
+    payload = json.loads(asyncio.run(server._pose6d_runs(FakeRequest())).body)
+    assert [run["run_id"] for run in payload["runs"]] == [newer, older]
+    assert payload["runs"][0]["reason"] == "ok" and payload["runs"][0]["instance_count"] == 1
+
+    response = asyncio.run(server._pose6d_run_file(FakeRunRequest(newer, "yolo.jpg")))
+    assert Path(response._path).name == "yolo.jpg"
+    for run_id, name in ((newer, "../report.json"), (newer, "secret.txt"), ("../x", "report.json"), (partial, "report.json")):
+        with pytest.raises(web.HTTPNotFound):
+            asyncio.run(server._pose6d_run_file(FakeRunRequest(run_id, name)))

@@ -111,7 +111,21 @@ def test_unknown_messages_and_oversized_payloads_are_rejected():
         parse_message("x" * 32, max_bytes=16)
 
 
-def test_calibration_messages_require_all_three_arms():
+def test_calibration_capture_accepts_an_arm_subset_and_defaults_to_config():
+    capture = parse_message(
+        '{"type":"capture_calibration_sample","request_id":"cap-3","arm_ids":["l","r"]}'
+    )
+    assert capture["arm_ids"] == ["l", "r"]
+    default = parse_message('{"type":"capture_calibration_sample","request_id":"cap-4"}')
+    assert default["arm_ids"] == []
+    for bad in ('["l","l"]', '["x"]', '"l"'):
+        with pytest.raises(ProtocolError, match="arm_ids"):
+            parse_message(
+                '{"type":"capture_calibration_sample","request_id":"cap-5","arm_ids":' + bad + "}"
+            )
+
+
+def test_calibration_messages_accept_all_three_arms():
     capture = parse_message(
         '{"type":"capture_calibration_sample","request_id":"cap-1",'
         '"session_id":"","start_new_session":true,"arm_ids":["l","m","r"]}'
@@ -125,11 +139,6 @@ def test_calibration_messages_require_all_three_arms():
         "request_id": "solve-1",
         "session_id": "session-1",
     }
-    with pytest.raises(ProtocolError, match="arm_ids"):
-        parse_message(
-            '{"type":"capture_calibration_sample","request_id":"cap-2",'
-            '"arm_ids":["l"]}'
-        )
 
 
 def test_kinematics_messages_are_normalized():
@@ -312,3 +321,14 @@ def test_pika_switch_needs_request_id_and_boolean_enabled():
                 {"request_id": "p-3", "enabled": "true"}):
         with pytest.raises(ProtocolError):
             parse_message(json.dumps({"type": "pika_switch", **bad}))
+
+
+def test_detect_pose6d_is_validated():
+    from realman_web_control.protocol import ProtocolError, parse_message
+    parsed = parse_message(json.dumps({"type": "detect_pose6d", "request_id": "p1", "arm_id": "r"}))
+    assert parsed == {"type": "detect_pose6d", "request_id": "p1", "arm_id": "r", "object_id": "", "timeout_sec": 20.0}
+    for bad in ({"arm_id": "x"}, {"arm_id": "r", "timeout_sec": 0}, {"arm_id": "r", "timeout_sec": 500},
+                {"arm_id": "r", "object_id": 3}):
+        with pytest.raises(ProtocolError) as error:
+            parse_message(json.dumps({"type": "detect_pose6d", "request_id": "p2", **bad}))
+        assert error.value.request_id == "p2"

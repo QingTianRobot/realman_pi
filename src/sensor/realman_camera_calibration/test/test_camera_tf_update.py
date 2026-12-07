@@ -59,3 +59,15 @@ def test_write_back_rejects_non_finite_values(tmp_path):
 def test_identity_extrinsics_give_the_optical_pose():
     values = camera_link_world_values(np.eye(4), transform_matrix(np.eye(3), [1.0, 2.0, 3.0]), np.eye(4))
     assert (values["x"], values["y"], values["z"]) == (1.0, 2.0, 3.0)
+
+
+def test_update_keeps_file_mode(tmp_path):
+    import os, stat
+    target = tmp_path / "cameras_ros2.local.yaml"
+    target.write_text("global_camera:\n  serial_no: '1'\n", encoding="utf-8")
+    os.chmod(target, 0o664)
+    values = {"x": 0.0, "y": 0.0, "z": 1.0, "roll": 0.0, "pitch": 0.0, "yaw": 0.0}
+    update_camera_tf_file(target, "global_camera.tf", values, parent_frame="world", child_frame="d435_link")
+    assert stat.S_IMODE(target.stat().st_mode) == 0o664
+    assert stat.S_IMODE((tmp_path / "cameras_ros2.local.yaml.bak").stat().st_mode) == 0o664
+    assert not list(tmp_path.glob(".*.tmp"))

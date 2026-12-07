@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-import shutil
-import tempfile
 from typing import Any
 
 import numpy as np
 import yaml
 
 from .calibration_math import matrix_to_rpy
+from .file_write import atomic_write_text
 
 
 TF_FIELDS = ("x", "y", "z", "roll", "pitch", "yaw")
@@ -99,20 +98,5 @@ def update_camera_tf_file(
         header += f"{NOTE_PREFIX}{note}\n"
     text = header + yaml.safe_dump(document, allow_unicode=True, sort_keys=False, default_flow_style=False)
 
-    backup_path = target.with_suffix(target.suffix + ".bak") if create_backup and target.is_file() else None
-    if backup_path is not None:
-        shutil.copy2(target, backup_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temp_path: str | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=target.parent, prefix=f".{target.name}.", suffix=".tmp", delete=False
-        ) as stream:
-            stream.write(text)
-            stream.flush()
-            temp_path = stream.name
-        Path(temp_path).replace(target)
-    finally:
-        if temp_path is not None:
-            Path(temp_path).unlink(missing_ok=True)
+    backup_path = atomic_write_text(target, text, backup=create_backup)
     return backup_path

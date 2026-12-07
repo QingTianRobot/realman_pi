@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
-import shutil
-import tempfile
 from typing import Any
 
 import numpy as np
 import yaml
 
 from .calibration_math import matrix_to_rpy, rpy_transform
+from .file_write import atomic_write_text
 
 
 LAYOUT_FIELDS = ("x", "y", "z", "roll", "pitch", "yaw")
@@ -127,19 +126,5 @@ def update_layout_file(
         if seen != set(LAYOUT_FIELDS):
             raise ValueError(f"layout robot {arm} is missing a transform field")
 
-    backup_path = layout_path.with_suffix(layout_path.suffix + ".bak") if create_backup else None
-    if backup_path is not None:
-        shutil.copy2(layout_path, backup_path)
-    temp_path: str | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=layout_path.parent, prefix=f".{layout_path.name}.", suffix=".tmp", delete=False
-        ) as stream:
-            stream.write("".join(updated))
-            stream.flush()
-            temp_path = stream.name
-        Path(temp_path).replace(layout_path)
-    finally:
-        if temp_path is not None:
-            Path(temp_path).unlink(missing_ok=True)
+    backup_path = atomic_write_text(layout_path, "".join(updated), backup=create_backup)
     return backup_path

@@ -285,7 +285,7 @@ app.innerHTML = `
         <button id="execute-motion" class="button primary full" type="button" disabled>发送 MOVEJ</button>
       </section>
       <section id="velocity-panel" class="panel panel-section" role="tabpanel" aria-labelledby="control-tab-velocity" data-control-panel="velocity"><div class="panel-heading compact"><div><span class="eyebrow">CARTESIAN</span><h2>末端速度</h2></div><span id="velocity-state" class="mini-state">IDLE</span></div><div class="form-grid"><label>参考系<select id="velocity-frame"></select></label><label>周期 (ms)<input id="velocity-period" type="number" min="1" step="1" /></label><label>看门狗 (ms)<input id="velocity-watchdog" type="number" min="1" step="1" /></label><label>线加速度<input id="linear-accel" type="number" min="0.001" step="0.01" /></label><label>角加速度<input id="angular-accel" type="number" min="0.001" step="0.01" /></label></div><div id="velocity-inputs" class="velocity-inputs"></div><div class="inline-actions"><button id="start-velocity" class="button secondary" type="button" disabled>启动速度 Action</button><button id="cancel-velocity" class="button ghost" type="button" disabled>取消</button></div></section>
-      <section id="gripper-panel" class="panel panel-section" role="tabpanel" aria-labelledby="control-tab-gripper" data-control-panel="gripper"><div class="panel-heading compact"><div><span class="eyebrow">GRIPPER</span><h2>夹爪控制</h2></div><span id="gripper-state" class="mini-state">WAIT</span></div><div class="form-grid"><label>设备<select id="gripper-select"></select></label><label>开合度 (0=闭合)<input id="gripper-percentage" type="range" min="0" max="1" step="0.01" value="1" /></label></div><div class="inline-actions"><button id="gripper-open" class="button secondary" type="button">打开</button><button id="gripper-close" class="button secondary" type="button">闭合</button><button id="gripper-enable" class="button ghost" type="button">使能</button><button id="gripper-reset" class="button danger" type="button">复位</button></div><div id="gripper-feedback" class="feedback">等待夹爪状态</div><details id="gripper-limits" class="gripper-limits"><summary>行程设置</summary><div class="gripper-limits-body"><div class="form-grid"><label>开位<input id="gripper-open-position" type="number" step="1" /></label><label>闭位<input id="gripper-close-position" type="number" step="1" /></label></div><div class="inline-actions"><button id="gripper-teach-open" class="button ghost" type="button">开位=当前位置</button><button id="gripper-teach-close" class="button ghost" type="button">闭位=当前位置</button></div><label class="gripper-raw">原始位置 <output id="gripper-raw-value">0</output><input id="gripper-raw-position" type="range" min="0" max="1" step="1" value="0" /></label><button id="gripper-limits-apply" class="button primary full" type="button">应用行程</button><div id="gripper-limits-range" class="feedback"></div><div id="gripper-limits-status" class="feedback" role="status" aria-live="polite"></div></div></details></section>
+      <section id="gripper-panel" class="panel panel-section" role="tabpanel" aria-labelledby="control-tab-gripper" data-control-panel="gripper"><div class="panel-heading compact"><div><span class="eyebrow">GRIPPER</span><h2>夹爪控制</h2></div><span id="gripper-state" class="mini-state">WAIT</span></div><div class="gripper-target"><label class="gripper-device">设备<select id="gripper-select"></select></label><label class="gripper-slider"><span class="gripper-slider-head">目标开合度<output id="gripper-percentage-value" for="gripper-percentage">100%</output></span><input id="gripper-percentage" type="range" min="0" max="1" step="0.01" value="1" /><span class="gripper-slider-scale" aria-hidden="true"><span>闭合 0%</span><span>全开 100%</span></span></label></div><div class="gripper-actions"><div class="gripper-actions-main"><button id="gripper-open" class="button secondary" type="button">打开</button><button id="gripper-close" class="button secondary" type="button">闭合</button></div><div class="gripper-actions-maint"><button id="gripper-enable" class="button ghost" type="button">使能</button><button id="gripper-reset" class="button danger" type="button">复位</button></div></div><div id="gripper-feedback" class="gripper-telemetry"><div class="gripper-opening"><span class="gripper-stat-label">实际开合</span> <strong data-gripper-stat="opening">—</strong><span class="gripper-opening-bar" aria-hidden="true"><span id="gripper-opening-fill"></span></span></div><dl class="gripper-stats"><div><dt>位置</dt> <dd data-gripper-stat="position">—</dd></div><div><dt>速度</dt> <dd data-gripper-stat="speed">—</dd></div><div><dt>电流</dt> <dd data-gripper-stat="current">—</dd></div><div><dt>力矩</dt> <dd data-gripper-stat="torque">—</dd></div><div data-gripper-alarm><dt>报警</dt> <dd data-gripper-stat="alarm">—</dd></div></dl><div id="gripper-message" class="feedback gripper-message" aria-live="polite">等待夹爪状态</div></div><details id="gripper-limits" class="gripper-limits"><summary>行程设置</summary><div class="gripper-limits-body"><div class="form-grid"><label>开位<input id="gripper-open-position" type="number" step="1" /></label><label>闭位<input id="gripper-close-position" type="number" step="1" /></label></div><div class="inline-actions"><button id="gripper-teach-open" class="button ghost" type="button">开位=当前位置</button><button id="gripper-teach-close" class="button ghost" type="button">闭位=当前位置</button></div><label class="gripper-raw">原始位置 <output id="gripper-raw-value">0</output><input id="gripper-raw-position" type="range" min="0" max="1" step="1" value="0" /></label><button id="gripper-limits-apply" class="button primary full" type="button">应用行程</button><div id="gripper-limits-range" class="feedback"></div><div id="gripper-limits-status" class="feedback" role="status" aria-live="polite"></div></div></details></section>
     </aside>
   </main>
 `;
@@ -1843,8 +1843,22 @@ function renderGripperState() {
   $("#gripper-state").textContent = state.connected ? "ONLINE" : "OFFLINE";
   renderGripperLimits();
   const opening = gripperOpening(selectedGripper);
-  const openingText = opening === null ? "" : `开合 ${Math.round(opening * 100)}% / `;
-  $("#gripper-feedback").textContent = `${openingText}位置 ${state.position ?? 0} / 速度 ${state.speed ?? 0} / 电流 ${state.current ?? 0} / 力矩 ${state.torque_reached ? "到达" : "未到达"} / 报警 0x${Number(state.alarm ?? 0).toString(16)}`;
+  const alarm = Number(state.alarm ?? 0);
+  const stats: Record<string, string> = {
+    opening: opening === null ? "—" : `${Math.round(opening * 100)}%`,
+    position: String(state.position ?? 0),
+    speed: String(state.speed ?? 0),
+    current: String(state.current ?? 0),
+    torque: state.torque_reached ? "到达" : "未到达",
+    alarm: `0x${alarm.toString(16)}`,
+  };
+  document.querySelectorAll<HTMLElement>("#gripper-feedback [data-gripper-stat]").forEach((element) => {
+    element.textContent = stats[element.dataset.gripperStat ?? ""] ?? "—";
+  });
+  ($("#gripper-opening-fill") as HTMLElement).style.width = opening === null ? "0%" : `${(opening * 100).toFixed(1)}%`;
+  // Keyboard gripper control refuses any gripper with an alarm bit set, so make it stand out.
+  $("#gripper-feedback [data-gripper-alarm]").classList.toggle("alarm", alarm !== 0);
+  if ($("#gripper-message").textContent === "等待夹爪状态") $("#gripper-message").textContent = "";
 }
 // Messages about the travel-limit editor (validation, set_limits/move_raw results) go to a line that
 // only the editor writes to, so the 20 Hz telemetry in #gripper-feedback cannot overwrite them.
@@ -2014,7 +2028,7 @@ function handleMessage(message: Message) {
         setGripperLimitsStatus(`${prefix}${String(message.message)}`);
       }
     } else if (message.message) {
-      $("#gripper-feedback").textContent = String(message.message);
+      $("#gripper-message").textContent = String(message.message);
     }
     if (message.command === "set_limits" && message.state === "completed" && message.success === true) {
       gripperLimitsDirty = false;
@@ -2632,6 +2646,7 @@ fetch("/api/layout").then((response) => response.json()).then(loadManifest).catc
   selectedGripper = (event.target as HTMLSelectElement).value;
   gripperLimitsDirty = false;
   setGripperLimitsStatus("");
+  $("#gripper-message").textContent = "";
   renderGripperState();
   renderGripperLimits();
 });
@@ -2639,7 +2654,11 @@ $("#gripper-open").addEventListener("click", () => sendGripper("open"));
 $("#gripper-close").addEventListener("click", () => sendGripper("close"));
 $("#gripper-enable").addEventListener("click", () => sendGripper("enable"));
 $("#gripper-reset").addEventListener("click", () => sendGripper("reset"));
-$("#gripper-percentage").addEventListener("change", (event) => sendGripper("percentage", { percentage: Number((event.target as HTMLInputElement).value) }));
+const gripperPercentage = $("#gripper-percentage") as HTMLInputElement;
+const renderGripperTarget = () => { $("#gripper-percentage-value").textContent = `${Math.round(Number(gripperPercentage.value) * 100)}%`; };
+gripperPercentage.addEventListener("input", renderGripperTarget);
+gripperPercentage.addEventListener("change", () => sendGripper("percentage", { percentage: Number(gripperPercentage.value) }));
+renderGripperTarget();
 for (const id of ["#gripper-open-position", "#gripper-close-position"]) {
   ($(id) as HTMLInputElement).addEventListener("input", () => {
     gripperLimitsDirty = true;

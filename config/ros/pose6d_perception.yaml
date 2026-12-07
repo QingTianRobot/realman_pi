@@ -2,6 +2,10 @@
 # Units: metres, radians unless the key says _deg / _degrees, seconds.
 version: 1
 default_profile: right_wrist
+# Every profile listed here is served by the one pose6d_perception node: a DetectGraspTarget goal picks its
+# camera, joints, tool check and /<arm>/solve_ik by arm_id. Detections still run one at a time (shared vision
+# servers). Must include default_profile, at most one profile per arm. Absent = default_profile only.
+served_profiles: [right_wrist, left_wrist]
 
 # Wrist RGB-D profiles. Topics/frames must match config/ros/cameras_ros2.yaml; NOTE the wrist cameras
 # currently run colour-only (wrist_cameras.mode: color), so depth topics stay silent until depth is

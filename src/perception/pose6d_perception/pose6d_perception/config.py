@@ -137,23 +137,41 @@ def _models(raw: dict, model_root: Path) -> dict:
     return models
 
 
-def load_settings(root: Path, model_root: Path | None = None) -> Settings:
-    root = Path(root)
-    raw = read_yaml(root / "ros/pose6d_perception.yaml")
-    model_root = Path(model_root or os.environ.get("POSE6D_MODEL_ROOT", "/models"))
+PROFILE_KEYS = ("base_frame", "flange_frame", "color_topic", "color_info_topic", "depth_topic",
+                "depth_info_topic", "color_frame", "depth_frame", "joint_topic", "calibration")
 
-    name = raw.get("default_profile")
+
+def _profile(raw: dict, name) -> dict:
     profile = dict((raw.get("profiles") or {}).get(name) or {})
     if not profile:
-        raise ValueError(f"default_profile {name} is not in profiles")
+        raise ValueError(f"profile {name} is not in profiles")
     if profile.get("arm") not in ("l", "m", "r"):
-        raise ValueError("profile arm must be l, m or r")
-    for key in ("base_frame", "flange_frame", "color_topic", "color_info_topic", "depth_topic",
-                "depth_info_topic", "color_frame", "depth_frame", "joint_topic", "calibration"):
+        raise ValueError(f"profile {name} arm must be l, m or r")
+    for key in PROFILE_KEYS:
         if not isinstance(profile.get(key), str) or not profile[key]:
             raise ValueError(f"profile {name} missing {key}")
     profile["name"] = name
+    return profile
 
+
+def served_profile_names(raw: dict) -> list:
+    """The profiles one node serves: served_profiles, or just default_profile when that key is absent."""
+    default = raw.get("default_profile")
+    if (raw.get("profiles") or {}).get(default) is None:
+        raise ValueError(f"default_profile {default} is not in profiles")
+    names = raw.get("served_profiles")
+    if names is None:
+        return [default]
+    if not isinstance(names, list) or not names or not all(isinstance(name, str) for name in names):
+        raise ValueError("served_profiles must be a non-empty list of profile names")
+    if len(set(names)) != len(names):
+        raise ValueError("served_profiles lists a profile twice")
+    if default not in names:
+        raise ValueError(f"served_profiles must include default_profile {default}")
+    return [default] + [name for name in names if name != default]
+
+
+def _validate_common(raw: dict) -> np.ndarray:
     for key in ("capture_timeout_sec", "maximum_pair_skew_sec", "maximum_capture_age_sec", "settle_sec",
                 "maximum_joint_velocity_rad_sec", "maximum_joint_state_age_sec"):
         _positive(raw.get("capture", {}), key, "capture")
@@ -172,7 +190,10 @@ def load_settings(root: Path, model_root: Path | None = None) -> Settings:
     limits = np.asarray(raw.get("ik", {}).get("joint_limits_degrees"), dtype=np.float64)
     if limits.shape != (2, 6) or not np.isfinite(limits).all() or np.any(limits[0] >= limits[1]):
         raise ValueError("ik.joint_limits_degrees must be [[min x6], [max x6]] with min < max")
+    return limits
 
+
+def _profile_settings(root: Path, raw: dict, profile: dict, models: dict, limits: np.ndarray) -> Settings:
     target = raw.get("grasp_target", {})
     coordinates = read_yaml(root / "ros/realman_coordinates.yaml")["robots"][profile["arm"]]
     tool_name = target.get("tool_name")
@@ -181,12 +202,36 @@ def load_settings(root: Path, model_root: Path | None = None) -> Settings:
     tool_pose = coordinates["tools"][tool_name]["pose"]
 
     calibration, problem, T_flange_color = _calibration(profile, read_yaml(root / "ros/camera_extrinsics.yaml"))
-    models = _models(raw, model_root)
-    if raw.get("default_object_id") not in models:
-        raise ValueError("default_object_id must name a configured model")
     return Settings(raw=raw, profile=profile, calibration=calibration, calibration_problem=problem,
                     T_flange_color=T_flange_color, models=models, default_object_id=raw["default_object_id"],
                     tool_name=tool_name, T_flange_tcp=from_pose(tool_pose["xyz_m"], tool_pose["quaternion_wxyz"]),
                     selection=validate_grasp_selection_config(raw.get("grasp_selection", {})),
                     gripper=validate_gripper_config(raw.get("gripper")),
                     joint_limits_degrees=(limits[0].tolist(), limits[1].tolist()))
+
+
+def _load(root: Path, model_root: Path | None, names) -> dict:
+    root = Path(root)
+    raw = read_yaml(root / "ros/pose6d_perception.yaml")
+    model_root = Path(model_root or os.environ.get("POSE6D_MODEL_ROOT", "/models"))
+    names = served_profile_names(raw) if names is None else names
+    profiles = [_profile(raw, name) for name in names]
+    arms = [profile["arm"] for profile in profiles]
+    if len(set(arms)) != len(arms):
+        raise ValueError(f"served profiles {names} map two profiles to one arm")
+    limits = _validate_common(raw)
+    models = _models(raw, model_root)
+    if raw.get("default_object_id") not in models:
+        raise ValueError("default_object_id must name a configured model")
+    return {profile["arm"]: _profile_settings(root, raw, profile, models, limits) for profile in profiles}
+
+
+def load_settings(root: Path, model_root: Path | None = None) -> Settings:
+    """Settings of default_profile alone."""
+    raw = read_yaml(Path(root) / "ros/pose6d_perception.yaml")
+    return next(iter(_load(root, model_root, [raw.get("default_profile")]).values()))
+
+
+def load_served_settings(root: Path, model_root: Path | None = None) -> dict:
+    """Settings per served arm ({arm: Settings}, default_profile first); meshes are loaded once and shared."""
+    return _load(root, model_root, None)

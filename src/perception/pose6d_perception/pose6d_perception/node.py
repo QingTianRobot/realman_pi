@@ -25,7 +25,7 @@ from realman_msgs.srv import SolveIk
 
 from .capture import CaptureNotReady, freeze_frame
 from .debug_bundle import new_run_id, write_bundle
-from .config import default_config_root, load_settings
+from .config import default_config_root, load_served_settings
 from .frames import from_pose
 from .ik import DriverIkPort
 from .pipeline import Canceled, DetectionOutcome, detect
@@ -35,33 +35,48 @@ ACTION_NAME = "~/detect_grasp_target"
 EVENTS_TOPIC = "~/events"
 
 
-class Pose6dPerceptionNode(Node):
-    def __init__(self):
-        super().__init__("pose6d_perception")
-        self.settings = load_settings(default_config_root())
-        profile = self.settings.profile
-        self.arm = profile["arm"]
-        self.vision = VisionClient(self.settings.raw["vision"])
+class ArmChannel:
+    """Everything one served arm needs: its profile settings, wrist RGB-D + joint inputs, tool state and IK client."""
+
+    def __init__(self, settings):
+        self.settings = settings
+        self.arm = settings.profile["arm"]
         self.inputs = {name: deque(maxlen=30) for name in ("color", "depth", "color_info", "depth_info", "joints")}
         self.inputs_lock = threading.Lock()
         self.tool_state = None
+        self.ik_client = None
+
+
+class Pose6dPerceptionNode(Node):
+    def __init__(self):
+        super().__init__("pose6d_perception")
+        # One channel per served profile (served_profiles in pose6d_perception.yaml); the first is default_profile.
+        self.channels = {arm: ArmChannel(settings) for arm, settings in load_served_settings(default_config_root()).items()}
+        self.default_arm = next(iter(self.channels))
+        self.settings = self.channels[self.default_arm].settings  # arm-independent sections (raw, models, ...)
+        self.vision = VisionClient(self.settings.raw["vision"])
+        # One detection at a time across all arms: they share the YOLO / SAM2 / WAPR servers.
         self.busy = threading.Lock()
         self.tf = Buffer(cache_time=Duration(seconds=60))
         self.tf_listener = TransformListener(self.tf, self)
 
         sensors = MutuallyExclusiveCallbackGroup()
-        for name, topic_key, message_type in (("color", "color_topic", Image), ("depth", "depth_topic", Image),
-                                              ("color_info", "color_info_topic", CameraInfo),
-                                              ("depth_info", "depth_info_topic", CameraInfo),
-                                              ("joints", "joint_topic", JointState)):
-            self.create_subscription(message_type, profile[topic_key],
-                                     lambda message, name=name: self._receive(name, message),
-                                     qos_profile_sensor_data, callback_group=sensors)
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-        self.create_subscription(String, f"/{self.arm}/coordinates/state", self._coordinates, latched,
-                                 callback_group=sensors)
         self.service_group = ReentrantCallbackGroup()
-        self.ik_client = self.create_client(SolveIk, f"/{self.arm}/solve_ik", callback_group=self.service_group)
+        for channel in self.channels.values():
+            profile = channel.settings.profile
+            for name, topic_key, message_type in (("color", "color_topic", Image), ("depth", "depth_topic", Image),
+                                                  ("color_info", "color_info_topic", CameraInfo),
+                                                  ("depth_info", "depth_info_topic", CameraInfo),
+                                                  ("joints", "joint_topic", JointState)):
+                self.create_subscription(message_type, profile[topic_key],
+                                         lambda message, channel=channel, name=name: self._receive(channel, name, message),
+                                         qos_profile_sensor_data, callback_group=sensors)
+            self.create_subscription(String, f"/{channel.arm}/coordinates/state",
+                                     lambda message, channel=channel: self._coordinates(channel, message), latched,
+                                     callback_group=sensors)
+            channel.ik_client = self.create_client(SolveIk, f"/{channel.arm}/solve_ik", callback_group=self.service_group)
+        self._goal_channel = None         # the ArmChannel of the executing goal
         # Per-goal state: set in _run, cleared in _run's finally, used by _solve.
         # Only valid while a goal is executing (self.busy is held).
         self._goal_deadline = None        # time.monotonic() deadline; None outside a goal
@@ -82,19 +97,24 @@ class Pose6dPerceptionNode(Node):
         self.server = ActionServer(self, DetectGraspTarget, ACTION_NAME, self._execute,
                                    goal_callback=self._accept, cancel_callback=lambda _: CancelResponse.ACCEPT,
                                    callback_group=ReentrantCallbackGroup())
-        self.get_logger().info(
-            f"pose6d perception ready: profile {profile['name']} arm {self.arm}, models {sorted(self.settings.models)}, "
-            f"calibration {self.settings.calibration_problem or 'available'}")
+        served = ", ".join(f"{arm} (profile {channel.settings.profile['name']}, calibration "
+                           f"{channel.settings.calibration_problem or 'available'})"
+                           for arm, channel in self.channels.items())
+        self.get_logger().info(f"pose6d perception ready: arms {served}; models {sorted(self.settings.models)}")
 
-    def _receive(self, name, message):
-        with self.inputs_lock:
-            self.inputs[name].append(message)
+    def _receive(self, channel, name, message):
+        with channel.inputs_lock:
+            channel.inputs[name].append(message)
 
-    def _coordinates(self, message):
+    def _coordinates(self, channel, message):
         try:
-            self.tool_state = json.loads(message.data)
+            channel.tool_state = json.loads(message.data)
         except ValueError:
-            self.get_logger().warning("ignoring malformed coordinates/state message")
+            self.get_logger().warning(f"ignoring malformed /{channel.arm}/coordinates/state message")
+
+    def _channel(self):
+        """The executing goal's arm; outside a goal (tests) the default arm."""
+        return self._goal_channel or self.channels[self.default_arm]
 
     def _accept(self, _goal):
         # One detection at a time; the lock is released when _execute returns.
@@ -113,6 +133,7 @@ class Pose6dPerceptionNode(Node):
         # so the next check_cancel() in pipeline.detect propagates them correctly.
         if self._goal_check_cancel is not None:
             self._goal_check_cancel()
+        channel = self._channel()
 
         # Clamp the wait budget to the remaining goal time.
         if self._goal_deadline is not None:
@@ -123,11 +144,11 @@ class Pose6dPerceptionNode(Node):
 
         # Check service availability once per goal (not on every IK call).
         if self._goal_ik_service == "unavailable":
-            raise TimeoutError(f"/{self.arm}/solve_ik is not available")
+            raise TimeoutError(f"/{channel.arm}/solve_ik is not available")
         if self._goal_ik_service == "unknown":
-            if not self.ik_client.wait_for_service(timeout_sec=budget):
+            if not channel.ik_client.wait_for_service(timeout_sec=budget):
                 self._goal_ik_service = "unavailable"
-                raise TimeoutError(f"/{self.arm}/solve_ik is not available")
+                raise TimeoutError(f"/{channel.arm}/solve_ik is not available")
             self._goal_ik_service = "ok"
             # Recompute remaining budget after the (potentially blocking) service check.
             if self._goal_deadline is not None:
@@ -137,33 +158,35 @@ class Pose6dPerceptionNode(Node):
         request = SolveIk.Request(reference_type=SolveIk.Request.BASE, reference_name="base",
                                   seed_joint_degrees=seed, pose_position_m=position, pose_quaternion_wxyz=quaternion)
         done = threading.Event()
-        future = self.ik_client.call_async(request)
+        future = channel.ik_client.call_async(request)
         future.add_done_callback(lambda _: done.set())
         if not done.wait(budget):
             future.cancel()
-            raise TimeoutError(f"/{self.arm}/solve_ik did not answer within {budget:.1f} s")
+            raise TimeoutError(f"/{channel.arm}/solve_ik did not answer within {budget:.1f} s")
         response = future.result()
         return response.success, response.api2_status, list(response.joint_degrees), response.message
 
     def _tool_problem(self):
-        state = self.tool_state
-        wanted = self.settings.tool_name
+        channel = self._channel()
+        state = channel.tool_state
+        wanted = channel.settings.tool_name
         if not isinstance(state, dict):
-            return f"no /{self.arm}/coordinates/state received; cannot confirm the active tool is {wanted}"
+            return f"no /{channel.arm}/coordinates/state received; cannot confirm the active tool is {wanted}"
         if state.get("current_tool") != wanted or state.get("tool_matched") is not True:
             return (f"active tool is {state.get('current_tool')} (matched={state.get('tool_matched')}); "
                     f"select {wanted} before detecting")
         return None
 
-    def _capture(self, deadline, check_cancel):
+    def _capture(self, channel, deadline, check_cancel):
         not_before = self.get_clock().now().nanoseconds
         problem = "waiting for RGB-D and a stationary arm"
         while time.monotonic() < deadline:
             check_cancel()
-            with self.inputs_lock:
-                streams = {name: list(values) for name, values in self.inputs.items()}
+            with channel.inputs_lock:
+                streams = {name: list(values) for name, values in channel.inputs.items()}
             try:
-                return freeze_frame(streams, self.get_clock().now().nanoseconds, not_before, self.settings, self._lookup)
+                return freeze_frame(streams, self.get_clock().now().nanoseconds, not_before, channel.settings,
+                                    self._lookup)
             except CaptureNotReady as error:
                 problem = str(error)
             time.sleep(.02)
@@ -220,8 +243,10 @@ class Pose6dPerceptionNode(Node):
 
     def _run(self, goal_handle, trace=None):
         goal = goal_handle.request
-        if goal.arm_id != self.arm:
-            return DetectionOutcome("invalid_goal", f"this node serves arm {self.arm}, not {goal.arm_id!r}")
+        channel = self.channels.get(goal.arm_id)
+        if channel is None:
+            return DetectionOutcome("invalid_goal", f"this node serves arms {', '.join(self.channels)}, not {goal.arm_id!r}"
+                                    " (add its profile to served_profiles in pose6d_perception.yaml)")
         if not (goal.timeout_sec > 0 and np.isfinite(goal.timeout_sec)):
             return DetectionOutcome("invalid_goal", "timeout_sec must be positive and finite")
         if goal.object_id and goal.object_id not in self.settings.models:
@@ -248,6 +273,7 @@ class Pose6dPerceptionNode(Node):
 
         # Publish per-goal state for _solve so it can bound its waits.
         # Cleared in the finally block even if an exception propagates.
+        self._goal_channel = channel
         self._goal_deadline = deadline
         self._goal_check_cancel = check_cancel
         self._goal_ik_service = "unknown"
@@ -256,11 +282,11 @@ class Pose6dPerceptionNode(Node):
                 # The tool is checked inside detect(), right before grasp IK, so perception still runs.
                 stage("capture")
                 try:
-                    frame = self._capture(min(deadline, time.monotonic() + self.settings.raw["capture"]["capture_timeout_sec"]),
+                    frame = self._capture(channel, min(deadline, time.monotonic() + self.settings.raw["capture"]["capture_timeout_sec"]),
                                           check_cancel)
                 except TimeoutError as error:
                     return DetectionOutcome("capture_failed", f"capture failed: {error}")
-                return detect(frame, goal.object_id, self.settings, self.vision, DriverIkPort(self._solve),
+                return detect(frame, goal.object_id, channel.settings, self.vision, DriverIkPort(self._solve),
                               on_stage=stage, check_cancel=check_cancel, deadline=deadline, trace=trace,
                               tool_problem=self._tool_problem)
             except Canceled:
@@ -268,6 +294,7 @@ class Pose6dPerceptionNode(Node):
             except TimeoutError as error:
                 return DetectionOutcome("vision_failed", str(error))
         finally:
+            self._goal_channel = None
             self._goal_deadline = None
             self._goal_check_cancel = None
             self._goal_ik_service = "unknown"

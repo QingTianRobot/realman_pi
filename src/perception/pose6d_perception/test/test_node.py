@@ -66,19 +66,38 @@ def wait_result(handle, seconds=10):
     return future.result().result
 
 
-def publish_tool(helper, tool, matched=True):
+def publish_tool(helper, tool, matched=True, arm="r"):
     qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-    publisher = helper.create_publisher(String, "/r/coordinates/state", qos)
+    publisher = helper.create_publisher(String, f"/{arm}/coordinates/state", qos)
     publisher.publish(String(data=json.dumps({"type": "coordinate_state", "current_tool": tool,
                                               "tool_matched": matched})))
     time.sleep(.3)
     return publisher
 
 
-def test_wrong_arm_is_invalid_goal(graph):
+def test_node_serves_every_served_profile_arm(graph):
+    node, _ = graph
+    assert list(node.channels) == ["r", "l"] and node.default_arm == "r"
+    assert node.channels["l"].settings.profile["color_topic"] == "/camera_left/color/image_raw"
+
+
+def test_unserved_arm_is_invalid_goal(graph):
     _, helper = graph
-    _, handle = send(helper, {"arm_id": "l", "object_id": "", "timeout_sec": 2.0})
-    assert wait_result(handle).reason == "invalid_goal"
+    _, handle = send(helper, {"arm_id": "m", "object_id": "", "timeout_sec": 2.0})
+    result = wait_result(handle)
+    assert result.reason == "invalid_goal" and "serves arms r, l" in result.message
+
+
+def test_left_arm_goal_uses_the_left_channel(graph):
+    # Only the left tool state is published, and no camera runs: the goal reaches capture on the left
+    # channel and fails there instead of being rejected as another arm's goal.
+    node, helper = graph
+    keep = publish_tool(helper, "tcpgrip", arm="l")
+    assert node.channels["l"].tool_state["current_tool"] == "tcpgrip" and node.channels["r"].tool_state is None
+    _, handle = send(helper, {"arm_id": "l", "object_id": "", "timeout_sec": 1.5})
+    result = wait_result(handle)
+    assert result.reason == "capture_failed" and "missing" in result.message
+    del keep
 
 
 def test_bad_timeout_is_invalid_goal(graph):
@@ -180,7 +199,7 @@ def test_solve_respects_remaining_budget(graph):
     node, helper = graph
     svc = _slow_ik_service(helper, 5.0)
     # Ensure the service is advertised before we set the tight deadline
-    assert node.ik_client.wait_for_service(timeout_sec=5.0), "/r/solve_ik did not appear within 5 s"
+    assert node.channels["r"].ik_client.wait_for_service(timeout_sec=5.0), "/r/solve_ik did not appear within 5 s"
 
     deadline = time.monotonic() + 1.0
     node._goal_deadline = deadline

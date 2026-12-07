@@ -46,18 +46,6 @@ def required_arms(config: dict[str, Any]) -> tuple[str, ...]:
     return tuple(str(arm) for arm in config["sampling"]["required_arms"])
 
 
-def _validate_profile_switch(camera_id: str, switch: Any) -> None:
-    owner = f"cameras.{camera_id}.profile_switch"
-    if not isinstance(switch, dict):
-        raise ValueError(f"{owner} must be a mapping")
-    _non_empty_string(switch, "parameter_node", owner)
-    for key in ("calibration_color_profile", "production_color_profile"):
-        if not _PROFILE_PATTERN.fullmatch(str(switch.get(key, ""))):
-            raise ValueError(f"{owner}.{key} must look like WIDTHxHEIGHTxFPS")
-    if float(switch.get("idle_restore_sec", 0.0)) <= 0.0:
-        raise ValueError(f"{owner}.idle_restore_sec must be positive")
-    if float(switch.get("settle_timeout_sec", 0.0)) <= 0.0:
-        raise ValueError(f"{owner}.settle_timeout_sec must be positive")
 
 
 def _validate_tf_write_back(camera_id: str, write_back: Any) -> None:
@@ -96,8 +84,10 @@ def _validate_cameras(config: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError(f"fixed camera '{camera_id}' minimum_samples must be at least 1")
             for key in ("link_frame", "optical_frame"):
                 _non_empty_string(camera, key, f"fixed camera '{camera_id}'")
-            if "profile_switch" in camera:
-                _validate_profile_switch(camera_id, camera["profile_switch"])
+            if "calibration_color_profile" in camera and not _PROFILE_PATTERN.fullmatch(
+                str(camera["calibration_color_profile"])
+            ):
+                raise ValueError(f"cameras.{camera_id}.calibration_color_profile must look like WIDTHxHEIGHTxFPS")
             if "tf_write_back" in camera:
                 _validate_tf_write_back(camera_id, camera["tf_write_back"])
             continue

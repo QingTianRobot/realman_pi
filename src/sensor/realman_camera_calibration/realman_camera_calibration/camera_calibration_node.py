@@ -15,8 +15,6 @@ from typing import Any
 import cv2
 from diagnostic_msgs.msg import DiagnosticArray, DiagnosticStatus, KeyValue
 import numpy as np
-from rcl_interfaces.msg import Parameter, ParameterType, ParameterValue
-from rcl_interfaces.srv import GetParameters, SetParameters
 import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
@@ -47,10 +45,8 @@ from .camera_tf_update import camera_link_world_values, update_camera_tf_file
 from .config import REFERENCE_ARM, arm_cameras, fixed_cameras, load_config, required_arms
 from .layout_update import robot_world_transform, update_layout_file
 from .input_health import classify_camera_input
-from .profile_switch import ColorProfileSwitcher, profile_size
 
 
-PARAMETER_CALL_TIMEOUT_SEC = 5.0
 
 
 @dataclass
@@ -115,24 +111,6 @@ def _stamp_ns(message: Any) -> int:
     return int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
 
 
-def _parameter_value(value: Any) -> ParameterValue:
-    if isinstance(value, bool):
-        return ParameterValue(type=ParameterType.PARAMETER_BOOL, bool_value=value)
-    if isinstance(value, str):
-        return ParameterValue(type=ParameterType.PARAMETER_STRING, string_value=value)
-    raise TypeError(f"unsupported parameter value type: {type(value).__name__}")
-
-
-def _plain_parameter_value(value: ParameterValue) -> Any:
-    if value.type == ParameterType.PARAMETER_STRING:
-        return value.string_value
-    if value.type == ParameterType.PARAMETER_BOOL:
-        return value.bool_value
-    if value.type == ParameterType.PARAMETER_NOT_SET:
-        raise ValueError("parameter is not set")
-    raise ValueError(f"unsupported parameter type {value.type}")
-
-
 class CameraCalibrationNode(Node):
     """A deep service interface over the ChArUco/TF calibration implementation."""
 
@@ -140,7 +118,7 @@ class CameraCalibrationNode(Node):
         super().__init__("camera_calibration")
         self._callback_group = ReentrantCallbackGroup()
         self._lock = threading.RLock()
-        # One capture or solve at a time: they share the in-memory session and the fixed-camera profile.
+        # One capture or solve at a time: they share the in-memory session.
         self._operation_lock = threading.Lock()
         self.declare_parameter("config_file", self._default_config_file())
         self.declare_parameter("layout_config_file", self._default_layout_config_file())
@@ -185,28 +163,6 @@ class CameraCalibrationNode(Node):
                 )
             )
 
-        self._switchers: dict[str, ColorProfileSwitcher] = {}
-        self._parameter_clients: dict[str, tuple[Any, Any]] = {}
-        for camera_id, camera in self._fixed_cameras.items():
-            switch = camera.get("profile_switch")
-            if not switch:
-                continue
-            node_name = str(switch["parameter_node"]).rstrip("/")
-            get_client = self.create_client(
-                GetParameters, f"{node_name}/get_parameters", callback_group=self._callback_group
-            )
-            set_client = self.create_client(
-                SetParameters, f"{node_name}/set_parameters", callback_group=self._callback_group
-            )
-            self._parameter_clients[camera_id] = (get_client, set_client)
-            self._switchers[camera_id] = ColorProfileSwitcher(
-                get_parameter=lambda name, key=camera_id: self._get_remote_parameter(key, name),
-                set_parameter=lambda name, value, key=camera_id: self._set_remote_parameter(key, name, value),
-                calibration_profile=str(switch["calibration_color_profile"]),
-                production_profile=str(switch["production_color_profile"]),
-                idle_restore_sec=float(switch["idle_restore_sec"]),
-            )
-
         services = self._config.get("services", {})
         self._capture_service = self.create_service(
             CaptureCalibrationSample,
@@ -232,9 +188,6 @@ class CameraCalibrationNode(Node):
         )
         self._diagnostic_timer = self.create_timer(
             1.0, self._publish_diagnostics, callback_group=self._callback_group
-        )
-        self._profile_timer = self.create_timer(
-            2.0, self._maintain_profiles, callback_group=self._callback_group
         )
         self.get_logger().info(
             f"ChArUco calibration services ready for arms {list(self._arms)} and fixed cameras "
@@ -273,108 +226,6 @@ class CameraCalibrationNode(Node):
             frame.camera_info = message
             frame.camera_info_received_monotonic = time.monotonic()
 
-    # -- fixed-camera colour profile ---------------------------------------------------------
-
-    @staticmethod
-    def _wait_future(future: Any, timeout_sec: float) -> Any:
-        done = threading.Event()
-        future.add_done_callback(lambda _future: done.set())
-        if not done.wait(timeout_sec):
-            future.cancel()
-            raise TimeoutError("parameter service did not answer in time")
-        return future.result()
-
-    def _get_remote_parameter(self, camera_id: str, name: str) -> Any:
-        client = self._parameter_clients[camera_id][0]
-        if not client.wait_for_service(timeout_sec=1.0):
-            raise RuntimeError(f"{client.srv_name} is not available")
-        response = self._wait_future(
-            client.call_async(GetParameters.Request(names=[name])), PARAMETER_CALL_TIMEOUT_SEC
-        )
-        if len(response.values) != 1:
-            raise RuntimeError(f"{client.srv_name} returned no value for {name}")
-        return _plain_parameter_value(response.values[0])
-
-    def _set_remote_parameter(self, camera_id: str, name: str, value: Any) -> None:
-        client = self._parameter_clients[camera_id][1]
-        if not client.wait_for_service(timeout_sec=1.0):
-            raise RuntimeError(f"{client.srv_name} is not available")
-        request = SetParameters.Request(parameters=[Parameter(name=name, value=_parameter_value(value))])
-        response = self._wait_future(client.call_async(request), PARAMETER_CALL_TIMEOUT_SEC)
-        if len(response.results) != 1 or not response.results[0].successful:
-            reason = response.results[0].reason if response.results else "no result"
-            raise RuntimeError(f"setting {name}={value!r} failed: {reason}")
-
-    def _ensure_calibration_profiles(self) -> None:
-        """Put every switchable fixed camera on its calibration profile and wait for its frames."""
-        for camera_id, switcher in self._switchers.items():
-            if not switcher.ensure_calibration():
-                continue
-            self.get_logger().info(
-                f"{camera_id}: switched colour profile to {switcher.calibration_profile} for calibration"
-            )
-            width, height = profile_size(switcher.calibration_profile)
-            settle = float(self._fixed_cameras[camera_id]["profile_switch"]["settle_timeout_sec"])
-            deadline = time.monotonic() + settle
-            while time.monotonic() < deadline:
-                with self._lock:
-                    frame = self._frames[camera_id]
-                    ready = (
-                        frame.image is not None
-                        and frame.camera_info is not None
-                        and frame.image.shape[1] == width
-                        and frame.image.shape[0] == height
-                        and frame.camera_info.width == width
-                        and frame.camera_info.height == height
-                        and frame.image_received_monotonic > switcher.switched_at
-                    )
-                if ready:
-                    break
-                time.sleep(0.1)
-            else:
-                self.get_logger().warn(
-                    f"{camera_id}: no {width}x{height} frame within {settle:.1f}s after the profile switch"
-                )
-
-    def _restore_production_profiles(self, reason: str) -> list[str]:
-        """Return the production profile on every switchable camera; return failure notes."""
-        failures: list[str] = []
-        for camera_id, switcher in self._switchers.items():
-            try:
-                if switcher.restore_production():
-                    self.get_logger().info(
-                        f"{camera_id}: restored colour profile {switcher.production_profile} ({reason})"
-                    )
-            except Exception as error:  # noqa: BLE001 - report and keep the other cameras going
-                failures.append(f"{camera_id}: {error}")
-                self.get_logger().error(f"{camera_id}: could not restore the production profile: {error}")
-        return failures
-
-    def _maintain_profiles(self) -> None:
-        """Restore production at start-up (if a previous run left calibration on) and after idling."""
-        if not self._operation_lock.acquire(blocking=False):
-            return
-        try:
-            for camera_id, switcher in self._switchers.items():
-                client = self._parameter_clients[camera_id][0]
-                if not client.service_is_ready():
-                    continue
-                if switcher.active_profile is None:
-                    reason = "node start"
-                elif switcher.idle_restore_due():
-                    reason = "calibration idle timeout"
-                else:
-                    continue
-                try:
-                    if switcher.restore_production():
-                        self.get_logger().info(
-                            f"{camera_id}: restored colour profile {switcher.production_profile} ({reason})"
-                        )
-                except Exception as error:  # noqa: BLE001 - retried on the next tick
-                    self.get_logger().warn(f"{camera_id}: profile check failed: {error}")
-        finally:
-            self._operation_lock.release()
-
     # -- capture -----------------------------------------------------------------------------
 
     @staticmethod
@@ -388,28 +239,44 @@ class CameraCalibrationNode(Node):
         response.detection_messages = [attempt.message for _camera_id, attempt in attempts]
 
     def _observe(self, camera_id: str, label: str, attempt_dir: Path) -> CameraAttempt:
-        """Detect the board in one camera's freshest frame (up to eight quick retries)."""
+        """Detect the board in one camera's freshest frame (up to eight quick retries).
+
+        Whatever happens, the newest frame the node holds for this camera is written to
+        ``attempt_dir`` so the operator always sees what the camera saw.
+        """
         max_age = float(self._config["sampling"]["maximum_message_age_sec"])
+        expected = self._expected_size(camera_id)
         best_error = ""
-        image = image_message = info = observation = None
+        detect_error = ""
+        status = "missing_input"
+        shown: np.ndarray | None = None
+        detected_frame: np.ndarray | None = None
+        image = image_message = observation = None
         for _ in range(8):
             now = time.monotonic()
             with self._lock:
                 frame = self._frames[camera_id]
                 image = image_message = info = None
+                if frame.image is not None:
+                    shown = frame.image.copy()
                 if frame.image is None or frame.camera_info is None:
-                    pass
+                    best_error = f"{label}: image or CameraInfo has not arrived"
+                    status = "missing_input"
                 elif now - frame.image_received_monotonic > max_age:
                     best_error = f"{label}: image is older than {max_age:.2f}s"
+                    status = "stale"
                 elif now - frame.camera_info_received_monotonic > max_age:
                     best_error = f"{label}: CameraInfo is older than {max_age:.2f}s"
+                    status = "stale"
                 elif (
                     frame.image.shape[1] != frame.camera_info.width
                     or frame.image.shape[0] != frame.camera_info.height
                 ):
                     best_error = f"{label}: image and CameraInfo sizes differ (profile change in progress)"
+                    status = "stale"
                 else:
-                    image = frame.image.copy()
+                    best_error = ""
+                    image = shown
                     image_message = frame.image_message
                     info = frame.camera_info
             if image is None:
@@ -424,31 +291,40 @@ class CameraCalibrationNode(Node):
                     int(self._config["board"]["minimum_corners"]),
                 )
             except Exception as error:
-                best_error = str(error)
+                # A real detection verdict outranks a later stale/missing retry.
+                detect_error = f"{label}: {error}"
+                detected_frame = image
                 time.sleep(0.06)
                 continue
             break
-        if image is None or image_message is None or info is None:
-            return CameraAttempt(
-                status="missing_input" if not best_error else "stale",
-                message=best_error or f"{label}: image or CameraInfo has not arrived",
+        if observation is None and detect_error:
+            best_error = detect_error
+            status = "not_detected"
+            shown = detected_frame
+
+        size_note = ""
+        if expected is not None and shown is not None and (shown.shape[1], shown.shape[0]) != expected:
+            size_note = (
+                f" (frames are {shown.shape[1]}x{shown.shape[0]}, calibration expects {expected[0]}x{expected[1]}:"
+                f" start the cameras with realsense_color_profile:={expected[0]}x{expected[1]}x30)"
             )
-        latest_path = attempt_dir / f"{camera_id}.png"
-        shown = image
-        if observation is not None:
-            shown = annotate_charuco(image, observation, float(self._config["board"]["square_length_m"]) * 2.0)
-        latest = str(latest_path) if cv2.imwrite(str(latest_path), shown) else ""
+        latest = ""
+        if shown is not None:
+            if observation is not None:
+                shown = annotate_charuco(shown, observation, float(self._config["board"]["square_length_m"]) * 2.0)
+            latest_path = attempt_dir / f"{camera_id}.png"
+            latest = str(latest_path) if cv2.imwrite(str(latest_path), shown) else ""
         if observation is None:
             return CameraAttempt(
-                status="not_detected",
-                message=best_error or f"{label}: ChArUco board not visible",
+                status=status,
+                message=(best_error or f"{label}: ChArUco board not visible") + size_note,
                 latest_path=latest,
                 image=image,
                 image_message=image_message,
             )
         return CameraAttempt(
             status="detected",
-            message=f"{label}: detected {len(observation.ids)} ChArUco corners",
+            message=f"{label}: detected {len(observation.ids)} ChArUco corners{size_note}",
             latest_path=latest,
             image=image,
             image_message=image_message,
@@ -468,27 +344,60 @@ class CameraCalibrationNode(Node):
         requested = tuple(request.arm_ids) if request.arm_ids else self._arms
         if len(requested) != len(self._arms) or set(requested) != set(self._arms):
             response.message = f"capture requires arm_ids {', '.join(self._arms)} together"
+            with self._operation_lock:
+                attempt_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+                self._observe_only(response, self._unsessioned_attempt_dir(attempt_id))
             return response
         with self._operation_lock:
-            return self._capture_locked(request, response)
+            try:
+                return self._capture_locked(request, response)
+            except Exception as error:  # noqa: BLE001 - always answer with whatever the cameras show
+                response.success = False
+                response.message = f"capture failed: {error}"
+                self.get_logger().error(response.message)
+                if not response.camera_ids:
+                    attempt_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+                    self._observe_only(response, self._unsessioned_attempt_dir(attempt_id))
+                return response
+
+    def _expected_size(self, camera_id: str) -> tuple[int, int] | None:
+        profile = self._config["cameras"][camera_id].get("calibration_color_profile")
+        if not profile:
+            return None
+        width, height, _fps = (int(part) for part in str(profile).split("x"))
+        return width, height
+
+    def _unsessioned_attempt_dir(self, attempt_id: str) -> Path:
+        root = Path(os.environ.get("REALMAN_LOG_ROOT", str(Path.cwd() / "logs")))
+        subdirectory = str(self._config.get("storage", {}).get("output_subdirectory", "camera_calibration"))
+        # Not a session-* directory, so session listing and pruning never see it.
+        path = root / subdirectory / "unsessioned-attempts" / attempt_id
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def _observe_only(self, response: CaptureCalibrationSample.Response, attempt_dir: Path) -> None:
+        """Fill the preview fields from every camera without touching any session."""
+        attempts: list[tuple[str, CameraAttempt]] = []
+        for arm in self._arms:
+            camera_id = self._camera_for_arm(arm)
+            attempts.append((camera_id, self._observe(camera_id, arm, attempt_dir)))
+        for camera_id in self._fixed_cameras:
+            attempts.append((camera_id, self._observe(camera_id, camera_id, attempt_dir)))
+        self._set_capture_diagnostics(response, attempts)
+        response.fixed_camera_ids = list(self._fixed_cameras)
 
     def _capture_locked(self, request: CaptureCalibrationSample.Request, response: CaptureCalibrationSample.Response) -> CaptureCalibrationSample.Response:
+        attempt_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
         if request.start_new_session or not self._session_id:
             self._start_session()
         elif request.session_id and request.session_id != self._session_id:
             if not self._load_session(request.session_id):
+                # Still show the operator what every camera sees right now.
                 response.message = f"unknown calibration session: {request.session_id}"
+                self._observe_only(response, self._unsessioned_attempt_dir(attempt_id))
                 return response
         session_id = self._session_id
         response.session_id = session_id
-        try:
-            self._ensure_calibration_profiles()
-        except Exception as error:  # noqa: BLE001 - the operator must see why the capture stopped
-            response.message = f"capture rejected: could not switch a fixed camera to its calibration profile: {error}"
-            self.get_logger().error(response.message)
-            return response
-
-        attempt_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
         attempt_dir = self._session_directory(session_id) / "attempts" / attempt_id
         attempt_dir.mkdir(parents=True, exist_ok=True)
         attempts: list[tuple[str, CameraAttempt]] = []
@@ -845,9 +754,6 @@ class CameraCalibrationNode(Node):
                 )
         else:
             response.message = f"hand-eye calibration succeeded for {arms_text}; layout/camera TF write-back is disabled"
-        failures = self._restore_production_profiles("solve succeeded")
-        if failures:
-            response.message += "; WARNING production colour profile not restored: " + "; ".join(failures)
         self.get_logger().info(response.message)
         return response
 
@@ -966,9 +872,9 @@ class CameraCalibrationNode(Node):
         )
         health["fixed"] = camera_id in self._fixed_cameras
         health["required"] = camera_id in self._fixed_cameras or camera.get("arm_id") in self._arms
-        switcher = self._switchers.get(camera_id)
-        if switcher is not None:
-            health["color_profile"] = switcher.active_profile or ""
+        expected = self._expected_size(camera_id)
+        if expected is not None:
+            health["expected_image_size"] = f"{expected[0]}x{expected[1]}"
         return health
 
     @staticmethod

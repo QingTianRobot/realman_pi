@@ -15,8 +15,8 @@ def test_project_calibration_config_has_wrist_and_fixed_inputs():
     assert list(fixed_cameras(config)) == ["global"]
     global_camera = config["cameras"]["global"]
     assert global_camera["reference_arm"] == "l"
-    assert global_camera["profile_switch"]["calibration_color_profile"] == "1920x1080x30"
-    assert global_camera["profile_switch"]["production_color_profile"] == "640x480x30"
+    assert global_camera["calibration_color_profile"] == "1920x1080x30"
+    assert "profile_switch" not in global_camera
     assert global_camera["tf_write_back"] == {"file": "cameras_ros2.local.yaml", "key": "global_camera.tf"}
     assert config["board"]["square_length_m"] > 0
     assert config["board"]["type"] == "charuco"

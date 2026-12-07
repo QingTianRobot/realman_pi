@@ -72,15 +72,15 @@ test("calibration page loads config and sends atomic capture/solve requests", as
           fixed: false, required: false,
         }, {
           camera_id: "global", arm_id: "", status: "healthy", message: "Image and CameraInfo are current",
-          image_received: true, camera_info_received: true, image_width: 1920, image_height: 1080,
-          fixed: true, required: true, color_profile: "1920x1080x30",
+          image_received: true, camera_info_received: true, image_width: 640, image_height: 480,
+          fixed: true, required: true, expected_image_size: "1920x1080",
         }],
       }),
     });
   });
   await expect(page.locator("#health-state")).toHaveText("HEALTHY");
   await expect(page.locator("#camera-health")).toContainText("640 × 480");
-  await expect(page.locator("#camera-health")).toContainText("1920x1080x30");
+  await expect(page.locator("#camera-health")).toContainText("1920 × 1080 · 当前不符");
   await expect(page.locator("#camera-health")).not.toContainText("MIDDLE");
 
   await page.locator("#capture").click();
@@ -90,6 +90,29 @@ test("calibration page loads config and sends atomic capture/solve requests", as
   });
   expect(capture.arm_ids).toEqual(["l", "r"]);
   expect(capture.start_new_session).toBe(true);
+
+  // A rejected batch still shows every camera's latest frame.
+  await page.evaluate((requestId) => {
+    (window as any).__calibrationSocket.emit("message", {
+      data: JSON.stringify({
+        type: "calibration_capture_result",
+        request_id: requestId,
+        success: false,
+        session_id: "session-test",
+        camera_ids: ["left", "right", "global"],
+        latest_image_paths: ["/api/calibration/preview/x.png", "/api/calibration/preview/y.png", "/api/calibration/preview/z.png"],
+        detection_statuses: ["detected", "not_detected", "not_detected"],
+        detection_messages: ["l: detected 40", "r: ChArUco board not visible", "global: ChArUco board not visible"],
+        fixed_camera_ids: ["global"],
+        fixed_sample_counts: [0],
+        message: "capture rejected atomically: r: ChArUco board not visible",
+      }),
+    });
+  }, capture.request_id);
+  await expect(page.locator("#previews img")).toHaveCount(3);
+  await expect(page.locator("#preview-state")).toHaveText("1/3 DETECTED");
+  await expect(page.locator("#log")).toContainText("采样拒绝");
+  await page.locator("#capture").click();
 
   await page.evaluate((requestId) => {
     (window as any).__calibrationSocket.emit("message", {

@@ -191,7 +191,7 @@ function renderCameraHealth(inputs: any[]) {
     if ((rank[input.status] ?? 3) > (rank[worst] ?? 3)) worst = input.status;
     const card = document.createElement("article");
     card.className = `camera-card ${input.status || "missing"}`;
-    card.innerHTML = `<div class="camera-card-title"><strong>${cameraLabels[input.camera_id] || input.camera_id}</strong><span>${String(input.status || "missing").toUpperCase()}</span></div><p>${input.message || "unknown camera state"}</p><dl><div><dt>Image</dt><dd>${input.image_received ? "received" : "missing"}</dd></div><div><dt>Info</dt><dd>${input.camera_info_received ? "received" : "missing"}</dd></div><div><dt>帧新鲜度</dt><dd>${formatSeconds(input.image_age_sec)}</dd></div><div><dt>时间戳延迟</dt><dd>${formatSeconds(input.image_timestamp_delay_sec)}</dd></div><div><dt>Image/Info 偏差</dt><dd>${formatSeconds(input.image_camera_info_skew_sec)}</dd></div><div><dt>分辨率</dt><dd>${input.image_width && input.image_height ? `${input.image_width} × ${input.image_height}` : "—"}</dd></div>${input.fixed ? `<div><dt>彩色档位</dt><dd>${input.color_profile || "未知"}</dd></div>` : ""}</dl>`;
+    card.innerHTML = `<div class="camera-card-title"><strong>${cameraLabels[input.camera_id] || input.camera_id}</strong><span>${String(input.status || "missing").toUpperCase()}</span></div><p>${input.message || "unknown camera state"}</p><dl><div><dt>Image</dt><dd>${input.image_received ? "received" : "missing"}</dd></div><div><dt>Info</dt><dd>${input.camera_info_received ? "received" : "missing"}</dd></div><div><dt>帧新鲜度</dt><dd>${formatSeconds(input.image_age_sec)}</dd></div><div><dt>时间戳延迟</dt><dd>${formatSeconds(input.image_timestamp_delay_sec)}</dd></div><div><dt>Image/Info 偏差</dt><dd>${formatSeconds(input.image_camera_info_skew_sec)}</dd></div><div><dt>分辨率</dt><dd>${input.image_width && input.image_height ? `${input.image_width} × ${input.image_height}` : "—"}</dd></div>${input.expected_image_size ? `<div><dt>标定需要</dt><dd>${input.expected_image_size.replace("x", " × ")}${input.image_width && `${input.image_width}x${input.image_height}` !== input.expected_image_size ? " · 当前不符" : ""}</dd></div>` : ""}</dl>`;
     cameraHealth.append(card);
   });
   if (!inputs.length) worst = "missing";
@@ -208,7 +208,7 @@ async function loadConfig() {
     const cameras: Record<string, any> = config.cameras || {};
     fixedCameras = Object.entries(cameras)
       .filter(([, camera]) => camera && camera.fixed)
-      .map(([id, camera]) => ({ id, minimum: Number(camera.minimum_samples || 0), profile: String(camera.profile_switch?.calibration_color_profile || "") }));
+      .map(([id, camera]) => ({ id, minimum: Number(camera.minimum_samples || 0), profile: String(camera.calibration_color_profile || "") }));
     Object.entries(cameras).forEach(([id, camera]) => {
       cameraLabels[id] = camera?.fixed ? `FIXED / ${id}` : `${ARM_NAMES[camera?.arm_id] || camera?.arm_id} / ${camera?.arm_id} / ${id}`;
     });
@@ -218,7 +218,7 @@ async function loadConfig() {
         const id = Object.keys(cameras).find((key) => cameras[key]?.arm_id === arm) || "";
         return `<label><input type="checkbox" checked disabled /> ${cameraLabels[id] || arm}</label>`;
       })
-      .concat(fixedCameras.map((camera) => `<label><input type="checkbox" checked disabled /> ${cameraLabels[camera.id]} · 不阻塞采样，至少 ${camera.minimum} 次检测${camera.profile ? ` · 标定时 ${camera.profile}` : ""}</label>`))
+      .concat(fixedCameras.map((camera) => `<label><input type="checkbox" checked disabled /> ${cameraLabels[camera.id]} · 不阻塞采样，至少 ${camera.minimum} 次检测${camera.profile ? ` · 需以 ${camera.profile} 启动相机` : ""}</label>`))
       .join("");
     captureButton.textContent = `检测 ChArUco 并保存样本（${requiredArms.join("/")}${fixedCameras.length ? ` + ${fixedCameras.map((camera) => camera.id).join("/")}` : ""}）`;
     document.querySelector("#config")!.innerHTML = `<div><strong>${board.type.toUpperCase()}</strong> / ${board.dictionary}</div><div>网格：${board.squares_x} × ${board.squares_y}</div><div>方格：${board.square_length_m} m / Marker：${board.marker_length_m} m</div><div>最少角点：${board.minimum_corners}</div><div>参与机械臂：${requiredArms.join(" / ")}</div><div>每臂最少样本：${config.sampling.minimum_samples_per_arm}</div>${fixedCameras.map((camera) => `<div>固定相机 ${camera.id}：至少 ${camera.minimum} 次检测</div>`).join("")}<div>手眼算法：${config.solver.hand_eye_method}</div>`;
@@ -260,7 +260,12 @@ function handle(message: EventMessage) {
     }
     updateButtons();
   } else if (message.type === "error") {
-    if (message.request_id === captureRequest) captureRequest = "";
+    if (message.request_id === captureRequest) {
+      captureRequest = "";
+      // The node never answered: say so in every preview slot instead of keeping an old frame.
+      const ids = [...requiredArms.map((arm) => Object.keys(cameraLabels).find((id) => cameraLabels[id]?.includes(`/ ${arm} /`)) || arm), ...fixedCameras.map((camera) => camera.id)];
+      showPreviews(ids, [], ids.map(() => "error"), ids.map(() => `没有返回画面：${message.message}`));
+    }
     if (message.request_id === solveRequest) solveRequest = "";
     writeLog(`${message.code}: ${message.message}`); updateButtons();
   }

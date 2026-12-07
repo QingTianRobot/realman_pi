@@ -44,18 +44,20 @@ T_world_d435_link = T_world_base_l · T_base_l_camera · inverse(T_d435_link_opt
 
 固定相机至少需要 `minimum_samples` 次检测（默认 5），并受同一组离散度阈值约束。
 
-### D435 标定分辨率自动切换
+### D435 标定分辨率
 
-D435 在 640×480 下只能检出约 3 个 ChArUco 角点，无法标定；1920×1080 下约 21 个。生产仍需 640×480，
-因此 `global.profile_switch` 让标定节点在第一次采样前通过 `/camera_global/d435` 的参数服务把
-`rgb_camera.color_profile` 切到 `1920x1080x30`（设置后关开一次 `enable_color`，约 2 s），并等待
-新尺寸的图像和 `CameraInfo` 到达。以下任一情况会切回 `640x480x30`：
+D435 在 640×480 下只能检出约 3 个 ChArUco 角点，无法标定；1920×1080 下约 21 个。生产仍用 640×480，
+所以标定时用标定分辨率启动相机，标定结束后按生产分辨率重启（写回的 D435 外参也要重启相机才发布）：
 
-- 求解并写回成功；
-- 超过 `idle_restore_sec`（默认 600 s）没有新的采样；
-- 节点启动时发现相机仍停在标定分辨率（例如上次标定中途重启）。
+```bash
+ros2 launch sensor_bringup cameras_ros2.launch.py enable_color:=true enable_depth:=false \
+  realsense_color_profile:=1920x1080x30
+```
 
-切换只改运行中相机的参数，不改相机启动配置；相机重启后自然回到生产分辨率。
+`global.calibration_color_profile` 只用于检查：画面尺寸不符时，采样结果、健康卡片和检测画面说明里都会提示
+“需以 1920x1080x30 启动相机”，但不会阻塞左右臂采样。标定节点**不会**在运行中切换 D435：在生产机上
+运行时修改 `rgb_camera.color_profile` 并关开 `enable_color` 曾让 D435 的参数服务整体卡死、彩色流停止，
+只能重启相机恢复。
 
 ## 数据流和坐标约定
 
@@ -104,8 +106,8 @@ string message
 
 调用一次会同时检查参与臂的最新图像和 `CameraInfo`、ChArUco 角点数、图像时间
 偏差和各臂末端 TF，并尝试检测固定相机。每次尝试都会把所有相机的最近画面保存到 session 的 `attempts/` 目录并返回
-`latest_image_paths`、`detection_statuses`、`detection_messages`，即使检测失败也能在网页查看
-哪一路没有看到标定板。任一参与臂失败，整批不写入；全部通过后才保存每路原始 PNG、
+`latest_image_paths`、`detection_statuses`、`detection_messages`，即使检测失败、帧过期、会话 ID 无效或请求被拒绝，
+也会保存并返回每路相机手里最新的一帧，网页总能看到每一路当时的画面。任一参与臂失败，整批不写入；全部通过后才保存每路原始 PNG、
 检测预览 PNG 和对应 JSON 样本（固定相机只在检测到板时附带写入）。预览图叠加 ChArUco 角点/ID、棋盘坐标轴和
 重投影误差，便于确认板子确实被检测到。第一次调用设置 `start_new_session: true`，后续调用复用返回
 的 `session_id`。节点重启后，填写磁盘中已有的 `session-...` ID 可以恢复该

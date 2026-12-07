@@ -49,16 +49,12 @@ cameras:
     # the write-back stores the link pose so the driver keeps its own link-to-optical extrinsics.
     link_frame: d435_link
     optical_frame: d435_color_optical_frame
-    # The board's 11.25 mm markers are ~6 px at 640x480 from the D435 and fail detection; the node
-    # switches the running D435 to the calibration profile before the first capture of a session
-    # (set rgb_camera.color_profile, then toggle enable_color) and back to production after a
-    # successful solve, after idle_restore_sec without captures, or when the node starts.
-    profile_switch:
-      parameter_node: /camera_global/d435
-      calibration_color_profile: 1920x1080x30
-      production_color_profile: 640x480x30
-      idle_restore_sec: 600.0
-      settle_timeout_sec: 8.0
+    # The board's 11.25 mm markers are ~6 px at 640x480 from the D435 and fail detection, so start
+    # the cameras with realsense_color_profile:=1920x1080x30 for a calibration session and restart
+    # them at the production 640x480x30 afterwards. The node only checks the frame size and warns:
+    # switching the running D435 (rgb_camera.color_profile + enable_color toggle) froze its
+    # parameter services on the production host, so it is never done at runtime.
+    calibration_color_profile: 1920x1080x30
     # After a successful solve (and only when update_layout_after_solve is on) the world pose of
     # link_frame is written to this key of a file in config/ros. cameras_ros2.local.yaml is the
     # gitignored site override deep-merged over cameras_ros2.yaml, so the calibrated value stays

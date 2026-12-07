@@ -36,16 +36,20 @@ app.innerHTML = `
     <div class="top-actions"><a href="/" class="button ghost">返回控制界面</a><span id="connection" class="status offline">OFFLINE</span></div>
   </header>
   <main class="pose-grid">
+    <div class="pose-col pose-col-left">
     <section class="panel bt-watch"><div class="panel-title"><div><span class="eyebrow">BEHAVIOR TREE</span><h2>行为树运行</h2></div><span id="bt-state" class="status">WAITING</span></div><div id="bt-detect" class="detect-nodes"></div><ul id="bt-tree" class="bt-tree"><li class="hint">等待行为树执行器…</li></ul></section>
     <section class="panel pipeline-panel"><div class="panel-title"><div><span class="eyebrow">PIPELINE</span><h2>识别流水线</h2></div><span id="run-state" class="status">IDLE</span></div><ol id="stages" class="stages"></ol><div id="run-summary" class="run-summary hint">尚无识别记录。行为树里的 DetectPose6dTarget 或下方“执行一次识别”都会出现在这里。</div></section>
     <section class="panel trigger-panel"><div class="panel-title"><div><span class="eyebrow">TEST DETECTION</span><h2>执行一次识别</h2></div><span id="trigger-state" class="status">READY</span></div>
       <div class="trigger-row"><label>机械臂<select id="arm"></select></label><label>物体<select id="object"></select></label><label>超时 (s)<input id="timeout" type="number" min="1" max="120" step="1" value="20" /></label></div>
       <button id="detect" class="button primary" type="button" disabled>执行一次识别（不运动）</button>
       <p id="trigger-hint" class="hint">只做感知：采集 → 分割 → 位姿 → 筛选 → 选点，机械臂不会运动。</p></section>
+    <section class="panel history-panel"><div class="panel-title"><div><span class="eyebrow">HISTORY</span><h2>识别记录</h2></div><button id="refresh" class="button ghost" type="button">刷新</button></div><ul id="runs" class="runs"><li class="hint">读取中…</li></ul></section>
+    </div>
+    <div class="pose-col pose-col-right">
     <section class="panel image-panel"><div class="panel-title"><div><span class="eyebrow">OVERLAYS</span><h2>识别画面</h2></div><span id="image-run" class="status">—</span></div><div id="image-tabs" class="image-tabs" role="tablist"></div><figure class="image-stage"><img id="image" alt="" hidden /><figcaption id="image-empty" class="hint">选择一次识别记录后显示 YOLO 框、SAM 掩码、6D 坐标轴和抓取点。</figcaption></figure><p class="hint legend">坐标轴：<b class="ax-x">X</b> <b class="ax-y">Y</b> <b class="ax-z">Z</b>；粗轴 = 可靠位姿，细轴 = 未通过 within-group 阈值；灰点 = 候选吸取点，红点 = 选中接触点，黄箭头 = 预备点 → 接触点。</p></section>
     <section class="panel grasp-panel"><div class="panel-title"><div><span class="eyebrow">GRASP</span><h2>生成的抓取位置</h2></div><span id="grasp-state" class="status">—</span></div><div id="grasp" class="grasp hint">无选中的抓取。</div></section>
     <section class="panel instance-panel"><div class="panel-title"><div><span class="eyebrow">INSTANCES</span><h2>实例明细</h2></div><span id="instance-count" class="status">0</span></div><div class="table-wrap"><table id="instances"><thead><tr><th></th><th>类别</th><th>置信度</th><th>掩码像素</th><th>有效深度</th><th>位姿</th><th>within-group</th><th>候选</th><th>结果</th></tr></thead><tbody><tr><td colspan="9" class="hint">—</td></tr></tbody></table></div></section>
-    <section class="panel history-panel"><div class="panel-title"><div><span class="eyebrow">HISTORY</span><h2>识别记录</h2></div><button id="refresh" class="button ghost" type="button">刷新</button></div><ul id="runs" class="runs"><li class="hint">读取中…</li></ul></section>
+    </div>
     <section class="panel log-panel"><div class="panel-title"><div><span class="eyebrow">EVENTS</span><h2>实时事件</h2></div></div><pre id="log"></pre></section>
   </main>
 `;

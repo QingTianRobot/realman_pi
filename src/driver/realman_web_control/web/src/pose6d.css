@@ -1,18 +1,17 @@
 /* /pose6d.html layout; shared topbar/panel/status styles come from calibration.css. */
-.pose-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); grid-template-areas: "bt image" "pipeline image" "trigger grasp" "history instances" "log log"; gap: 16px; max-width: 1440px; margin: 0 auto; padding: 20px clamp(16px, 3vw, 42px) 36px; align-items: start; }
-.bt-watch { grid-area: bt; }
-.pipeline-panel { grid-area: pipeline; }
-.trigger-panel { grid-area: trigger; }
-.image-panel { grid-area: image; }
-.grasp-panel { grid-area: grasp; }
-.instance-panel { grid-area: instances; }
-.history-panel { grid-area: history; }
-.log-panel { grid-area: log; }
+.pose-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 16px; max-width: 1440px; margin: 0 auto; padding: 20px clamp(16px, 3vw, 42px) 36px; align-items: start; }
+/* Two independent stacks so a tall panel on one side never leaves gaps on the other. */
+.pose-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.pose-col > .panel { margin: 0; }
+.log-panel { grid-column: 1 / -1; }
 @media (max-width: 960px) {
-  .pose-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "image" "pipeline" "grasp" "trigger" "bt" "instances" "history" "log"; }
+  .pose-grid { grid-template-columns: minmax(0, 1fr); }
+  .pose-col { display: contents; }
+  .image-panel { order: 1; } .pipeline-panel { order: 2; } .grasp-panel { order: 3; } .trigger-panel { order: 4; }
+  .bt-watch { order: 5; } .instance-panel { order: 6; } .history-panel { order: 7; } .log-panel { order: 8; }
 }
 
-.bt-watch .bt-tree { max-height: 360px; overflow: auto; margin: 10px 0 0; padding: 0; list-style: none; }
+.bt-watch .bt-tree { max-height: 360px; overflow: auto; margin: 10px 0 0; padding: 8px 10px; }
 .detect-nodes { display: grid; gap: 6px; }
 .detect-node { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-left: 4px solid var(--accent-bar); border-radius: 10px; background: var(--card-sub); font-size: 12px; }
 .detect-node span:last-child:not(.bt-status) { color: var(--danger); font-size: 11px; }

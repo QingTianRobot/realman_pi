@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import yaml
 
-from pose6d_perception.config import load_settings, read_yaml
+from pose6d_perception.config import load_served_settings, load_settings, read_yaml
 
 REPO_CONFIG = Path(__file__).resolve().parents[4] / "config"
 
@@ -34,7 +34,8 @@ def config_tree(tmp_path, *, calibration=None, mutate=None):
     extrinsics = yaml.safe_load((REPO_CONFIG / "ros/camera_extrinsics.yaml").read_text())
     # A robot host keeps its real calibration in this file; start every test from none.
     for key in ("calibration_id", "camera_serial", "intrinsics_sha256", "result_file", "T_flange_color"):
-        extrinsics["calibrations"]["right_wrist"][key] = None
+        for name in ("right_wrist", "left_wrist"):
+            extrinsics["calibrations"][name][key] = None
     if calibration:
         extrinsics["calibrations"]["right_wrist"].update(calibration)
     (root / "ros/camera_extrinsics.yaml").write_text(yaml.safe_dump(extrinsics))
@@ -75,6 +76,45 @@ def test_loads_models_profile_and_tool(tmp_path):
     assert settings.gripper["closing_axis"] == "y"
     minimum, maximum = settings.joint_limits_degrees
     assert len(minimum) == len(maximum) == 6 and all(a < b for a, b in zip(minimum, maximum))
+
+
+def test_served_settings_cover_both_wrists_and_share_models(tmp_path):
+    root, models, _ = config_tree(tmp_path)
+    served = load_served_settings(root, model_root=models)
+    assert list(served) == ["r", "l"]
+    assert served["l"].profile["name"] == "left_wrist" and served["l"].profile["base_frame"] == "l/base_link"
+    assert served["l"].models is served["r"].models
+    assert "left_wrist" in served["l"].calibration_problem
+
+
+def test_without_served_profiles_only_the_default_is_served(tmp_path):
+    root, models, _ = config_tree(tmp_path, mutate=lambda s: s.pop("served_profiles"))
+    assert list(load_served_settings(root, model_root=models)) == ["r"]
+
+
+def test_served_profiles_put_default_first(tmp_path):
+    root, models, _ = config_tree(tmp_path, mutate=lambda s: s.update(served_profiles=["left_wrist", "right_wrist"]))
+    assert list(load_served_settings(root, model_root=models)) == ["r", "l"]
+
+
+@pytest.mark.parametrize("served, message", [
+    (["left_wrist"], "must include default_profile"),
+    (["right_wrist", "right_wrist"], "twice"),
+    (["right_wrist", "nope"], "nope is not in profiles"),
+    ([], "non-empty"),
+])
+def test_invalid_served_profiles_are_rejected(tmp_path, served, message):
+    root, models, _ = config_tree(tmp_path, mutate=lambda s: s.update(served_profiles=served))
+    with pytest.raises(ValueError, match=message):
+        load_served_settings(root, model_root=models)
+
+
+def test_two_profiles_on_one_arm_are_rejected(tmp_path):
+    def mutate(settings):
+        settings["profiles"]["left_wrist"]["arm"] = "r"
+    root, models, _ = config_tree(tmp_path, mutate=mutate)
+    with pytest.raises(ValueError, match="one arm"):
+        load_served_settings(root, model_root=models)
 
 
 def test_null_extrinsics_load_but_report_the_problem(tmp_path):

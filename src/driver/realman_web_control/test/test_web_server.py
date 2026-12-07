@@ -282,6 +282,7 @@ def test_pose6d_config_lists_arms_objects_and_debug_settings(tmp_path):
     response = asyncio.run(_pose6d_server(tmp_path)._pose6d_config(FakeRequest()))
     payload = json.loads(response.body)
     assert payload["default_arm"] in payload["arms"]
+    assert payload["arms"] == ["l", "r"] and payload["served_profiles"] == ["right_wrist", "left_wrist"]
     assert payload["default_object_id"] in payload["object_ids"]
     assert payload["output_subdirectory"] == "pose6d" and payload["debug_enabled"] is True
 

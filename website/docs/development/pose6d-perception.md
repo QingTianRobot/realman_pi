@@ -124,7 +124,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
-| `arm_id` | `string` | `l` / `m` / `r`，需与配置的相机 profile 一致 |
+| `arm_id` | `string` | `l` / `m` / `r`，须是 `served_profiles` 中某个 profile 的臂；节点按它选用该臂的腕部相机、关节、工具状态和 `/<arm>/solve_ik` |
 | `object_id` | `string` | 模型 ID；空字符串使用 `default_object_id` |
 | `timeout_sec` | `float64` | 整个识别流程的时限（秒） |
 
@@ -167,7 +167,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `capture_failed` | 采集帧不满足要求：关节未停稳、RGB-D 时间戳差或帧龄超限、话题无数据（深度流未启用）、彩色内参指纹与 `intrinsics_sha256` 不同 |
 | `tool_mismatch` | `/<arm>/coordinates/state` 显示当前工具不是 `tcpgrip`（`current_tool` 不符或 `tool_matched` 为 false）。在位姿估计之后、抓取 IK 之前检查，所以 YOLO/SAM/位姿结果仍会记录，可在 `/pose6d.html` 查看 |
 | `ik_unavailable` | `/<arm>/solve_ik` 服务不可用或 IK 检查无法完成；服务不在时只在本 goal 第一次调用时等待 `ik.service_timeout_sec`，之后的调用立即失败 |
-| `invalid_goal` | goal 字段无效（未知 arm_id、超时为负等） |
+| `invalid_goal` | goal 字段无效（`arm_id` 不在 `served_profiles` 中、超时为负等）；未服务的臂会提示 `this node serves arms r, l, not 'm'` |
 | `canceled` | goal 被 cancel |
 
 ## 行为树叶子 DetectPose6dTarget
@@ -221,7 +221,9 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 配置文件 `config/ros/pose6d_perception.yaml`，各节说明如下：
 
-**`default_profile`**：选用哪个相机 profile（默认 `right_wrist`）。
+**`default_profile`**：默认相机 profile（`right_wrist`），也是 `/pose6d.html` 下拉框的默认臂。
+
+**`served_profiles`**：一个 `pose6d_perception` 节点同时服务的 profile（当前 `[right_wrist, left_wrist]`，即右臂和左臂）。goal 按 `arm_id` 选用对应 profile 的相机、关节话题、`/<arm>/coordinates/state` 工具检查和 `/<arm>/solve_ik`；识别仍一次只跑一个（两臂共用 YOLO / SAM2 / WAPR 服务），另一臂的 goal 在此期间会被拒绝。必须包含 `default_profile`，每只臂最多一个 profile；省略时只服务 `default_profile`。每个 profile 的手眼标定独立检查，某只臂未标定只影响该臂的 goal（`calibration_unavailable`）。
 
 **`profiles`**：腕部相机 profile。每个 profile 包含 RGB/深度话题名称、坐标系名称、关节话题、`flange_frame`（法兰坐标系）和 `calibration`（`camera_extrinsics.yaml` 中的 calibration key）。
 
@@ -271,7 +273,7 @@ ros2 action send_goal /pose6d_perception/detect_grasp_target \
 | --- | --- | --- |
 | 行为树运行 | 当前树及各节点状态；`DetectPose6dTarget`（以及名称含 pose6d/grasp 的节点）被单独列出并高亮 | WS `bt_runtime` |
 | 识别流水线 | 采集 → YOLO+SAM2 → WAPR 位姿 → 夹爪抓取筛选 → 选择抓取，每段耗时和最终 reason | WS `pose6d_event` |
-| 执行一次识别 | 选臂、物体、超时，发一次 `DetectGraspTarget` goal（只做感知） | WS 命令 `detect_pose6d` |
+| 执行一次识别 | 选臂（只列 `served_profiles` 的臂）、物体、超时，发一次 `DetectGraspTarget` goal（只做感知） | WS 命令 `detect_pose6d` |
 | 识别画面 | 6D 位姿与抓取、YOLO 检测、SAM 分割、深度、原图五张叠加图 | 识别记录 |
 | 生成的抓取位置 | 预备点/抓取点 TCP 的位置（mm，`<arm>/base_link`）、四元数、关节角，物体宽度，WAPR 得分，夹爪朝向，候选数 | 识别记录 `report.json` |
 | 实例明细 | 每个实例的类别、置信度、掩码与有效深度像素、位姿状态、within-group / 阈值、候选数、淘汰原因 | 识别记录 `report.json` |
@@ -302,7 +304,7 @@ ros2 action send_goal /pose6d_perception/detect_grasp_target \
 | --- | --- |
 | 话题 `/pose6d_perception/events`（`std_msgs/String`，JSON） | `pose6d_stage`：`run_id`、`stage`（`start`/`capture`/`segment`/`pose`/`screen`/`select`）、`elapsed_sec`；`pose6d_result`：`run_id`、`bundle`、`reason`、`message`、`duration_sec`、`instance_count`、`candidate_count` |
 | WS 命令 `detect_pose6d` | `{arm_id, object_id, timeout_sec}`，`timeout_sec` 默认 20、上限 120；结果以 `pose6d_detect_result` 返回，Action 不可用时返回错误码 `pose6d_unavailable` |
-| `GET /api/pose6d/config` | 页面下拉框用的臂、物体、工具名和记录设置，来自 `config/ros/pose6d_perception.yaml` |
+| `GET /api/pose6d/config` | 页面下拉框用的臂（`arms` = `served_profiles` 的臂，`default_arm` = `default_profile` 的臂）、物体、工具名和记录设置，来自 `config/ros/pose6d_perception.yaml` |
 | `GET /api/pose6d/runs?limit=N` | 最近的识别记录摘要，最新在前 |
 | `GET /api/pose6d/runs/<run_id>/<文件>` | 只允许上表里的六个文件名 |
 

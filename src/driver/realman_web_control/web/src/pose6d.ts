@@ -321,7 +321,7 @@ async function loadConfig() {
   }
   armSelect.innerHTML = config.arms.map((arm) => `<option value="${escapeHtml(arm)}" ${arm === config!.default_arm ? "selected" : ""}>${escapeHtml(arm)}</option>`).join("");
   objectSelect.innerHTML = config.object_ids.map((id) => `<option value="${escapeHtml(id)}" ${id === config!.default_object_id ? "selected" : ""}>${escapeHtml(id)}</option>`).join("");
-  triggerHint.textContent = `只做感知，机械臂不会运动。需要 pose6d_perception 节点在运行、所选臂的工具为 ${config.tool_name || "tcpgrip"}，并且腕部相机输出深度。${config.debug_enabled ? `保留最近 ${config.keep_runs} 次记录。` : "（debug 记录已关闭，页面只能看到实时阶段。）"}`;
+  triggerHint.textContent = `识别节点服务 ${config.arms.join(" / ") || "（无）"} 臂。只做感知，机械臂不会运动。需要 pose6d_perception 节点在运行、所选臂的工具为 ${config.tool_name || "tcpgrip"}，并且腕部相机输出深度。${config.debug_enabled ? `保留最近 ${config.keep_runs} 次记录。` : "（debug 记录已关闭，页面只能看到实时阶段。）"}`;
   updateButtons();
 }
 

@@ -829,10 +829,15 @@ class WebControlServer:
         default_profile = str(raw.get("default_profile", ""))
         debug = raw.get("debug") or {}
         models = raw.get("models") or {}
+        # The node serves served_profiles (default_profile alone when absent); other arms get invalid_goal.
+        served = raw.get("served_profiles")
+        served = served if isinstance(served, list) and served else [default_profile]
+        served_arms = [str((profiles.get(name) or {}).get("arm", "")) for name in served if isinstance(profiles.get(name), dict)]
         return {
             "default_profile": default_profile,
+            "served_profiles": [str(name) for name in served],
             "default_arm": str((profiles.get(default_profile) or {}).get("arm", "")),
-            "arms": sorted({str(profile.get("arm")) for profile in profiles.values() if isinstance(profile, dict) and profile.get("arm")}),
+            "arms": sorted({arm for arm in served_arms if arm}),
             "profiles": {
                 name: {key: profile.get(key) for key in ("arm", "base_frame", "color_topic", "depth_topic")}
                 for name, profile in profiles.items() if isinstance(profile, dict)

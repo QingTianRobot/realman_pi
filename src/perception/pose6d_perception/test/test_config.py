@@ -32,6 +32,9 @@ def config_tree(tmp_path, *, calibration=None, mutate=None):
     for name in ("pose6d_perception.yaml", "realman_coordinates.yaml"):
         (root / "ros" / name).write_text((REPO_CONFIG / "ros" / name).read_text())
     extrinsics = yaml.safe_load((REPO_CONFIG / "ros/camera_extrinsics.yaml").read_text())
+    # A robot host keeps its real calibration in this file; start every test from none.
+    for key in ("calibration_id", "camera_serial", "intrinsics_sha256", "result_file", "T_flange_color"):
+        extrinsics["calibrations"]["right_wrist"][key] = None
     if calibration:
         extrinsics["calibrations"]["right_wrist"].update(calibration)
     (root / "ros/camera_extrinsics.yaml").write_text(yaml.safe_dump(extrinsics))

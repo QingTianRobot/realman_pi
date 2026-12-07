@@ -12,7 +12,7 @@ import { initLinkStrip } from "./link_strip";
 
 type ArmId = "l" | "m" | "r";
 type KeyboardArmId = "l" | "r";
-type Frame = { type: number; name: string; frame_id: string };
+type Frame = { type: number; name: string; frame_id: string; xyz_m?: number[]; quaternion_wxyz?: number[] };
 type Joint = { name: string; lower_rad: number; upper_rad: number; lower_deg: number; upper_deg: number };
 type FrameState = {
   type: number;
@@ -164,7 +164,7 @@ app.innerHTML = `
         <div class="viewer-layout">
           <div id="fleet-strip" class="fleet-strip"></div>
           <div class="viewer-column">
-            <div id="viewer" class="viewer"><canvas id="canvas" aria-label="RealMan URDF 三维模型"></canvas><div id="viewer-hover" class="viewer-hover" hidden></div><div id="viewer-state" class="viewer-state">加载 URDF…</div><div id="keyboard-frame-legend" class="keyboard-frame-legend" hidden><strong>L WORK</strong><strong>R WORK</strong><span class="axis-x">X</span><span class="axis-y">Y</span><span class="axis-z">Z</span></div><div class="legend"><span class="legend-live"></span>实体姿态 <span class="legend-shadow"></span>目标影子</div></div>
+            <div id="viewer" class="viewer"><canvas id="canvas" aria-label="RealMan URDF 三维模型"></canvas><div id="viewer-hover" class="viewer-hover" hidden></div><div id="viewer-state" class="viewer-state">加载 URDF…</div><div id="tool-frame-legend" class="tool-frame-legend"><button id="tool-frame-toggle" type="button" aria-pressed="true">TCP 坐标轴</button><div id="tool-frame-rows" class="tool-frame-rows"></div><div class="tool-frame-axes"><span class="axis-x">X</span><span class="axis-y">Y</span><span class="axis-z">Z</span></div></div><div id="keyboard-frame-legend" class="keyboard-frame-legend" hidden><strong>L WORK</strong><strong>R WORK</strong><span class="axis-x">X</span><span class="axis-y">Y</span><span class="axis-z">Z</span></div><div class="legend"><span class="legend-live"></span>实体姿态 <span class="legend-shadow"></span>目标影子</div></div>
             <div class="viewer-footer"><span id="joint-stamp">等待 joint_states</span><span id="root-frame"></span></div>
           </div>
         </div>
@@ -325,6 +325,9 @@ const pikaSwitchNotice = $("#pika-switch-notice") as HTMLElement;
 const keyboardControlCard = $("#keyboard-control-card") as HTMLElement;
 const keyboardControlState = $("#keyboard-control-state");
 const keyboardFrameLegend = $("#keyboard-frame-legend") as HTMLElement;
+const toolFrameToggle = $("#tool-frame-toggle") as HTMLButtonElement;
+const toolFrameRows = $("#tool-frame-rows") as HTMLElement;
+const toolFrameStorageKey = "realman-web-control.tool-frame-axes";
 const keyboardControlTab = $("#control-tab-keyboard") as HTMLButtonElement;
 type ControlTab = "motion" | "velocity" | "gripper" | "keyboard";
 const controlTabStorageKey = "realman-web-control.tab";
@@ -469,6 +472,8 @@ const recordRequestTimerByArm: Partial<Record<ArmId, number>> = {};
 const activeRecoveryRequestByArm: Partial<Record<ArmId, string>> = {};
 const robotScenes: Partial<Record<ArmId, RobotScene>> = {};
 const keyboardWorkFrames: Partial<Record<KeyboardArmId, THREE.AxesHelper>> = {};
+const toolFrameAxes: Partial<Record<ArmId, THREE.Group>> = {};
+let toolFramesVisible = localStorage.getItem(toolFrameStorageKey) !== "off";
 let renderer: THREE.WebGLRenderer | undefined;
 let scene: THREE.Scene | undefined;
 let camera: THREE.PerspectiveCamera | undefined;
@@ -639,6 +644,103 @@ function updateKeyboardWorkFrames() {
   viewer.dataset.keyboardWorkFrames = visibleArms.join(",");
   keyboardFrameLegend.hidden = visibleArms.length === 0;
 }
+// Active tool frame (TCP) of each arm: thick X/Y/Z arrows under the live model's flange link_6, at the pose
+// the controller reports for its current tool, or the configured default tool before the first report.
+const TOOL_AXIS_COLORS = [0xe5484d, 0x30a46c, 0x3e63dd];
+const TOOL_AXIS_LENGTH_M = 0.1;
+function toolAxisLabel(text: string, color: number) {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 64;
+  const context = canvas.getContext("2d")!;
+  context.font = "700 44px system-ui, sans-serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.lineWidth = 8;
+  context.strokeStyle = "rgba(255,255,255,0.95)";
+  context.strokeText(text, 32, 34);
+  context.fillStyle = `#${color.toString(16).padStart(6, "0")}`;
+  context.fillText(text, 32, 34);
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), depthTest: false, transparent: true }));
+  sprite.scale.set(0.03, 0.03, 1);
+  return sprite;
+}
+function createToolFrameAxes(arm: ArmId) {
+  const group = new THREE.Group();
+  group.name = `${arm}-tool-frame`;
+  const shaftLength = TOOL_AXIS_LENGTH_M * 0.78;
+  const headLength = TOOL_AXIS_LENGTH_M - shaftLength;
+  const directions = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
+  directions.forEach((direction, index) => {
+    const material = new THREE.MeshBasicMaterial({ color: TOOL_AXIS_COLORS[index], depthTest: false, transparent: true });
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.003, 0.003, shaftLength, 12), material);
+    shaft.position.y = shaftLength / 2;
+    const head = new THREE.Mesh(new THREE.ConeGeometry(0.008, headLength, 16), material);
+    head.position.y = shaftLength + headLength / 2;
+    const arrow = new THREE.Group();
+    arrow.add(shaft, head);
+    // Cylinder/cone geometry points along +Y; turn each arrow onto its axis.
+    arrow.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
+    const label = toolAxisLabel("XYZ"[index], TOOL_AXIS_COLORS[index]);
+    label.position.copy(direction).multiplyScalar(TOOL_AXIS_LENGTH_M + 0.014);
+    group.add(arrow, label);
+  });
+  const origin = new THREE.Mesh(new THREE.SphereGeometry(0.0055, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0x1c2024, depthTest: false, transparent: true }));
+  group.add(origin);
+  group.traverse((object: any) => { object.renderOrder = 21; });
+  return group;
+}
+function validToolPose(xyz?: number[], quaternion?: number[]) {
+  const position = xyz?.map(Number);
+  const rotation = quaternion?.map(Number);
+  if (position?.length !== 3 || rotation?.length !== 4 || ![...position, ...rotation].every(Number.isFinite) ||
+      Math.hypot(...rotation) < 1e-9) return undefined;
+  return { position, rotation };
+}
+function activeToolFrame(arm: ArmId) {
+  const state = coordinateStates[arm];
+  const reported = validToolPose(state?.tool?.xyz_m, state?.tool?.quaternion_wxyz);
+  if (reported) {
+    return { ...reported, name: state?.tool?.controller_name ?? state?.tool?.name ?? state?.current_tool ?? "tool", source: "controller" as const };
+  }
+  const configured = manifest ? robotConfig(arm)?.frames?.tool : undefined;
+  const fallback = validToolPose(configured?.xyz_m, configured?.quaternion_wxyz);
+  return fallback ? { ...fallback, name: configured!.name, source: "config" as const } : undefined;
+}
+function updateToolFrames() {
+  const rows: string[] = [];
+  const shown: ArmId[] = [];
+  for (const [arm, robotScene] of Object.entries(robotScenes) as [ArmId, RobotScene][]) {
+    const flange = robotScene?.live?.links?.link_6;
+    let axes = toolFrameAxes[arm];
+    if (flange && axes?.parent !== flange) {
+      axes?.removeFromParent();
+      axes = createToolFrameAxes(arm);
+      flange.add(axes);
+      toolFrameAxes[arm] = axes;
+    }
+    const frame = activeToolFrame(arm);
+    if (!axes) continue;
+    axes.visible = Boolean(toolFramesVisible && frame);
+    if (!frame) continue;
+    axes.position.fromArray(frame.position);
+    axes.quaternion.set(frame.rotation[1], frame.rotation[2], frame.rotation[3], frame.rotation[0]).normalize();
+    axes.updateMatrixWorld(true);
+    if (axes.visible) shown.push(arm);
+    const offset = frame.position.map((value) => displayNumber(value * 1000, 0)).join(", ");
+    rows.push(`<div class="tool-frame-row" data-arm="${arm}" data-source="${frame.source}"><strong>${arm.toUpperCase()}</strong>` +
+      `<span>${escapeHtml(frame.name)}</span><span>${offset} mm</span>` +
+      `<em>${frame.source === "controller" ? "控制器" : "配置"}</em></div>`);
+  }
+  toolFrameRows.innerHTML = toolFramesVisible ? rows.join("") : "";
+  toolFrameToggle.setAttribute("aria-pressed", String(toolFramesVisible));
+  viewer.dataset.toolFrames = shown.join(",");
+}
+toolFrameToggle.addEventListener("click", () => {
+  toolFramesVisible = !toolFramesVisible;
+  localStorage.setItem(toolFrameStorageKey, toolFramesVisible ? "on" : "off");
+  updateToolFrames();
+});
 function guideToKeyboardControl() {
   if (!keyboardModeActive() || inputModeState?.epoch === keyboardGuideEpoch || keyboardControlTab.hidden) return;
   keyboardGuideEpoch = inputModeState!.epoch;
@@ -1559,6 +1661,7 @@ async function loadFleet() {
       live.updateMatrixWorld(true);
     });
     updateKeyboardWorkFrames();
+    updateToolFrames();
     applyArmVisibility();
     const selectedConfig = robotConfig(selectedArm);
     setShadowVisibility(selectedArm);
@@ -1921,6 +2024,7 @@ function handleMessage(message: Message) {
     coordinateStates[message.arm] = message as CoordinateState;
     reconcileKeyboardControl();
     updateKeyboardWorkFrames();
+    updateToolFrames();
     renderFleetStrip();
     if (message.arm === selectedArm) {
       renderCoordinateState();

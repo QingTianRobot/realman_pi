@@ -27,6 +27,12 @@ watchdog 或 lockout。网页保存的关节记录写入 `config/web-control/joi
 `WebGL 渲染失败` 和底层错误，不伪造二维机械臂或布局加载成功。恢复浏览器 WebGL 后刷新页面，
 即可重新加载完整 URDF 网格显示。
 
+三维视图在每条臂的实体模型上画出**当前使用的末端工具坐标系（TCP）**：挂在法兰 `link_6` 下，按工具位姿偏移，
+红/绿/蓝粗箭头分别是 X/Y/Z，箭头末端标字母，原点是一个深色小球，并且不被模型遮挡。位姿优先取控制器回读的当前工具
+（`coordinate_state.tool` 的 `xyz_m` / `quaternion_wxyz`，图例标“控制器”）；控制器还没报告时用
+`realman_coordinates.yaml` 的 `default_tool`（模型清单 `frames.tool`，图例标“配置”）。左上角图例列出每臂的工具名与
+偏移（mm），「TCP 坐标轴」按钮开关显示，选择记在浏览器里。画布的 `data-tool-frames` 列出正在显示的臂，供测试使用。
+
 ```text
 笔记本浏览器
     │ http://工控机:8765/ + /ws

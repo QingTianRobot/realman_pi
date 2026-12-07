@@ -79,8 +79,20 @@ def _default_frames(coordinates: dict[str, Any], arm: str) -> dict[str, Any]:
     return {
         "base": {"type": 0, "name": "base", "frame_id": f"{arm}/base_link"},
         "work": {"type": 1, "name": str(work["controller_name"]), "frame_id": str(work["ros_frame_id"])},
-        "tool": {"type": 2, "name": str(tool["controller_name"]), "frame_id": str(tool["ros_frame_id"])},
+        "tool": {"type": 2, "name": str(tool["controller_name"]), "frame_id": str(tool["ros_frame_id"]),
+                 **_tool_pose(tool, f"coordinates.robots.{arm}.tools.{default_tool}")},
     }
+
+
+def _tool_pose(tool: dict[str, Any], field: str) -> dict[str, Any]:
+    """Configured TCP offset from the flange (link_6), drawn by the 3D view until the controller reports one."""
+    pose = _child_mapping(tool.get("pose"), f"{field}.pose")
+    quaternion = pose.get("quaternion_wxyz")
+    if not isinstance(quaternion, (list, tuple)) or len(quaternion) != 4:
+        raise ValueError(f"{field}.pose.quaternion_wxyz must be a 4-element list")
+    return {"xyz_m": _vector3(pose.get("xyz_m"), f"{field}.pose.xyz_m"),
+            "quaternion_wxyz": [_finite(entry, f"{field}.pose.quaternion_wxyz[{index}]")
+                                for index, entry in enumerate(quaternion)]}
 
 
 def _vector3(value: Any, field: str) -> list[float]:

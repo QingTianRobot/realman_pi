@@ -331,6 +331,35 @@ dialog input { width: 100%; margin: 8px 0 18px; }
 @media (hover: none) {
   .button:hover:not(:disabled), .fleet-chip:hover { transform: none; }
 }
+/* Gripper panel: target row, two button groups, then live telemetry as labelled values. */
+.gripper-target { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); gap: 14px; align-items: start; }
+.gripper-target label { display: grid; gap: 6px; color: var(--text-3); font-size: 10px; }
+.gripper-device select { width: 100%; min-width: 0; padding: 7px; font-size: 11px; }
+.gripper-slider-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.gripper-slider-head output { color: var(--primary-strong); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.gripper-slider input { margin: 4px 0 0; }
+.gripper-slider-scale { display: flex; justify-content: space-between; color: var(--text-3); font-size: 9px; }
+.gripper-actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; margin-top: 14px; }
+.gripper-actions > div { display: flex; gap: 8px; }
+.gripper-actions .button { flex: 1; }
+.gripper-actions-maint { padding-left: 14px; border-left: 1px solid var(--line); }
+.gripper-telemetry { display: grid; gap: 10px; margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card-sub); }
+.gripper-opening { display: grid; grid-template-columns: 1fr auto; align-items: baseline; row-gap: 6px; }
+.gripper-stat-label, .gripper-stats dt { color: var(--text-3); font-size: 10px; }
+.gripper-opening strong { color: var(--text); font-size: 16px; font-variant-numeric: tabular-nums; }
+.gripper-opening-bar { grid-column: 1 / -1; height: 6px; overflow: hidden; border-radius: 999px; background: var(--line); }
+.gripper-opening-bar span { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--primary); transition: width .15s ease-out; }
+.gripper-stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; margin: 0; }
+.gripper-stats > div { display: grid; gap: 2px; min-width: 0; padding: 6px 7px; border-radius: 8px; background: var(--card-bg); }
+.gripper-stats dd { margin: 0; overflow: hidden; color: var(--text); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+.gripper-stats > div.alarm { background: var(--danger-bg); }
+.gripper-stats > div.alarm dt, .gripper-stats > div.alarm dd { color: var(--danger); }
+.gripper-message { min-height: 0; }
+.gripper-message:empty { display: none; }
+@media (max-width: 520px) {
+  .gripper-target, .gripper-actions { grid-template-columns: 1fr; }
+  .gripper-actions-maint { padding-left: 0; border-left: 0; }
+}
 .gripper-limits { margin-top: 9px; }
 .gripper-limits summary { cursor: pointer; width: fit-content; margin-left: -6px; padding: 4px 6px; border-radius: 6px; color: var(--text-2); font-size: 11px; }
 .gripper-limits summary:hover { background: var(--btn-bg); color: var(--btn-content); }

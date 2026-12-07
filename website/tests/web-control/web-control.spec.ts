@@ -2073,3 +2073,32 @@ test("topbar link strip shows one dot per device and a hover card with USB detai
   await page.mouse.move(700, 600);
   await expect(tip).toBeHidden();
 });
+
+test("draws the active tool frame of every arm as coloured axes and follows controller reports", async ({ page }, testInfo) => {
+  await page.goto("/");
+  const legend = page.locator("#tool-frame-legend");
+  await expect(page.locator("#viewer")).toHaveAttribute("data-tool-frames", "l,m,r");
+  await expect(legend.locator('.tool-frame-row[data-arm="l"]')).toContainText("tcpgrip");
+  await expect(legend.locator('.tool-frame-row[data-arm="l"]')).toContainText("0, 0, 250 mm");
+  await expect(legend.locator('.tool-frame-row[data-arm="l"]')).toHaveAttribute("data-source", "controller");
+  if (testInfo.project.name === "desktop") {
+    await page.locator("#viewer").screenshot({ path: testInfo.outputPath("tool-frames.png") });
+  }
+
+  await emitWebSocketEvent(page, {
+    type: "coordinate_state", arm: "l", motion_allowed: true, preferred_reference_type: 1, preferred_reference_name: "cell",
+    preferred_reference: { type: 1, name: "cell", frame_id: "l/work/cell" },
+    tool: { type: 2, name: "probe", frame_id: "l/tool/probe", controller_name: "probe", xyz_m: [0.01, 0, 0.12], quaternion_wxyz: [0.7071068, 0, 0, 0.7071068] },
+    work: null, current_tool: "probe", current_work: "cell", expected_tool: "tcpgrip", expected_work: "cell",
+    matched: false, tool_matched: false, work_matched: true, api2_status: 0, message: "tool differs",
+  });
+  await expect(legend.locator('.tool-frame-row[data-arm="l"]')).toContainText("probe");
+  await expect(legend.locator('.tool-frame-row[data-arm="l"]')).toContainText("10, 0, 120 mm");
+
+  await legend.getByRole("button", { name: "TCP 坐标轴" }).click();
+  await expect(legend.getByRole("button", { name: "TCP 坐标轴" })).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("#viewer")).toHaveAttribute("data-tool-frames", "");
+  await page.reload();
+  await expect(legend.getByRole("button", { name: "TCP 坐标轴" })).toHaveAttribute("aria-pressed", "false");
+  await expect(legend.locator(".tool-frame-row")).toHaveCount(0);
+});

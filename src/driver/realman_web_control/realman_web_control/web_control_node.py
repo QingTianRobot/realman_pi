@@ -27,7 +27,7 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from rclpy.time import Time
-from realman_msgs.action import CartesianVelocity, DetectSuctionTarget, ExecuteMotion, ExecuteTrajectory
+from realman_msgs.action import CartesianVelocity, DetectGraspTarget, ExecuteMotion, ExecuteTrajectory
 from realman_msgs.msg import CartesianVelocityState, InputModeState, MotionWaypoint
 from realman_recording_msgs.msg import QualityMark, RecordingStatus
 from realman_msgs.srv import (
@@ -80,7 +80,7 @@ def _serialized_control(method):
     return call
 
 
-POSE6D_ACTION = "/pose6d_perception/detect_suction_target"
+POSE6D_ACTION = "/pose6d_perception/detect_grasp_target"
 POSE6D_EVENTS_TOPIC = "/pose6d_perception/events"
 
 
@@ -386,7 +386,7 @@ class WebControlNode(Node):
         )
         # /pose6d.html: live detection stages/results and a perception-only test trigger.
         self._pose6d_client = ActionClient(
-            self, DetectSuctionTarget, POSE6D_ACTION, callback_group=self._callback_group
+            self, DetectGraspTarget, POSE6D_ACTION, callback_group=self._callback_group
         )
         self._web_subscriptions.append(
             self.create_subscription(
@@ -1763,7 +1763,7 @@ class WebControlNode(Node):
                 f"{POSE6D_ACTION} is not available (start the pose6d_perception node)",
                 message["request_id"],
             )
-        goal = DetectSuctionTarget.Goal()
+        goal = DetectGraspTarget.Goal()
         goal.arm_id = message["arm_id"]
         goal.object_id = message["object_id"]
         goal.timeout_sec = float(message["timeout_sec"])
@@ -1795,10 +1795,11 @@ class WebControlNode(Node):
             {
                 "observation_id": result.observation_id,
                 "instance_id": result.instance_id,
-                "suction_grasp_id": result.suction_grasp_id,
+                "grasp_id": result.grasp_id,
                 "score": float(result.score),
                 "prepare_position_m": list(result.prepare_position_m),
-                "contact_position_m": list(result.contact_position_m),
+                "grasp_position_m": list(result.grasp_position_m),
+                "object_width_m": float(result.object_width_m),
                 "candidate_count": int(result.candidate_count),
                 "instance_count": int(result.instance_count),
             },

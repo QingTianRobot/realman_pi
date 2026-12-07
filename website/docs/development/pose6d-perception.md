@@ -1,13 +1,15 @@
 ---
 title: 6D 位姿识别
-description: 腕部 RGB-D 6D 位姿识别服务：DetectSuctionTarget action、行为树叶子 DetectPose6dTarget、配置、前提条件与限制。
+description: 腕部 RGB-D 6D 位姿识别服务（二指夹爪）：DetectGraspTarget action、行为树叶子 DetectPose6dTarget、夹爪工具坐标系、配置、前提条件与限制。
 ---
 
 # 6D 位姿识别
 
-`pose6d_perception` 节点提供腕部 RGB-D 6D 位姿识别能力：采集一帧彩色与深度图像，经 YOLO + SAM2 实例分割、WAPR 位姿估计，筛选出最优吸取候选，以 `realman_msgs/action/DetectSuctionTarget` 返回结果。
+`pose6d_perception` 节点提供腕部 RGB-D 6D 位姿识别能力：采集一帧彩色与深度图像，经 YOLO + SAM2 实例分割、WAPR 位姿估计，把模型上标注的接触区域变成二指夹爪的抓取位并筛选出最优候选，以 `realman_msgs/action/DetectGraspTarget` 返回结果。
 
-节点**只负责识别**，不运动、不控制吸气。准备位和接触位的 MoveL/MoveJ、吸气控制、真空验证均不在本次范围；识别结果通过黑板传给后续运动叶节点。
+节点**只负责识别**，不运动、不开合夹爪。准备位和抓取位的 MoveL/MoveJ、夹爪开合与抓取确认均不在本次范围；识别结果通过黑板传给后续运动叶节点。
+
+> 2026-12-07 起本服务从吸盘版改为夹爪版：`DetectSuctionTarget` / `/pose6d_perception/detect_suction_target` / 工具 `tcpsuck` 已删除，改为 `DetectGraspTarget` / `/pose6d_perception/detect_grasp_target` / 工具 `tcpgrip`。
 
 设计依据与评审记录见 [`2026-12-03-pose6d-perception-bt-design.md`](https://github.com/QingTianRobot/realman_pi/blob/main/docs/superpowers/specs/2026-12-03-pose6d-perception-bt-design.md)。
 
@@ -15,13 +17,14 @@ description: 腕部 RGB-D 6D 位姿识别服务：DetectSuctionTarget action、�
 
 ```text
 DetectPose6dTarget (C++ BT 叶子, realman_bt)
-   │ realman_msgs/action/DetectSuctionTarget
+   │ realman_msgs/action/DetectGraspTarget
    ▼
 pose6d_perception (Python ROS 节点, 新包)
    ├─ 冻结观测：RGB/Depth/CameraInfo/关节/TF → D2C 对齐 → T_base_camera
    ├─ 分割：YOLO ws:8093 + SAM2 ws:8094 → 每个实例一张 mask
    ├─ 位姿：WAPR batch ws:8092 → 每个实例 T_camera_object
-   ├─ 吸取点筛选：可靠度 → 标注吸取点 → 下压角 → 工作区 → 吸盘圆柱碰撞 → IK
+   ├─ 夹爪抓取筛选：可靠度 → 标注接触区 → 夹爪闭合方向与开口 → 下压角 → 工作区
+   │     → 夹爪接近通道碰撞 → 两种夹爪朝向（0°/180°）各做抓取位与准备位 IK
    │     IK 调用 /<arm>/solve_ik（驱动已有服务），不直接调用 SDK
    └─ 选择：BASE 系接触点 Z 最高者，以加权关节行程作为平局判定
 ```
@@ -83,9 +86,13 @@ git update-index --skip-worktree config/ros/camera_extrinsics.yaml
 
 写完后执行上面的 `git update-index --skip-worktree`，并重启 `pose6d_perception`（配置只在启动时读取）。
 
-### 吸盘工具 `tcpsuck`
+### 夹爪工具坐标系 `tcpgrip`
 
-`config/ros/realman_coordinates.yaml` 中 `r` 臂已定义工具帧 `tcpsuck`。识别过程中，驱动需已执行 `VerifyCoordinates`，使 `/<arm>/coordinates/state` 中的 `tool_matched` 为 `true`，且 `current_tool` 为 `tcpsuck`。
+所有抓取任务默认使用 `tcpgrip`：**法兰（睿尔曼"末端位姿"所指的末端法兰中心）沿 +Z 平移 0.25 m，姿态与法兰相同**（`xyz_m: [0, 0, 0.25]`，`quaternion_wxyz: [1, 0, 0, 0]`）。它是 `l` / `m` / `r` 三条臂在 `config/ros/realman_coordinates.yaml` 中的 `default_tool`，驱动启动时把它写入并切换到控制器（对应睿尔曼 `rm_set_manual_tool_frame(rm_frame_t)` / `rm_change_tool_frame`；控制器坐标系名最多 9 个可用字符）。负载与质心是夹爪本身的物理量，不随 TCP 改变。
+
+改动影响：`tcpgrip` 由 0.12 m 改为 0.25 m 后，所有以工具坐标系表达的运动都以新 TCP 为准——Pika 速度遥操作的旋转中心外移 13 cm、`get_current_pose` / 录制导出的末端位姿与此前数据相差 13 cm、BT 中的笛卡尔目标需按新 TCP 理解。
+
+识别过程中，驱动需已执行 `VerifyCoordinates`，使 `/<arm>/coordinates/state` 中的 `tool_matched` 为 `true`，且 `current_tool` 为 `grasp_target.tool_name`（`tcpgrip`）。
 
 > **注意：** 驱动启动后、`VerifyCoordinates` 执行前，`tool_matched` 反映的是配置中是否定义了该工具帧，而非控制器的实际回读。若此时工具帧已在配置中但尚未写入控制器，`tool_matched` 可能为 `true`，但 IK 解不对应真实 TCP。
 
@@ -103,15 +110,15 @@ git update-index --skip-worktree config/ros/camera_extrinsics.yaml
 
 ### 模型目录
 
-网格和吸取点标注文件位于容器内 `POSE6D_MODEL_ROOT`（默认 `/models`），不随仓库提交。模型路径在 `pose6d_perception.yaml` 的 `models` 注册表中配置（`mesh_dir` 相对于 `POSE6D_MODEL_ROOT`）。
+网格和接触区标注文件位于容器内 `POSE6D_MODEL_ROOT`（默认 `/models`），不随仓库提交。模型路径在 `pose6d_perception.yaml` 的 `models` 注册表中配置（`mesh_dir` 相对于 `POSE6D_MODEL_ROOT`）。
 
 Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/models`。`POSE6D_MODEL_DIR` 默认是 `../pose6d-models`，相对于仓库根目录（即仓库旁边的 `pose6d-models` 目录）；放在别处时在仓库根目录的 `.env` 里设置该变量。
 
-## Action 接口 DetectSuctionTarget
+## Action 接口 DetectGraspTarget
 
-**Action 名称：** `/pose6d_perception/detect_suction_target`
+**Action 名称：** `/pose6d_perception/detect_grasp_target`
 
-**类型：** `realman_msgs/action/DetectSuctionTarget`
+**类型：** `realman_msgs/action/DetectGraspTarget`
 
 ### Goal 字段
 
@@ -129,15 +136,16 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `message` | `string` | 人可读的诊断，含具体原因 |
 | `observation_id` | `string` | 本次采集帧 ID |
 | `instance_id` | `string` | 选中的分割实例 ID |
-| `suction_grasp_id` | `string` | 选中的吸取点 ID |
+| `grasp_id` | `string` | 抓取位所基于的标注接触区 ID |
 | `score` | `float64` | WAPR within-group 分数（非概率） |
 | `t_base_object` | `float64[16]` | BASE 系行优先 4×4 变换，单位 m |
-| `prepare_position_m` | `float64[3]` | 准备位 TCP 位置（接触点沿外法向 `prepare_distance_m`） |
+| `prepare_position_m` | `float64[3]` | 准备位 TCP（`tcpgrip`）位置（接触点沿外法向 `prepare_distance_m`） |
 | `prepare_quaternion_wxyz` | `float64[4]` | 准备位 TCP 姿态，WXYZ 顺序 |
 | `prepare_joint_degrees` | `float64[6]` | 准备位关节角（`/solve_ik` 解，种子为采集时关节角） |
-| `contact_position_m` | `float64[3]` | 接触位 TCP 位置（沿法向压入 `contact_offset_m`） |
-| `contact_quaternion_wxyz` | `float64[4]` | 接触位 TCP 姿态，WXYZ 顺序 |
-| `contact_joint_degrees` | `float64[6]` | 接触位关节角 |
+| `grasp_position_m` | `float64[3]` | 抓取位 TCP 位置（接触面以下 `grasp_depth_m`，即两指之间的抓取中心） |
+| `grasp_quaternion_wxyz` | `float64[4]` | 抓取位 TCP 姿态，WXYZ 顺序；TCP +Z 为接近方向，`gripper.closing_axis` 轴为夹爪闭合方向 |
+| `grasp_joint_degrees` | `float64[6]` | 抓取位关节角 |
+| `object_width_m` | `float64` | 两指之间的物体宽度（网格在指深范围内沿闭合方向的跨度）；夹爪开口须大于它 |
 | `candidate_count` | `int32` | 通过全部筛选的候选数 |
 | `instance_count` | `int32` | 有效分割实例数 |
 
@@ -153,11 +161,11 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 |---|---|
 | `ok` | 识别成功，位姿和关节角已写入 result |
 | `no_object` | 分割阶段没有可用实例（没有检测框，或没有带有效深度的 mask） |
-| `no_candidate` | 有可用实例，但没有候选通过：位姿不可靠（WAPR within-group 低于阈值）、模型没有吸取标注或禁用吸取，或全部吸取点被筛掉（下压角、工作区、碰撞或 IK 无解） |
+| `no_candidate` | 有可用实例，但没有候选通过：位姿不可靠（WAPR within-group 低于阈值）、模型没有接触区标注或禁用抓取，或全部抓取位被筛掉（物体宽于夹爪开口、下压角、工作区、碰撞或 IK 无解） |
 | `vision_failed` | 视觉服务握手失败、响应身份不符、连接或响应超时（每次等待取配置超时与 goal 剩余时间的较小值）、服务端返回错误，或整个 goal 超过 `timeout_sec` |
 | `calibration_unavailable` | `camera_extrinsics.yaml` 中该 profile 的标定字段为空或无效、帧名与 profile 不一致，或采集时刻查不到 BASE ← 法兰的 TF，无法将相机系目标转到 BASE 系 |
 | `capture_failed` | 采集帧不满足要求：关节未停稳、RGB-D 时间戳差或帧龄超限、话题无数据（深度流未启用）、彩色内参指纹与 `intrinsics_sha256` 不同 |
-| `tool_mismatch` | `/<arm>/coordinates/state` 显示当前工具不是 `tcpsuck`（`current_tool` 不符或 `tool_matched` 为 false）。在位姿估计之后、吸取 IK 之前检查，所以 YOLO/SAM/位姿结果仍会记录，可在 `/pose6d.html` 查看 |
+| `tool_mismatch` | `/<arm>/coordinates/state` 显示当前工具不是 `tcpgrip`（`current_tool` 不符或 `tool_matched` 为 false）。在位姿估计之后、抓取 IK 之前检查，所以 YOLO/SAM/位姿结果仍会记录，可在 `/pose6d.html` 查看 |
 | `ik_unavailable` | `/<arm>/solve_ik` 服务不可用或 IK 检查无法完成；服务不在时只在本 goal 第一次调用时等待 `ik.service_timeout_sec`，之后的调用立即失败 |
 | `invalid_goal` | goal 字段无效（未知 arm_id、超时为负等） |
 | `canceled` | goal 被 cancel |
@@ -170,20 +178,21 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 | 端口 | 方向 | 类型 | 默认 | 说明 |
 |---|---|---|---|---|
-| `arm_id` | in | `string` | `r` | 使用哪只臂的腕部相机和吸盘工具：`l`、`m` 或 `r` |
+| `arm_id` | in | `string` | `r` | 使用哪只臂的腕部相机和夹爪工具 `tcpgrip`：`l`、`m` 或 `r` |
 | `object_id` | in | `string` | 空 | 模型 ID；空字符串使用配置的 `default_object_id` |
 | `dry_run` | in | `bool` | `true` | 只校验端口，不发 goal；返回 SUCCESS，输出端口全写空串 |
 | `timeout_sec` | in | `double` | `60` | 整个识别的时限（秒）；超时后取消 goal |
 | `prepare_pose` | out | `string` | | `x,y,z,qw,qx,qy,qz`（m，BASE 系） |
 | `prepare_joint_degrees` | out | `string` | | `a,b,c,d,e,f`（度），可直接接 `MoveJ joint_degrees` |
-| `contact_pose` | out | `string` | | 同 `prepare_pose` 格式 |
-| `contact_joint_degrees` | out | `string` | | 同 `prepare_joint_degrees` 格式 |
+| `grasp_pose` | out | `string` | | 抓取位 TCP，同 `prepare_pose` 格式 |
+| `grasp_joint_degrees` | out | `string` | | 抓取位关节角，同 `prepare_joint_degrees` 格式 |
+| `grasp_width_m` | out | `string` | | 两指之间的物体宽度（m）；夹爪需张开到大于它 |
 | `reason` | out | `string` | | goal 以 SUCCEEDED 结束时为 action result 的 `reason`（如 `ok`、`no_candidate`、`tool_mismatch`、`capture_failed`）；action server 不在、超时、没有结果或 goal 未以 SUCCEEDED 结束时为 `vision_failed` |
 
 ### 返回状态
 
 - **SUCCESS**：`reason=ok`，所有输出端口已写入。
-- **FAILURE**（`no_object` / `no_candidate`）：场景里没有可吸的目标——正常结束循环，不写 `policy_failure_reason`。
+- **FAILURE**（`no_object` / `no_candidate`）：场景里没有可抓的目标——正常结束循环，不写 `policy_failure_reason`。
 - **FAILURE**（其他 reason）：服务端给出的标定、采集、工具、IK 等原因原样写到 `reason` 端口；action server 不可用、超时或 goal 未以 SUCCEEDED 结束时 `reason` 为 `vision_failed`。这些失败都同时写 `policy_failure_reason`。
 - **RUNNING**：等待识别结果，最长 `timeout_sec + 2 s`（2 s 为服务端自行超时后交付结果的宽限期）。
 - **halt**：取消进行中的 goal，不等待结果。若 goal 已被服务端接受但取消请求尚未到达，`goal_response_callback` 会在收到接受回应后立即发出取消。
@@ -192,21 +201,21 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 ### XML 示例
 
-> **警告：IK 关节解尚未在真机上验证，不要直接送去运动。** 驱动的 `SolveIk` 走 SDK 算法库（`rm_algo_*`），它是否跟随运行时 `select` 的 `tcpsuck` 工具帧还没有人验证过。在真机上验证之前（选中 `tcpsuck` 后，用算法库正解 / `rm_algo_get_curr_toolframe` 与 `get_current_pose` 对比，确认二者一致），`prepare_joint_degrees` / `contact_joint_degrees` 不得接到会运动的 `MoveJ`；下面的示例只说明端口如何连接。
+> **警告：抓取位尚未在真机上验证，不要直接送去运动。** 驱动的 `SolveIk` 走 SDK 算法库（`rm_algo_*`），使用控制器当前工具 `tcpgrip`；0.25 m 的 TCP、夹爪几何（`gripper` 节）和闭合轴都还没有在真机上核对。核对之前（切到 `tcpgrip` 后用 `get_current_pose` 与算法库正解对比，量实际开口/指深，确认夹爪闭合方向是 TCP Y），`prepare_joint_degrees` / `grasp_joint_degrees` 不得接到会运动的 `MoveJ`；下面的示例只说明端口如何连接。
 >
 > 另外，示例在 `dry_run=true` 下会失败：`DetectPose6dTarget` 演练时只把输出写成空串，`MoveJ` 无法解析空的 `joint_degrees`，于是返回 FAILURE。演练只能单独运行识别叶子。
 
 ```xml
 <Sequence name="pose6d_pick_prepare">
   <DetectPose6dTarget arm_id="r" dry_run="{dry_run}" timeout_sec="60"
-                      prepare_joint_degrees="{suction_prepare_joints}"
-                      contact_pose="{suction_contact_pose}"/>
-  <MoveJ arm_id="r" dry_run="{dry_run}" joint_degrees="{suction_prepare_joints}"
+                      prepare_joint_degrees="{grasp_prepare_joints}"
+                      grasp_pose="{grasp_pose}" grasp_width_m="{grasp_width}"/>
+  <MoveJ arm_id="r" dry_run="{dry_run}" joint_degrees="{grasp_prepare_joints}"
          velocity_percent="10" timeout_sec="30"/>
 </Sequence>
 ```
 
-`MoveJ` 到准备位走的是关节空间，路径不保证是直线；接触段需要以后的 MoveL 叶子，本次不提供。
+`MoveJ` 到准备位走的是关节空间，路径不保证是直线；从准备位沿接近方向直线下到抓取位需要以后的 MoveL 叶子，本次不提供。
 
 ## 配置
 
@@ -222,19 +231,21 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 **`wapr_reliability`**：`minimum_within_group`——WAPR within-group 分数阈值，低于此值的位姿直接舍弃。
 
-**`suction_selection`**：`maximum_down_angle_deg`——允许吸盘法向与重力方向的最大夹角；`joint_travel_weights`——IK 解加权关节行程（平局时用于排序）。
+**`grasp_selection`**：`maximum_down_angle_deg`——允许夹爪接近方向与重力方向的最大夹角；`joint_travel_weights`——IK 解加权关节行程（选夹爪朝向和平局时用于排序）。
 
-**`suction_collision`**：吸盘圆柱通道碰撞检查参数：通道起止距离（`start_distance_m` / `end_distance_m`）、深度容差（`depth_tolerance_m`）、最小聚簇像素数（`minimum_cluster_pixels`）等。
+**`grasp_collision`**：夹爪接近通道碰撞检查参数：通道起止距离（`start_distance_m` / `end_distance_m`）、深度容差（`depth_tolerance_m`）、最小聚簇像素数（`minimum_cluster_pixels`）等；通道直径 = 张开的夹爪跨度（`max_opening_m + 2 × finger_thickness_m`）。
 
-**`suction`**：吸盘几何（`cup_diameter_m` / `body_radius_m` / `body_length_m`）。
+**`gripper`**：二指夹爪几何。`max_opening_m`（最大开口）、`finger_depth_m`（指尖能伸到接触面以下多深）、`finger_thickness_m`、`clearance_m`（每侧余量）、`closing_axis`（夹爪沿 TCP 哪个轴闭合：`x` 或 `y`）。默认值取自 `end_effectors.yaml` 的 AG2F90-C 模型（手指在夹爪基座 ±Y，法兰上 rpy 为 0，所以闭合轴为 TCP Y），**需按现场实际夹爪测量修正**。
 
-**`suction_target`**：`tool_name`（必须是控制器的当前工具）、`T_contact_tcp`（接触中心相对 TCP 的变换）、`prepare_distance_m`（准备位沿外法向的距离）、`contact_offset_m`（接触位沿法向压入表面的量）、`workspace_m`（工作区 AABB，`[[xmin,ymin,zmin],[xmax,ymax,zmax]]`，BASE 系，单位 m）。
+**`grasp_target`**：`tool_name`（必须是控制器的当前工具，默认 `tcpgrip`）、`T_grasp_tcp`（抓取中心相对 TCP 的变换，默认恒等）、`prepare_distance_m`（准备位沿外法向的距离）、`grasp_depth_m`（抓取位 TCP 在接触面以下的深度）、`workspace_m`（工作区 AABB，`[[xmin,ymin,zmin],[xmax,ymax,zmax]]`，BASE 系，单位 m）。
+
+**抓取位怎么算**：每个标注接触区（`center_obj` + 外法向 `normal_obj`）生成一个抓取位。夹爪沿内法向接近；在垂直于法向的平面内每 5° 试一个方向，取网格在"接触面到指深"这一层里跨度最小的方向作为闭合方向，跨度即 `object_width_m`；`object_width_m + 2 × clearance_m` 大于 `max_opening_m` 时淘汰。二指夹爪绕接近轴转 180° 等效，所以只试 0° 和 180° 两种朝向，取准备位加权关节行程小的那个。
 
 **`ik`**：`service_timeout_sec`（每次 IK 调用的超时，同时受 goal 剩余时间限制）、`joint_limits_degrees`（逐关节角度范围：`/solve_ik` 返回的解超出范围即判为不可达并淘汰该候选；不用于生成种子，种子始终是采集时的关节角）。
 
 **`debug`**：识别记录。`enabled`（默认开）时每次 goal 结束都写一份记录；`output_subdirectory`（默认 `pose6d`，位于 `$REALMAN_LOG_ROOT` 下）；`keep_runs`（只保留最近多少次，默认 50）。
 
-**`default_object_id` / `models`**：`models` 注册表每条包含 `mesh_dir`（相对于 `POSE6D_MODEL_ROOT`）、`mesh_file`、`annotation_file`、`annotation_object_id`、`suction_enabled`。
+**`default_object_id` / `models`**：`models` 注册表每条包含 `mesh_dir`（相对于 `POSE6D_MODEL_ROOT`）、`mesh_file`、`annotation_file`、`annotation_object_id`、`grasp_enabled`，可选 `mesh_scale_to_m`（网格单位不是米时设置，如毫米网格设 `0.001`）。节点启动时读取 OBJ 顶点，标注中心落在网格包围盒（外扩 5 mm）之外即拒绝启动，以免单位错误。
 
 ## 启动与验证
 
@@ -247,8 +258,8 @@ docker compose --profile pose6d up -d pose6d_perception
 只读验证（不运动）——发一次 goal 并查看日志：
 
 ```
-ros2 action send_goal /pose6d_perception/detect_suction_target \
-  realman_msgs/action/DetectSuctionTarget \
+ros2 action send_goal /pose6d_perception/detect_grasp_target \
+  realman_msgs/action/DetectGraspTarget \
   "{arm_id: r, object_id: '', timeout_sec: 60}" --feedback
 ```
 
@@ -258,15 +269,15 @@ ros2 action send_goal /pose6d_perception/detect_suction_target \
 
 | 面板 | 内容 | 数据来源 |
 | --- | --- | --- |
-| 行为树运行 | 当前树及各节点状态；`DetectPose6dTarget`（以及名称含 pose6d/suction 的节点）被单独列出并高亮 | WS `bt_runtime` |
-| 识别流水线 | 采集 → YOLO+SAM2 → WAPR 位姿 → 吸取面筛选 → 选择抓取，每段耗时和最终 reason | WS `pose6d_event` |
-| 执行一次识别 | 选臂、物体、超时，发一次 `DetectSuctionTarget` goal（只做感知） | WS 命令 `detect_pose6d` |
+| 行为树运行 | 当前树及各节点状态；`DetectPose6dTarget`（以及名称含 pose6d/grasp 的节点）被单独列出并高亮 | WS `bt_runtime` |
+| 识别流水线 | 采集 → YOLO+SAM2 → WAPR 位姿 → 夹爪抓取筛选 → 选择抓取，每段耗时和最终 reason | WS `pose6d_event` |
+| 执行一次识别 | 选臂、物体、超时，发一次 `DetectGraspTarget` goal（只做感知） | WS 命令 `detect_pose6d` |
 | 识别画面 | 6D 位姿与抓取、YOLO 检测、SAM 分割、深度、原图五张叠加图 | 识别记录 |
-| 生成的抓取位置 | 预备点/接触点的位置（mm，`<arm>/base_link`）、四元数、关节角，WAPR 得分，roll，候选数 | 识别记录 `report.json` |
+| 生成的抓取位置 | 预备点/抓取点 TCP 的位置（mm，`<arm>/base_link`）、四元数、关节角，物体宽度，WAPR 得分，夹爪朝向，候选数 | 识别记录 `report.json` |
 | 实例明细 | 每个实例的类别、置信度、掩码与有效深度像素、位姿状态、within-group / 阈值、候选数、淘汰原因 | 识别记录 `report.json` |
 | 识别记录 | 最近 `keep_runs` 次识别，点击切换 | `GET /api/pose6d/runs` |
 
-「6D 位姿与抓取」图例：粗坐标轴为可靠位姿，细坐标轴为未通过 within-group 阈值的位姿；灰点为候选吸取点，红点为选中的接触点，黄箭头从预备点指向接触点。
+「6D 位姿与抓取」图例：粗坐标轴为可靠位姿，细坐标轴为未通过 within-group 阈值的位姿；灰点为候选抓取点，红点为选中的抓取 TCP，紫线为夹爪闭合方向（长度为物体宽度），黄箭头从预备点指向抓取点。
 
 行为树里的 `DetectPose6dTarget` 和网页上的测试按钮走同一个 Action，所以两种来源的识别都会出现在流水线和识别记录里。
 
@@ -280,7 +291,7 @@ ros2 action send_goal /pose6d_perception/detect_suction_target \
 | `rgb.jpg` | 采集到的原图 |
 | `yolo.jpg` | YOLO 检测框、类别和置信度 |
 | `sam.jpg` | SAM2 掩码，颜色与实例明细里的色块一致 |
-| `pose.jpg` | WAPR 位姿坐标轴、候选吸取点、选中的接触点和预备点 |
+| `pose.jpg` | WAPR 位姿坐标轴、候选抓取点、选中的抓取点、预备点和夹爪闭合线 |
 | `depth.jpg` | 伪彩色深度 |
 
 采集前就失败的识别只有 `report.json`，网页上对应的图片标签会变灰。
@@ -299,6 +310,7 @@ ros2 action send_goal /pose6d_perception/detect_suction_target \
 
 ## 限制
 
-- **碰撞检查覆盖范围有限**：吸盘圆柱通道碰撞检查只看接触点外法向 10–100 mm 的深度通道，基于采集帧点云，不包含整臂的运动路径碰撞。
-- **识别成功不保证位姿准确**：WAPR 估计有误差，物体反光或遮挡时误差更大；识别通过只代表流程完整，不代表可以直接执行吸取。
+- **碰撞检查覆盖范围有限**：夹爪接近通道只看接触点外法向 10–100 mm、直径为张开夹爪跨度的深度通道，基于采集帧点云；手指在接触面以下、物体两侧的空间和整臂运动路径都不检查。
+- **闭合方向只看网格几何**：取指深范围内跨度最小的方向，不考虑摩擦、重心和抓取稳定性；需要特定抓法的物体以后应改用专门的夹爪抓取标注。
+- **识别成功不保证位姿准确**：WAPR 估计有误差，物体反光或遮挡时误差更大；识别通过只代表流程完整，不代表可以直接执行抓取。
 - **IK 耗时未实测**：逐候选串行调用 `/<arm>/solve_ik`，候选数多时可能接近 `timeout_sec`；若实测超出可接受范围，可考虑在驱动里加批量 IK 服务。

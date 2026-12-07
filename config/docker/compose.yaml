@@ -375,7 +375,7 @@ services:
       - config_file:=${POLICY_BRIDGE_CONFIG_FILE:-/opt/rm65_ws/config/ros/policy_bridge.yaml}
       - active_side:=${POLICY_BRIDGE_ACTIVE_SIDE:-left}
 
-  # 6D pose perception: serves /pose6d_perception/detect_suction_target for the DetectPose6dTarget
+  # 6D pose perception: serves /pose6d_perception/detect_grasp_target (parallel gripper) for the DetectPose6dTarget
   # leaf. Needs the wrist RGB-D topics, hand-eye values in config/ros/camera_extrinsics.yaml, and the
   # YOLO/SAM2/WAPR GPU services on 127.0.0.1:8093/8094/8092 (separate repositories, not started here).
   # Opt-in: docker compose --profile pose6d up -d pose6d_perception

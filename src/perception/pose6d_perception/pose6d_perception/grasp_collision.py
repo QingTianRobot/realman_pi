@@ -1,4 +1,8 @@
-"""Full-resolution depth evidence in the 10–40 mm normal-aligned suction corridor.
+"""Full-resolution depth evidence in the normal-aligned gripper approach corridor.
+
+The corridor is a cylinder along the outward surface normal, start_distance_m..end_distance_m above the
+contact, whose diameter is the open gripper's span (opening plus both fingers). The fingers' path below
+the contact surface, beside the object, is not checked.
 
 Only the projected cylinder ROI is backprojected. No path sampling, scene-wide
 point cloud, spatial index, robot state or GPU is needed.
@@ -21,23 +25,23 @@ DEFAULTS = {
     "minimum_observed_fraction": .8,
     "maximum_roi_pixels": 100000,
 }
-COLLISION_MESSAGE = "吸取路径上有物体"
+COLLISION_MESSAGE = "抓取接近路径上有物体"
 
 
-def _settings(config, suction):
+def _settings(config, corridor):
     settings = {**DEFAULTS, **(config or {})}
     start = float(settings["start_distance_m"])
     end = float(settings["end_distance_m"])
     depth_tolerance = float(settings["depth_tolerance_m"])
-    diameter = float(suction["cup_diameter_m"])
+    diameter = float(corridor["diameter_m"])
     coverage = float(settings["minimum_observed_fraction"])
     if (not np.isfinite([start, end, depth_tolerance, diameter, coverage]).all()
             or not 0 <= start < end or not 0 <= depth_tolerance < end - start
             or diameter <= 0 or not 0 < coverage <= 1):
-        raise ValueError("invalid suction collision dimensions or coverage")
+        raise ValueError("invalid grasp collision dimensions or coverage")
     for key in ("minimum_cluster_pixels", "maximum_roi_pixels"):
         if type(settings[key]) is not int or settings[key] < 1:
-            raise ValueError(f"invalid suction collision {key}")
+            raise ValueError(f"invalid grasp collision {key}")
     return settings, start, end, depth_tolerance, diameter
 
 
@@ -68,8 +72,8 @@ def _ray_intervals(rays, center, normal, radius, length):
     return intersects, far
 
 
-def _evaluate(obs, contact, suction, config):
-    settings, start_distance, end_distance, depth_tolerance, diameter = _settings(config, suction)
+def _evaluate(obs, contact, corridor, config):
+    settings, start_distance, end_distance, depth_tolerance, diameter = _settings(config, corridor)
     length = end_distance - start_distance
     radius = diameter / 2
     pose = rigid(contact)
@@ -143,7 +147,7 @@ def _evaluate(obs, contact, suction, config):
     return {**result, "status": "clear", "reason": None}
 
 
-def check_suction_path(obs, contact, analytic_ik=None, suction=None, config=None):
+def check_grasp_path(obs, contact, analytic_ik=None, corridor=None, config=None):
     """Check the depth corridor, optionally retaining the legacy IK gate.
 
     The geometric test itself does not require IK. Screening pipelines that
@@ -155,7 +159,7 @@ def check_suction_path(obs, contact, analytic_ik=None, suction=None, config=None
         return {"status": "skipped", "reason": "NO_CONFIRMED_ANALYTIC_IK", "elapsed_ms": 0.0}
     started = time.perf_counter_ns()
     try:
-        result = _evaluate(obs, contact, suction, config)
+        result = _evaluate(obs, contact, corridor, config)
     except (KeyError, TypeError, ValueError, IndexError, np.linalg.LinAlgError):
         result = {"status": "unknown", "reason": "INVALID_COLLISION_INPUT"}
     result["elapsed_ms"] = (time.perf_counter_ns() - started) / 1e6

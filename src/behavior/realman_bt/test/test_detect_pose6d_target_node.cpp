@@ -31,8 +31,8 @@ struct Fixture {
     result.port_values = {{"arm_id", "r"}, {"object_id", ""}, {"dry_run", dry_run ? "true" : "false"},
                           {"timeout_sec", timeout}};
     result.port_remap = {{"prepare_pose", "prepare_pose"}, {"prepare_joint_degrees", "prepare_joints"},
-                         {"contact_pose", "contact_pose"}, {"contact_joint_degrees", "contact_joints"},
-                         {"reason", "detect_reason"}};
+                         {"grasp_pose", "grasp_pose"}, {"grasp_joint_degrees", "grasp_joints"},
+                         {"grasp_width_m", "grasp_width"}, {"reason", "detect_reason"}};
     return result;
   }
   std::string read(const std::string& key) { return blackboard->get<std::string>(key).value_or("<unset>"); }
@@ -101,7 +101,7 @@ int main(int argc, char** argv) {
     Fixture f;
     Node node("dry", f.config(ros_node.get(), true));
     assert(node.executeTick() == bt_core::NodeStatus::SUCCESS);
-    assert(f.read("prepare_pose").empty() && f.read("contact_joints").empty());
+    assert(f.read("prepare_pose").empty() && f.read("grasp_joints").empty());
   }
 
   // No server: waits until timeout_sec, then FAILURE with vision_failed.
@@ -175,7 +175,7 @@ int main(int argc, char** argv) {
           if (state.mode == 4) {
             // A SUCCEEDED result whose reason is a server-side refusal, not vision.
             result->reason = "tool_mismatch";
-            result->message = "active tool is tcpgrip";
+            result->message = "active tool is tcpother";
           } else if (state.mode == 1) {
             result->reason = "no_candidate";
             result->message = "nothing reachable";
@@ -184,9 +184,10 @@ int main(int argc, char** argv) {
             result->prepare_position_m = {0.1, 0.2, 0.3};
             result->prepare_quaternion_wxyz = {1, 0, 0, 0};
             result->prepare_joint_degrees = {1, 2, 3, 4, 5, 6};
-            result->contact_position_m = {0.1, 0.2, 0.25};
-            result->contact_quaternion_wxyz = {0, 1, 0, 0};
-            result->contact_joint_degrees = {6, 5, 4, 3, 2, 1};
+            result->grasp_position_m = {0.1, 0.2, 0.25};
+            result->grasp_quaternion_wxyz = {0, 1, 0, 0};
+            result->grasp_joint_degrees = {6, 5, 4, 3, 2, 1};
+            result->object_width_m = 0.031;
           }
           state.busy = false;
           handle->succeed(result);
@@ -201,8 +202,9 @@ int main(int argc, char** argv) {
     assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::SUCCESS);
     assert(f.read("prepare_pose") == "0.1,0.2,0.3,1,0,0,0");
     assert(f.read("prepare_joints") == "1,2,3,4,5,6");
-    assert(f.read("contact_pose") == "0.1,0.2,0.25,0,1,0,0");
-    assert(f.read("contact_joints") == "6,5,4,3,2,1");
+    assert(f.read("grasp_pose") == "0.1,0.2,0.25,0,1,0,0");
+    assert(f.read("grasp_joints") == "6,5,4,3,2,1");
+    assert(f.read("grasp_width") == "0.031");
     assert(f.read("detect_reason") == "ok");
   }
 
@@ -230,7 +232,7 @@ int main(int argc, char** argv) {
     assert(f.read("detect_reason") == "tool_mismatch");
     assert(f.read("prepare_pose").empty());
     assert(f.read(realman_bt::kPolicyFailureReasonKey).find("tool_mismatch") != std::string::npos);
-    assert(f.read(realman_bt::kPolicyFailureReasonKey).find("tcpgrip") != std::string::npos);
+    assert(f.read(realman_bt::kPolicyFailureReasonKey).find("tcpother") != std::string::npos);
   }
 
   // Timeout: the leaf cancels the goal and fails.

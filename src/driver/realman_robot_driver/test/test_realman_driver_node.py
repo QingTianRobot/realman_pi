@@ -104,7 +104,7 @@ def _controller_tool(name: str):
     if name == "tcpgrip":
         return SimpleNamespace(
             controller_name=name,
-            xyz_m=(0.0, 0.0, 0.120),
+            xyz_m=(0.0, 0.0, 0.250),
             quaternion_wxyz=(1.0, 0.0, 0.0, 0.0),
             payload_kg=0.80,
             center_of_mass_m=(0.0, 0.0, 0.060),

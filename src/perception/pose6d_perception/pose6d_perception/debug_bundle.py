@@ -1,8 +1,8 @@
 """Write one detection's intermediate results as a browsable bundle (pure numpy/cv2, no rclpy).
 
 A bundle is ``<root>/<run_id>/`` with ``report.json`` plus, when a frame was captured, ``rgb.jpg``,
-``yolo.jpg`` (YOLO boxes), ``sam.jpg`` (SAM2 masks), ``pose.jpg`` (WAPR object axes and the suction
-contact / prepare points) and ``depth.jpg``. The :8765 /pose6d.html page lists and shows them.
+``yolo.jpg`` (YOLO boxes), ``sam.jpg`` (SAM2 masks), ``pose.jpg`` (WAPR object axes, the gripper
+grasp / prepare points and the jaw line) and ``depth.jpg``. The :8765 /pose6d.html page lists and shows them.
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ def _instance_rows(trace: dict) -> list[dict]:
     for index, (instance_id, item) in enumerate(instances.items()):
         pose = poses.get(instance_id, {})
         verdict = verdicts.get(instance_id, {})
-        rejections = verdict.get("suction_screening_rejections") or []
+        rejections = verdict.get("grasp_screening_rejections") or []
         rows.append({
             "instance_id": instance_id,
             "colour_index": index % len(PALETTE),
@@ -123,10 +123,12 @@ def build_report(run: dict, trace: dict, outcome: Any) -> dict:
             "instance_id": str(item.get("instance_id")),
             "grasp_id": best.get("grasp_id"),
             "roll_degrees": best.get("roll_degrees"),
-            "contact_z_base_m": best.get("suction_contact_z_base_m"),
+            "contact_z_base_m": best.get("contact_z_base_m"),
+            "object_width_m": best.get("object_width_m"),
+            "closing_direction_camera": best.get("closing_direction_camera"),
             "joint_travel_score_deg": best.get("joint_travel_score_deg"),
             "T_camera_contact": best.get("T_camera_contact"),
-            "T_camera_suction_tcp": best.get("T_camera_suction_tcp"),
+            "T_camera_grasp_tcp": best.get("T_camera_grasp_tcp"),
             "T_camera_prepare_tcp": best.get("T_camera_prepare_tcp"),
         }
     frame = trace.get("frame")
@@ -191,14 +193,14 @@ def render_images(trace: dict, report: dict) -> dict[str, np.ndarray]:
         length = 0.04 if item.get("pose_reliable") else 0.02
         _axes(cv2, pose, K, T, length, 3 if item.get("pose_reliable") else 1)
     grasp = report.get("grasp")
-    for instance_id, candidates in (trace.get("candidates") or {}).items():
+    for candidates in (trace.get("candidates") or {}).values():
         for candidate in candidates:
             point = candidate.get("T_camera_contact")
             projected = _project(K, np.asarray(point, dtype=np.float64)[:3, 3]) if point is not None else None
             if projected:
                 cv2.circle(pose, projected[0], 3, (200, 200, 200), -1, cv2.LINE_AA)
     if grasp:
-        contact = _project(K, np.asarray(grasp["T_camera_suction_tcp"], dtype=np.float64)[:3, 3]) if grasp.get("T_camera_suction_tcp") else None
+        contact = _project(K, np.asarray(grasp["T_camera_grasp_tcp"], dtype=np.float64)[:3, 3]) if grasp.get("T_camera_grasp_tcp") else None
         prepare = _project(K, np.asarray(grasp["T_camera_prepare_tcp"], dtype=np.float64)[:3, 3]) if grasp.get("T_camera_prepare_tcp") else None
         if contact and prepare:
             cv2.arrowedLine(pose, prepare[0], contact[0], (0, 255, 255), 2, cv2.LINE_AA, tipLength=0.25)
@@ -207,9 +209,17 @@ def render_images(trace: dict, report: dict) -> dict[str, np.ndarray]:
             _label(cv2, pose, "prepare", (prepare[0][0] + 8, prepare[0][1]), (0, 255, 255))
         if contact:
             cv2.circle(pose, contact[0], 7, (0, 0, 255), -1, cv2.LINE_AA)
-            _label(cv2, pose, f"contact {grasp.get('grasp_id')}", (contact[0][0] + 8, contact[0][1] + 16), (0, 200, 255))
-        if grasp.get("T_camera_suction_tcp"):
-            _axes(cv2, pose, K, grasp["T_camera_suction_tcp"], 0.03, 2)
+            _label(cv2, pose, f"grasp {grasp.get('grasp_id')}", (contact[0][0] + 8, contact[0][1] + 16), (0, 200, 255))
+        if grasp.get("T_camera_grasp_tcp") and grasp.get("closing_direction_camera") and grasp.get("object_width_m"):
+            centre = np.asarray(grasp["T_camera_grasp_tcp"], dtype=np.float64)[:3, 3]
+            half = 0.5 * float(grasp["object_width_m"]) * np.asarray(grasp["closing_direction_camera"], dtype=np.float64)
+            jaws = [_project(K, centre + sign * half) for sign in (-1.0, 1.0)]
+            if all(jaws):
+                cv2.line(pose, jaws[0][0], jaws[1][0], (255, 0, 255), 2, cv2.LINE_AA)
+                for jaw in jaws:
+                    cv2.circle(pose, jaw[0], 4, (255, 0, 255), -1, cv2.LINE_AA)
+        if grasp.get("T_camera_grasp_tcp"):
+            _axes(cv2, pose, K, grasp["T_camera_grasp_tcp"], 0.03, 2)
     images["pose.jpg"] = pose
 
     depth = np.asarray(frame.get("depth_m"), dtype=np.float32) if frame.get("depth_m") is not None else None

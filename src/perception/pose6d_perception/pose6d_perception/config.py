@@ -11,7 +11,7 @@ import numpy as np
 import yaml
 
 from .frames import from_pose, transform
-from .suction_screening import validate_suction_selection_config
+from .grasp_screening import validate_gripper_config, validate_grasp_selection_config
 
 CALIBRATION_KEYS = ("calibration_id", "intrinsics_sha256", "T_flange_color")
 
@@ -59,6 +59,7 @@ class Settings:
     tool_name: str
     T_flange_tcp: np.ndarray
     selection: dict
+    gripper: dict
     joint_limits_degrees: tuple
 
 
@@ -83,6 +84,29 @@ def _calibration(profile: dict, extrinsics: dict):
         return calibration, f"hand-eye T_flange_color is invalid: {error}", None
 
 
+def read_obj_vertices(path: Path, scale: float) -> np.ndarray:
+    """Return the ``v`` lines of a Wavefront OBJ as an N x 3 array in metres."""
+    vertices = []
+    for line in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("v "):
+            parts = line.split()
+            vertices.append([float(parts[1]), float(parts[2]), float(parts[3])])
+    array = np.asarray(vertices, dtype=np.float64).reshape(-1, 3) * scale
+    if len(array) < 3 or not np.isfinite(array).all():
+        raise ValueError(f"mesh {path} has fewer than three finite vertices")
+    return array
+
+
+def _check_annotation_on_mesh(object_id: str, annotation: dict, vertices: np.ndarray) -> None:
+    """Annotation centres must lie on the mesh (within 5 mm of its bounding box): catches a mesh in mm."""
+    low, high = vertices.min(axis=0) - 0.005, vertices.max(axis=0) + 0.005
+    for grasp in annotation.get("grasps", []):
+        center = np.asarray((grasp.get("contact_region") or {}).get("center_obj", []), dtype=np.float64)
+        if center.shape == (3,) and (np.any(center < low) or np.any(center > high)):
+            raise ValueError(f"annotation {grasp.get('grasp_id')} of {object_id} lies outside its mesh "
+                             f"bounding box; check mesh_scale_to_m")
+
+
 def _models(raw: dict, model_root: Path) -> dict:
     configured = raw.get("models")
     if not isinstance(configured, dict) or not configured:
@@ -95,14 +119,20 @@ def _models(raw: dict, model_root: Path) -> dict:
         mesh_path = mesh_dir / spec["mesh_file"]
         if not mesh_path.is_file():
             raise ValueError(f"mesh for {object_id} does not exist: {mesh_path}")
+        scale = spec.get("mesh_scale_to_m", 1.0)
+        if type(scale) not in (int, float) or not math.isfinite(scale) or scale <= 0:
+            raise ValueError(f"model {object_id} mesh_scale_to_m must be a positive number")
+        vertices = read_obj_vertices(mesh_path, float(scale))
         annotation = None
         if spec.get("annotation_file"):
             annotation = json.loads((mesh_dir / spec["annotation_file"]).read_text(encoding="utf-8"))
             if (annotation.get("object_id") != spec.get("annotation_object_id", object_id)
                     or annotation.get("normal_convention") != "outward_surface"):
-                raise ValueError(f"suction annotation identity or normal convention mismatch for {object_id}")
+                raise ValueError(f"grasp annotation identity or normal convention mismatch for {object_id}")
+            _check_annotation_on_mesh(object_id, annotation, vertices)
         models[object_id] = {"label": spec.get("label", object_id), "annotation": annotation,
-                             "suction_enabled": spec.get("suction_enabled", True) is True,
+                             "vertices_obj": vertices,
+                             "grasp_enabled": spec.get("grasp_enabled", True) is True,
                              "model_sha256": hashlib.sha256(mesh_path.read_bytes()).hexdigest()}
     return models
 
@@ -143,11 +173,11 @@ def load_settings(root: Path, model_root: Path | None = None) -> Settings:
     if limits.shape != (2, 6) or not np.isfinite(limits).all() or np.any(limits[0] >= limits[1]):
         raise ValueError("ik.joint_limits_degrees must be [[min x6], [max x6]] with min < max")
 
-    target = raw.get("suction_target", {})
+    target = raw.get("grasp_target", {})
     coordinates = read_yaml(root / "ros/realman_coordinates.yaml")["robots"][profile["arm"]]
     tool_name = target.get("tool_name")
     if tool_name not in coordinates.get("tools", {}):
-        raise ValueError(f"suction_target.tool_name {tool_name} is not a registered tool of arm {profile['arm']}")
+        raise ValueError(f"grasp_target.tool_name {tool_name} is not a registered tool of arm {profile['arm']}")
     tool_pose = coordinates["tools"][tool_name]["pose"]
 
     calibration, problem, T_flange_color = _calibration(profile, read_yaml(root / "ros/camera_extrinsics.yaml"))
@@ -157,5 +187,6 @@ def load_settings(root: Path, model_root: Path | None = None) -> Settings:
     return Settings(raw=raw, profile=profile, calibration=calibration, calibration_problem=problem,
                     T_flange_color=T_flange_color, models=models, default_object_id=raw["default_object_id"],
                     tool_name=tool_name, T_flange_tcp=from_pose(tool_pose["xyz_m"], tool_pose["quaternion_wxyz"]),
-                    selection=validate_suction_selection_config(raw.get("suction_selection", {})),
+                    selection=validate_grasp_selection_config(raw.get("grasp_selection", {})),
+                    gripper=validate_gripper_config(raw.get("gripper")),
                     joint_limits_degrees=(limits[0].tolist(), limits[1].tolist()))

@@ -50,7 +50,7 @@ for (const arm of ["l", "m", "r"]) {
   await emit({
     type: "coordinate_state", arm, motion_allowed: true, preferred_reference_type: 1, preferred_reference_name: "cell",
     preferred_reference: { type: 1, name: "cell", frame_id: `${arm}/work/cell` },
-    tool: { ...frame("tcpgrip"), type: 2, xyz_m: [0, 0, 0.12], quaternion_wxyz: [1, 0, 0, 0], payload_kg: 0.8, center_of_mass_m: [0, 0, 0.06] },
+    tool: { ...frame("tcpgrip"), type: 2, xyz_m: [0, 0, 0.25], quaternion_wxyz: [1, 0, 0, 0], payload_kg: 0.8, center_of_mass_m: [0, 0, 0.06] },
     work: { ...frame("cell"), xyz_m: [0, 0, 0], quaternion_wxyz: [1, 0, 0, 0] },
     current_tool: "tcpgrip", current_work: "cell", expected_tool: "tcpgrip", expected_work: "cell",
     matched: true, tool_matched: true, work_matched: true, api2_status: 0, message: "ok",

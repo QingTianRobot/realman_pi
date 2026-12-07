@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from pose6d_perception.geometry import angle_to_vertical_down_degrees, configured_transform, rigid, suction_pose, tcp_target
+from pose6d_perception.geometry import angle_to_vertical_down_degrees, configured_transform, rigid, surface_contact_pose, tcp_target
 from pose6d_perception.observation import ObservationStore
 from pose6d_perception.scoring import assess_prepare_pose
 
@@ -9,7 +9,7 @@ from pose6d_perception.scoring import assess_prepare_pose
 def test_contact_transform_and_signed_distance():
     T = np.array([[0, -1, 0, .1], [1, 0, 0, .2], [0, 0, 1, .3], [0, 0, 0, 1.]])
     region = {"center_obj": [.01, 0, 0], "normal_obj": [1, 0, 0], "tangent_ref_obj": [0, 1, 0]}
-    contact, normal = suction_pose(T, region)
+    contact, normal = surface_contact_pose(T, region)
     np.testing.assert_allclose(contact[:3, 3], [.1, .21, .3])
     np.testing.assert_allclose(normal, [0, 1, 0])
     offset = np.eye(4)
@@ -39,22 +39,22 @@ def test_prepare_score_measures_directed_angle_to_vertical_down():
 
 
 def test_prepare_assessment_keeps_angle_and_checks_workspace_envelope():
-    config = {"workspace_m": [[-1, -1, -1], [1, 1, 1]], "T_contact_tcp": np.eye(4).tolist(),
+    config = {"workspace_m": [[-1, -1, -1], [1, 1, 1]], "T_grasp_tcp": np.eye(4).tolist(),
               "collision_margin_m": .001}
-    suction = {"body_radius_m": .01, "body_length_m": .02}
+    envelope = {"body_radius_m": .01, "body_length_m": .02}
     pose = np.diag([1., -1., -1., 1.])
-    assess = assess_prepare_pose(np.eye(4), pose, pose, config, suction)
+    assess = assess_prepare_pose(np.eye(4), pose, pose, config, envelope)
     assert assess["vertical_down_angle_deg"] == pytest.approx(0)
     assert assess["workspace_valid"] is True
     assert assess["workspace_reason"] is None
 
     outside = pose.copy(); outside[0, 3] = .995
-    assess = assess_prepare_pose(np.eye(4), outside, outside, config, suction)
+    assess = assess_prepare_pose(np.eye(4), outside, outside, config, envelope)
     assert assess["vertical_down_angle_deg"] == pytest.approx(0)
     assert assess["workspace_valid"] is False
     assert "超出 workspace" in assess["workspace_reason"]
 
-    assess = assess_prepare_pose(None, pose, pose, config, suction)
+    assess = assess_prepare_pose(None, pose, pose, config, envelope)
     assert assess["vertical_down_angle_deg"] is None
     assert assess["workspace_valid"] is None
     assert "BASE-相机" in assess["workspace_reason"]
@@ -64,7 +64,7 @@ def test_reject_invalid_geometry():
     with pytest.raises(ValueError):
         rigid(np.diag([-1, 1, 1, 1]))
     with pytest.raises(ValueError):
-        suction_pose(np.eye(4), {"center_obj": [0, 0, 0], "normal_obj": [1, 0, 0], "tangent_ref_obj": [1, 0, 0]})
+        surface_contact_pose(np.eye(4), {"center_obj": [0, 0, 0], "normal_obj": [1, 0, 0], "tangent_ref_obj": [1, 0, 0]})
 
 
 def test_observation_freezes_data_and_rejects_stale_result():

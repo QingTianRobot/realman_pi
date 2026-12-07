@@ -11,15 +11,19 @@ from pose6d_perception.config import load_settings, read_yaml
 REPO_CONFIG = Path(__file__).resolve().parents[4] / "config"
 
 
+# A 30 x 60 x 20 mm box in metres; the annotated top face is z = 0.01.
+MESH = "".join(f"v {x} {y} {z}\n" for x in (-.015, .015) for y in (-.03, .03) for z in (-.01, .01)).encode()
+
+
 def write_models(root: Path):
     mesh_dir = root / "eu_plug"
     mesh_dir.mkdir(parents=True)
-    (mesh_dir / "mesh.obj").write_bytes(b"v 0 0 0\n")
+    (mesh_dir / "mesh.obj").write_bytes(MESH)
     (mesh_dir / "grasps.json").write_text(json.dumps({
         "object_id": "eu_plug", "normal_convention": "outward_surface",
         "grasps": [{"grasp_id": "top", "status": "reliable", "contact_region": {
             "center_obj": [0, 0, .01], "normal_obj": [0, 0, 1], "tangent_ref_obj": [1, 0, 0], "radius_m": .004}}]}))
-    return hashlib.sha256(b"v 0 0 0\n").hexdigest()
+    return hashlib.sha256(MESH).hexdigest()
 
 
 def config_tree(tmp_path, *, calibration=None, mutate=None):
@@ -33,7 +37,7 @@ def config_tree(tmp_path, *, calibration=None, mutate=None):
     (root / "ros/camera_extrinsics.yaml").write_text(yaml.safe_dump(extrinsics))
     settings = yaml.safe_load((root / "ros/pose6d_perception.yaml").read_text())
     settings["models"] = {"eu_plug": {"label": "plug", "mesh_dir": "eu_plug", "mesh_file": "mesh.obj",
-                                      "annotation_file": "grasps.json", "suction_enabled": True}}
+                                      "annotation_file": "grasps.json", "grasp_enabled": True}}
     settings["default_object_id"] = "eu_plug"
     if mutate:
         mutate(settings)
@@ -45,11 +49,15 @@ def config_tree(tmp_path, *, calibration=None, mutate=None):
 
 def test_repo_config_has_the_documented_sections():
     settings = read_yaml(REPO_CONFIG / "ros/pose6d_perception.yaml")
-    for key in ("default_profile", "profiles", "capture", "vision", "wapr_reliability", "suction_selection",
-                "suction_collision", "suction", "suction_target", "ik", "models", "default_object_id"):
+    for key in ("default_profile", "profiles", "capture", "vision", "wapr_reliability", "grasp_selection",
+                "grasp_collision", "gripper", "grasp_target", "ik", "models", "default_object_id"):
         assert key in settings, key
-    tools = read_yaml(REPO_CONFIG / "ros/realman_coordinates.yaml")["robots"]["r"]["tools"]
-    assert "tcpsuck" in tools
+    assert settings["grasp_target"]["tool_name"] == "tcpgrip"
+    robots = read_yaml(REPO_CONFIG / "ros/realman_coordinates.yaml")["robots"]
+    for arm, robot in robots.items():
+        assert robot["default_tool"] == "tcpgrip", arm
+        assert robot["tools"]["tcpgrip"]["pose"]["xyz_m"] == [0.0, 0.0, 0.25], arm
+        assert "tcpsuck" not in robot["tools"], arm
 
 
 def test_loads_models_profile_and_tool(tmp_path):
@@ -58,8 +66,10 @@ def test_loads_models_profile_and_tool(tmp_path):
     assert settings.profile["name"] == "right_wrist" and settings.profile["arm"] == "r"
     assert settings.models["eu_plug"]["model_sha256"] == digest
     assert settings.models["eu_plug"]["annotation"]["grasps"][0]["grasp_id"] == "top"
-    assert settings.tool_name == "tcpsuck"
-    assert settings.T_flange_tcp.shape == (4, 4)
+    assert settings.tool_name == "tcpgrip"
+    assert np.allclose(settings.T_flange_tcp[:3, 3], [0, 0, .25])
+    assert settings.models["eu_plug"]["vertices_obj"].shape == (8, 3)
+    assert settings.gripper["closing_axis"] == "y"
     minimum, maximum = settings.joint_limits_degrees
     assert len(minimum) == len(maximum) == 6 and all(a < b for a, b in zip(minimum, maximum))
 
@@ -82,7 +92,10 @@ def test_complete_extrinsics_are_accepted(tmp_path):
 
 @pytest.mark.parametrize("mutate, message", [
     (lambda s: s.update(default_object_id="missing"), "default_object_id"),
-    (lambda s: s["suction_target"].update(tool_name="nope"), "tool"),
+    (lambda s: s["grasp_target"].update(tool_name="nope"), "tool"),
+    (lambda s: s["gripper"].update(closing_axis="z"), "closing_axis"),
+    (lambda s: s["gripper"].update(max_opening_m=0), "max_opening_m"),
+    (lambda s: s["models"]["eu_plug"].update(mesh_scale_to_m=0.001), "bounding box"),
     (lambda s: s["ik"].update(joint_limits_degrees=[[0] * 6, [0] * 6]), "joint_limits_degrees"),
     (lambda s: s["vision"].update(max_detections=0), "max_detections"),
 ])

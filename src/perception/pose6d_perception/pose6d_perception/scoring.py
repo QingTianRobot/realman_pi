@@ -7,7 +7,7 @@ from .path import screen_workspace
 
 
 def assess_prepare_pose(T_base_camera, T_camera_prepare_contact, T_camera_prepare_tcp,
-                        motion_config, suction):
+                        motion_config, envelope):
     """Return a directional vertical score and the prepare pose's workspace status."""
     result = {"vertical_down_angle_deg": None, "workspace_valid": None, "workspace_reason": None}
     if T_base_camera is None:
@@ -32,18 +32,18 @@ def assess_prepare_pose(T_base_camera, T_camera_prepare_contact, T_camera_prepar
     try:
         bounds = np.asarray(motion_config["workspace_m"], dtype=np.float64)
         margin = float(motion_config["collision_margin_m"])
-        body_radius = float(suction["body_radius_m"])
-        body_length = float(suction["body_length_m"])
+        body_radius = float(envelope["body_radius_m"])
+        body_length = float(envelope["body_length_m"])
         if (bounds.shape != (2, 3) or not np.isfinite(bounds).all() or not np.all(bounds[0] < bounds[1])
                 or not np.isfinite([margin, body_radius, body_length]).all()
                 or margin < 0 or body_radius <= 0 or body_length <= 0):
-            raise ValueError("invalid workspace or suction envelope")
+            raise ValueError("invalid workspace or gripper envelope")
         prepare_tcp = base_camera @ rigid(T_camera_prepare_tcp)
-        screen_workspace([prepare_tcp], motion_config, suction)
+        screen_workspace([prepare_tcp], motion_config, envelope)
     except ValueError as exc:
         if "exceeds configured workspace" in str(exc):
             result["workspace_valid"] = False
-            result["workspace_reason"] = "准备位 TCP 或吸盘本体超出 workspace"
+            result["workspace_reason"] = "准备位 TCP 或夹爪本体超出 workspace"
         else:
             result["workspace_reason"] = "workspace 检查配置无效"
     except (KeyError, TypeError, IndexError, np.linalg.LinAlgError):

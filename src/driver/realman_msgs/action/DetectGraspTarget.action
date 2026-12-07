@@ -1,0 +1,29 @@
+# One 6D pose detection for a parallel gripper: capture one wrist RGB-D frame, segment, estimate object
+# poses, turn the annotated contact regions into gripper grasps (jaws across the object's narrowest side
+# near the contact) and pick the highest reachable one. Nothing moves.
+# Poses are the gripper TCP (tool tcpgrip, flange +Z 0.25 m) in <arm>/base_link, metres, quaternion
+# order w,x,y,z (same as ExecuteMotion).
+string arm_id            # l, m or r; must match the configured camera profile's arm
+string object_id         # empty = default_object_id in config/ros/pose6d_perception.yaml
+float64 timeout_sec      # whole detection budget, > 0
+---
+# ok | no_object | no_candidate | vision_failed | calibration_unavailable | capture_failed |
+# tool_mismatch | ik_unavailable | invalid_goal | canceled
+string reason
+string message
+string observation_id
+string instance_id
+string grasp_id                      # annotated contact region the grasp was built from
+float64 score            # WAPR within-group score; a ranking, not a probability
+float64[16] t_base_object            # row-major 4x4
+float64[3] prepare_position_m        # gripper TCP prepare_distance_m out along the outward normal
+float64[4] prepare_quaternion_wxyz
+float64[6] prepare_joint_degrees     # /solve_ik solution seeded from the capture-time joints
+float64[3] grasp_position_m          # gripper TCP at the grasp, grasp_depth_m below the contact surface
+float64[4] grasp_quaternion_wxyz
+float64[6] grasp_joint_degrees
+float64 object_width_m               # mesh width between the jaws within finger depth (opening needed)
+int32 candidate_count                # instances with a screened, reachable grasp candidate
+int32 instance_count                 # segmented instances with enough valid depth
+---
+string stage             # capture | segment | pose | screen | select

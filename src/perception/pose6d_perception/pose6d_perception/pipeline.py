@@ -1,4 +1,4 @@
-"""One detection: segment, estimate poses, screen suction regions and pick the target (pure, no rclpy)."""
+"""One detection: segment, estimate poses, screen gripper grasps and pick the target (pure, no rclpy)."""
 
 from dataclasses import dataclass, field
 
@@ -6,8 +6,8 @@ import numpy as np
 
 from .frames import to_pose
 from .observation import ObservationStore
-from .selection import batch_rejection_summary, select_highest_suction_candidate
-from .suction_screening import classify_wapr_results, screen_suction_grasps
+from .grasp_screening import classify_wapr_results, screen_gripper_grasps
+from .selection import batch_rejection_summary, select_highest_grasp_candidate
 from .vision import VisionError
 
 REASONS = ("ok", "no_object", "no_candidate", "vision_failed", "calibration_unavailable", "capture_failed",
@@ -24,15 +24,16 @@ class DetectionOutcome:
     message: str
     observation_id: str = ""
     instance_id: str = ""
-    suction_grasp_id: str = ""
+    grasp_id: str = ""
     score: float = 0.0
     t_base_object: list = field(default_factory=lambda: [0.0] * 16)
     prepare_position_m: list = field(default_factory=lambda: [0.0] * 3)
     prepare_quaternion_wxyz: list = field(default_factory=lambda: [1.0, 0.0, 0.0, 0.0])
     prepare_joint_degrees: list = field(default_factory=lambda: [0.0] * 6)
-    contact_position_m: list = field(default_factory=lambda: [0.0] * 3)
-    contact_quaternion_wxyz: list = field(default_factory=lambda: [1.0, 0.0, 0.0, 0.0])
-    contact_joint_degrees: list = field(default_factory=lambda: [0.0] * 6)
+    grasp_position_m: list = field(default_factory=lambda: [0.0] * 3)
+    grasp_quaternion_wxyz: list = field(default_factory=lambda: [1.0, 0.0, 0.0, 0.0])
+    grasp_joint_degrees: list = field(default_factory=lambda: [0.0] * 6)
+    object_width_m: float = 0.0
     candidate_count: int = 0
     instance_count: int = 0
 
@@ -40,9 +41,9 @@ class DetectionOutcome:
 def _screen_instance(item, obs, model, settings, ik_port):
     """Return (screened candidates, rejection rows) for one reliable WAPR pose."""
     raw = settings.raw
-    candidates, rejected = screen_suction_grasps(
-        obs, np.asarray(item["pose_camera_object"], dtype=np.float64), model["annotation"],
-        motion_config=raw["suction_target"], suction=raw["suction"], collision_config=raw["suction_collision"],
+    candidates, rejected = screen_gripper_grasps(
+        obs, np.asarray(item["pose_camera_object"], dtype=np.float64), model["annotation"], model["vertices_obj"],
+        motion_config=raw["grasp_target"], gripper=settings.gripper, collision_config=raw["grasp_collision"],
         ik_port=ik_port, T_flange_tcp=settings.T_flange_tcp,
         joint_reference_degrees=np.rad2deg(obs["joint_positions_rad"]).tolist(),
         joint_limits_degrees=settings.joint_limits_degrees, selection_config=settings.selection,
@@ -50,9 +51,9 @@ def _screen_instance(item, obs, model, settings, ik_port):
     base_camera = np.asarray(obs["T_base_camera"], dtype=np.float64)
     kept = []
     for grasp in candidates:
-        if grasp.get("suction_collision", {}).get("status") not in ("clear", "unknown"):
+        if grasp.get("grasp_collision", {}).get("status") not in ("clear", "unknown"):
             continue
-        grasp["suction_contact_z_base_m"] = float((base_camera @ np.asarray(grasp["T_camera_contact"]))[2, 3])
+        grasp["contact_z_base_m"] = float((base_camera @ np.asarray(grasp["T_camera_contact"]))[2, 3])
         kept.append(grasp)
     return kept, rejected
 
@@ -66,7 +67,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
     ``rows`` (per-instance screening verdicts), ``eligible`` and ``selected``.
 
     ``tool_problem`` returns why the controller's active tool cannot be used (or None). It is checked after
-    the poses, right before suction IK screening, so a wrong tool still yields YOLO/SAM/pose results.
+    the poses, right before grasp IK screening, so a wrong tool still yields YOLO/SAM/pose results.
     """
     trace = {} if trace is None else trace
     trace["frame"] = frame
@@ -122,22 +123,22 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                    "reliability_threshold": item.get("reliability_threshold")}
             if item.get("status") == "ok" and item.get("pose_reliable") is True:
                 if model["annotation"] is None:
-                    row.update(selection_status="unavailable", selection_reason="SUCTION_ANNOTATION_UNAVAILABLE")
-                elif not model["suction_enabled"]:
-                    row.update(selection_status="unavailable", selection_reason="SUCTION_DISABLED_FOR_MODEL")
+                    row.update(selection_status="unavailable", selection_reason="GRASP_ANNOTATION_UNAVAILABLE")
+                elif not model["grasp_enabled"]:
+                    row.update(selection_status="unavailable", selection_reason="GRASP_DISABLED_FOR_MODEL")
                 else:
                     check_cancel()
                     candidates, rejected = _screen_instance(item, obs, model, settings, ik_port)
-                    best = select_highest_suction_candidate(candidates)
+                    best = select_highest_grasp_candidate(candidates)
                     trace.setdefault("candidates", {})[str(item.get("instance_id"))] = candidates
                     if best is not None:
                         eligible.append((item, best))
-                        row.update(selection_status="eligible", suction_ready=True)
+                        row.update(selection_status="eligible", grasp_ready=True)
                     else:
                         reasons = [r.get("reason") for r in rejected]
-                        if "SUCTION_CHECK_UNAVAILABLE" in reasons:
-                            unavailable.append(next(r for r in rejected if r.get("reason") == "SUCTION_CHECK_UNAVAILABLE"))
-                        row.update(selection_status="no_candidate", suction_screening_rejections=rejected)
+                        if "GRASP_CHECK_UNAVAILABLE" in reasons:
+                            unavailable.append(next(r for r in rejected if r.get("reason") == "GRASP_CHECK_UNAVAILABLE"))
+                        row.update(selection_status="no_candidate", grasp_screening_rejections=rejected)
             rows.append(row)
         trace["rows"] = rows
         trace["eligible"] = eligible
@@ -147,12 +148,12 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
         if not eligible:
             if unavailable:
                 errors = sorted({e for r in unavailable for e in r.get("check_errors", [])})
-                return DetectionOutcome("ik_unavailable", "suction IK checks could not run: " + "; ".join(errors),
+                return DetectionOutcome("ik_unavailable", "grasp IK checks could not run: " + "; ".join(errors),
                                         observation_id=oid, instance_count=len(usable))
-            detail = ("model has no suction annotation" if model["annotation"] is None
+            detail = ("model has no grasp annotation" if model["annotation"] is None
                       else batch_rejection_summary(rows))
             return DetectionOutcome("no_candidate", detail, observation_id=oid, instance_count=len(usable))
-        item, best = min(eligible, key=lambda pair: (-pair[1]["suction_contact_z_base_m"],
+        item, best = min(eligible, key=lambda pair: (-pair[1]["contact_z_base_m"],
                                                      pair[1]["joint_travel_score_deg"], str(pair[0]["instance_id"])))
         trace["selected"] = (item, best)
         return _outcome(oid, item, best, obs, len(usable), len(eligible))
@@ -167,15 +168,16 @@ def _floats(values) -> list:
 def _outcome(oid, item, best, obs, instance_count, candidate_count) -> DetectionOutcome:
     base_camera = np.asarray(obs["T_base_camera"], dtype=np.float64)
     prepare_position, prepare_quaternion = to_pose(base_camera @ np.asarray(best["T_camera_prepare_tcp"]))
-    contact_position, contact_quaternion = to_pose(base_camera @ np.asarray(best["T_camera_suction_tcp"]))
+    grasp_position, grasp_quaternion = to_pose(base_camera @ np.asarray(best["T_camera_grasp_tcp"]))
     base_object = base_camera @ np.asarray(item["pose_camera_object"], dtype=np.float64)
     return DetectionOutcome(
         "ok", f"instance {item['instance_id']} grasp {best['grasp_id']} roll {best['roll_degrees']} deg, "
-              f"contact z {best['suction_contact_z_base_m'] * 1000:.1f} mm in base",
-        observation_id=oid, instance_id=str(item["instance_id"]), suction_grasp_id=str(best["grasp_id"]),
+              f"width {best['object_width_m'] * 1000:.1f} mm, contact z {best['contact_z_base_m'] * 1000:.1f} mm in base",
+        observation_id=oid, instance_id=str(item["instance_id"]), grasp_id=str(best["grasp_id"]),
         score=float(item.get("score", 0.0)), t_base_object=base_object.reshape(-1).tolist(),
         prepare_position_m=_floats(prepare_position), prepare_quaternion_wxyz=_floats(prepare_quaternion),
         prepare_joint_degrees=_floats(best["pregrasp_ik"]["joint_solution_degrees"]),
-        contact_position_m=_floats(contact_position), contact_quaternion_wxyz=_floats(contact_quaternion),
-        contact_joint_degrees=_floats(best["analytic_ik"]["joint_solution_degrees"]),
+        grasp_position_m=_floats(grasp_position), grasp_quaternion_wxyz=_floats(grasp_quaternion),
+        grasp_joint_degrees=_floats(best["grasp_ik"]["joint_solution_degrees"]),
+        object_width_m=float(best["object_width_m"]),
         candidate_count=candidate_count, instance_count=instance_count)

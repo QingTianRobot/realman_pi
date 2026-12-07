@@ -220,7 +220,7 @@ class ObservationStore:
             if item is None or item.get("status") != "ok":
                 raise ValueError("successful batch result is unavailable for this instance")
             if item.get("selection_status") == "deprecated":
-                raise ValueError("WAPR pose is deprecated by suction selection screening")
+                raise ValueError("WAPR pose is deprecated by grasp selection screening")
             segmentation = obs.get("instances", {}).get(instance_id)
             if segmentation is None or segmentation.get("status") != "ok" or segmentation.get("mask") is None:
                 raise ValueError("segmentation instance is unavailable")

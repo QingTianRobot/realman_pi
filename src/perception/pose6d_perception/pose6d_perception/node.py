@@ -20,7 +20,7 @@ from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_msgs.msg import String
 from tf2_ros import Buffer, TransformListener
 
-from realman_msgs.action import DetectSuctionTarget
+from realman_msgs.action import DetectGraspTarget
 from realman_msgs.srv import SolveIk
 
 from .capture import CaptureNotReady, freeze_frame
@@ -31,7 +31,7 @@ from .ik import DriverIkPort
 from .pipeline import Canceled, DetectionOutcome, detect
 from .vision import VisionClient
 
-ACTION_NAME = "~/detect_suction_target"
+ACTION_NAME = "~/detect_grasp_target"
 EVENTS_TOPIC = "~/events"
 
 
@@ -79,7 +79,7 @@ class Pose6dPerceptionNode(Node):
         # Live stage/result events for the :8765 /pose6d.html page (one JSON object per message).
         self.events = self.create_publisher(String, EVENTS_TOPIC, QoSProfile(
             depth=20, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE))
-        self.server = ActionServer(self, DetectSuctionTarget, ACTION_NAME, self._execute,
+        self.server = ActionServer(self, DetectGraspTarget, ACTION_NAME, self._execute,
                                    goal_callback=self._accept, cancel_callback=lambda _: CancelResponse.ACCEPT,
                                    callback_group=ReentrantCallbackGroup())
         self.get_logger().info(
@@ -207,7 +207,7 @@ class Pose6dPerceptionNode(Node):
                     "object_id": trace.get("object_id", goal.object_id), "reason": outcome.reason,
                     "message": outcome.message, "duration_sec": run["duration_sec"],
                     "instance_count": outcome.instance_count, "candidate_count": outcome.candidate_count})
-        result = DetectSuctionTarget.Result()
+        result = DetectGraspTarget.Result()
         for key, value in outcome.__dict__.items():
             setattr(result, key, value)
         if outcome.reason == "canceled" and goal_handle.is_cancel_requested:
@@ -235,7 +235,7 @@ class Pose6dPerceptionNode(Node):
                 raise TimeoutError(f"detection exceeded timeout_sec {goal.timeout_sec}")
 
         def stage(name):
-            feedback = DetectSuctionTarget.Feedback(stage=name)
+            feedback = DetectGraspTarget.Feedback(stage=name)
             goal_handle.publish_feedback(feedback)
             context = self._run_context
             if context is not None:
@@ -253,7 +253,7 @@ class Pose6dPerceptionNode(Node):
         self._goal_ik_service = "unknown"
         try:
             try:
-                # The tool is checked inside detect(), right before suction IK, so perception still runs.
+                # The tool is checked inside detect(), right before grasp IK, so perception still runs.
                 stage("capture")
                 try:
                     frame = self._capture(min(deadline, time.monotonic() + self.settings.raw["capture"]["capture_timeout_sec"]),

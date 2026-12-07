@@ -1,8 +1,8 @@
 """Adapt the driver's /<arm>/solve_ik service to the screening module's solve_preferred interface.
 
-The driver solves for the controller's ACTIVE tool, so the target handed here is the suction TCP pose in
-BASE and T_flange_tcp is not applied again. The node checks that the active tool is the suction tool
-before any detection runs.
+The driver solves for the controller's ACTIVE tool, so the target handed here is the gripper TCP pose in
+BASE and T_flange_tcp is not applied again. Detection checks that the active tool is grasp_target.tool_name
+(tcpgrip) right before the IK screening.
 """
 
 import math

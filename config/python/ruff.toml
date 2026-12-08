@@ -8,6 +8,7 @@ line-length = 120          # only used by formatters/E501, which is not enabled
 extend-exclude = [
   "src/sensor/OrbbecSDK_ROS2",
   "src/sensor/realsense",
+  "src/perception/pose6d_grasp_tables/pose6d_grasp_tables/posemarker",
   "third_party",
   "website/node_modules",
 ]

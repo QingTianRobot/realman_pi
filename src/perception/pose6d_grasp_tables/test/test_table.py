@@ -44,10 +44,19 @@ def test_read_table_rejects_a_foreign_schema_and_a_missing_entry_depth(tmp_path)
     write_json(tmp_path / "a" / "meta.json", {**meta, "schema": "other/1"})
     with pytest.raises(ValueError, match="schema"):
         read_table(tmp_path / "a")
-    del grasps["entry_depth_m"]
+    # Create a bad table by writing normally and then overwriting grasps.npz without entry_depth_m
     write_table(tmp_path / "b", grasps, meta)
+    grasps_filtered = {k: v for k, v in grasps.items() if k != "entry_depth_m"}
+    np.savez_compressed(tmp_path / "b" / "grasps.npz", **grasps_filtered)
     with pytest.raises(ValueError, match="entry_depth_m"):
         read_table(tmp_path / "b")
+
+
+def test_write_table_rejects_missing_entry_depth(tmp_path):
+    grasps, meta = hand_built_table([top_grasp()], widths=[.03], scores=[1.0])
+    del grasps["entry_depth_m"]
+    with pytest.raises(ValueError, match="entry_depth_m"):
+        write_table(tmp_path / "t", grasps, meta)
 
 
 def test_write_table_validates_shapes(tmp_path):

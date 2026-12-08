@@ -30,7 +30,7 @@ import numpy as np
 
 from .posemarker.io import SCHEMA, _validate_grasps
 
-OBJECT_ID = re.compile(r"[a-z0-9_]{1,48}")
+OBJECT_ID = re.compile(r"^[a-z0-9_]{1,48}$")
 UNIT_SCALE = {"m": 1.0, "cm": 0.01, "mm": 0.001}
 MODEL_KEYS = ("object_id", "label", "mesh_file", "mesh_scale_to_m", "mesh_sha256")
 TABLE_FILES = ("grasps.npz", "meta.json")
@@ -75,6 +75,9 @@ def write_table(directory, grasps: dict, meta: dict) -> None:
     directory = Path(directory)
     arrays = {key: np.asarray(value) for key, value in grasps.items()}
     _validate_grasps(arrays, str(directory))
+    entry = arrays.get("entry_depth_m")
+    if entry is None or entry.shape != arrays["score"].shape:
+        raise ValueError("grasps must have entry_depth_m with the same shape as score")
     if meta.get("schema") != SCHEMA:
         raise ValueError(f"meta.schema must be {SCHEMA}")
     directory.mkdir(parents=True, exist_ok=True)

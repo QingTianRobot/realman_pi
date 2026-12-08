@@ -75,3 +75,29 @@ def test_rejected_grasp_regions_are_still_marked_with_their_reason(tmp_path):
     outcome, [marker] = _markers(tmp_path, ik((False, 1, [], "no solution")))
     assert outcome.reason == "no_candidate"
     assert marker["status"] == "rejected" and marker["reason"] == "NO_ROLL_WITH_GRASP_AND_PREPARE_IK"
+
+
+def test_table_grasps_become_markers_and_a_table_summary(tmp_path):
+    import numpy as np
+    from pose6d_perception.debug_bundle import build_report
+
+    K = np.array([[500., 0, 320], [0, 500., 240], [0, 0, 1]])
+    pose = np.eye(4)
+    pose[2, 3] = .5
+    contact = pose.copy()
+    frame = {"rgb": np.zeros((480, 640, 3), np.uint8), "K": K, "camera_frame": "cam", "T_base_camera": None}
+    stats = {"grasps_total": 40, "passed_cheap": 3, "rejected_by": {"DOWN_ANGLE_EXCEEDED": 37},
+             "checked": [{"grasp_id": "t4", "T_camera_contact": contact.tolist(), "status": "candidate", "reason": None},
+                         {"grasp_id": "t1", "T_camera_contact": contact.tolist(), "status": "rejected",
+                          "reason": "GRASP_PATH_COLLISION"}]}
+    trace = {"frame": frame, "instances": {"o:0": {"status": "ok"}},
+             "poses": [{"instance_id": "o:0", "status": "ok", "pose_reliable": True, "pose_camera_object": pose.tolist()}],
+             "rows": [{"instance_id": "o:0"}], "table": {"o:0": stats},
+             "selected": ({"instance_id": "o:0"}, {"grasp_id": "t4", "table_score": .8})}
+    report = build_report({"run_id": "x"}, trace, None)
+    row = report["instances"][0]
+    assert row["table"] == {"grasps_total": 40, "passed_cheap": 3, "checked": 2, "rejected_by": {"DOWN_ANGLE_EXCEEDED": 37}}
+    assert [(m["grasp_id"], m["status"]) for m in row["grasps"]] == [("t4", "selected"), ("t1", "rejected")]
+    assert row["grasps"][1]["reason"] == "GRASP_PATH_COLLISION"
+    assert row["grasps"][0]["pixel"] == [320, 240]
+    assert report["grasp"]["table_score"] == .8

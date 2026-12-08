@@ -54,7 +54,7 @@ def config_tree(tmp_path, *, calibration=None, mutate=None):
 def test_repo_config_has_the_documented_sections():
     settings = read_yaml(REPO_CONFIG / "ros/pose6d_perception.yaml")
     for key in ("default_profile", "profiles", "capture", "vision", "wapr_reliability", "grasp_selection",
-                "grasp_collision", "gripper", "grasp_target", "ik", "models", "default_object_id"):
+                "grasp_collision", "gripper", "grasp_target", "ik", "models", "default_object_id", "grasp_tables"):
         assert key in settings, key
     assert settings["grasp_target"]["tool_name"] == "tcpgrip"
     robots = read_yaml(REPO_CONFIG / "ros/realman_coordinates.yaml")["robots"]
@@ -159,3 +159,84 @@ def test_annotation_identity_must_match(tmp_path):
     (models / "eu_plug/grasps.json").write_text(json.dumps({"object_id": "other", "normal_convention": "outward_surface"}))
     with pytest.raises(ValueError, match="annotation"):
         load_settings(root, model_root=models)
+
+
+from pose6d_grasp_tables.fixtures import box_obj
+from pose6d_grasp_tables.table import mesh_sha256 as table_mesh_sha256, write_json
+
+
+def write_uploaded(models: Path, object_id="cube", record=None):
+    directory = models / object_id
+    directory.mkdir(parents=True)
+    (directory / "mesh.obj").write_text(box_obj(40, 40, 40))
+    write_json(directory / "model.json", record or {
+        "object_id": object_id, "label": "方块", "mesh_file": "mesh.obj", "mesh_scale_to_m": 0.001,
+        "mesh_sha256": table_mesh_sha256(directory / "mesh.obj")})
+    return directory
+
+
+def test_uploaded_models_are_registered_next_to_configured_ones(tmp_path):
+    root, models, _ = config_tree(tmp_path)
+    directory = write_uploaded(models)
+    settings = load_settings(root, model_root=models)
+    cube = settings.models["cube"]
+    assert cube["label"] == "方块" and cube["annotation"] is None and cube["grasp_enabled"] is True
+    assert np.allclose(np.ptp(cube["vertices_obj"], axis=0), .04)
+    assert cube["table_dir"] == directory / "enabled"
+    assert settings.models["eu_plug"]["table_dir"] == models / "eu_plug" / "enabled"
+
+
+def test_config_entry_wins_over_an_uploaded_model_with_the_same_id(tmp_path):
+    root, models, _ = config_tree(tmp_path)
+    write_json(models / "eu_plug" / "model.json", {"object_id": "eu_plug", "label": "上传", "mesh_file": "mesh.obj",
+                                                   "mesh_scale_to_m": 1.0, "mesh_sha256": "0" * 64})
+    assert load_settings(root, model_root=models).models["eu_plug"]["label"] == "plug"
+
+
+def test_a_broken_upload_is_skipped(tmp_path):
+    root, models, _ = config_tree(tmp_path)
+    directory = models / "broken"
+    directory.mkdir()
+    (directory / "model.json").write_text("{")
+    assert "broken" not in load_settings(root, model_root=models).models
+
+
+def test_grasp_tables_section_is_validated(tmp_path):
+    root, models, _ = config_tree(tmp_path)
+    assert load_settings(root, model_root=models).grasp_tables == {"table_check_limit": 20}
+    for index, bad in enumerate(({"table_check_limit": 0}, {"table_check_limit": 1.5}, {"n_samples": -1})):
+        root2, models2, _ = config_tree(tmp_path / f"case{index}",
+                                        mutate=lambda s, bad=bad: s["grasp_tables"].update(bad))
+        with pytest.raises(ValueError, match="grasp_tables"):
+            load_settings(root2, model_root=models2)
+
+
+def test_uploaded_model_with_nan_vertex_is_skipped(tmp_path):
+    """An uploaded model whose OBJ has a non-finite vertex must be silently skipped, not kill the node."""
+    root, models, _ = config_tree(tmp_path)
+    directory = models / "nan_object"
+    directory.mkdir()
+    # An OBJ with an unused v nan nan nan (read_obj_vertices raises on non-finite data)
+    (directory / "mesh.obj").write_text("v 0 0 0\nv 0.05 0 0\nv 0 0.05 0\nv nan nan nan\nf 1 2 3\n")
+    write_json(directory / "model.json", {
+        "object_id": "nan_object", "label": "坏网格", "mesh_file": "mesh.obj",
+        "mesh_scale_to_m": 1.0, "mesh_sha256": "0" * 64})
+    settings = load_settings(root, model_root=models)
+    # nan_object must have been skipped (not in models)
+    assert "nan_object" not in settings.models
+    # Other models are unaffected
+    assert "eu_plug" in settings.models
+
+
+def test_uploaded_model_mesh_scale_to_m_is_stored(tmp_path):
+    """Models loaded by _models must carry mesh_scale_to_m so the TableCache scale check can compare it."""
+    root, models, _ = config_tree(tmp_path)
+    write_uploaded(models, object_id="thing", record={
+        "object_id": "thing", "label": "物体", "mesh_file": "mesh.obj",
+        "mesh_scale_to_m": 0.001, "mesh_sha256": "0" * 64})
+    # Also write a valid mesh.obj for the upload
+    (models / "thing" / "mesh.obj").write_text(box_obj(40, 40, 40))
+    settings = load_settings(root, model_root=models)
+    assert settings.models["thing"]["mesh_scale_to_m"] == 0.001
+    # Configured models carry scale too (eu_plug has no explicit scale in config_tree → defaults to 1.0)
+    assert settings.models["eu_plug"]["mesh_scale_to_m"] == pytest.approx(1.0)

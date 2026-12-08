@@ -105,6 +105,23 @@ gripper:
   clearance_m: 0.005                   # per side, added to the object width before comparing
   closing_axis: y                      # TCP axis the jaws close along: x or y
 
+# Grasp tables generated on :8765/pose6d.html (pose6d_grasp_tables.job) and used by detection when an
+# object's table is enabled. Generator keys (n_samples ... seed) take effect at the next generation; detection
+# reads table_check_limit at node start.
+grasp_tables:
+  table_check_limit: 20        # grasps per instance that go through the depth corridor and IK, best score first
+  n_samples: 4000              # surface samples paired through the body
+  n_dense: 30000               # surface samples for the gripper collision check
+  max_pairs: 800               # contact pairs kept after de-duplication (x approach_steps x 2 rolls)
+  approach_steps: 12           # approach directions around each closing axis (30 deg apart)
+  min_width_m: 0.002
+  friction_mu: 0.5
+  max_grasps: 500              # passing grasps kept after NMS
+  max_rejected: 1000           # rejected grasps kept for the preview
+  nms_distance_m: 0.005
+  nms_angle_deg: 10.0
+  seed: 0
+
 # Target geometry handed to the screening functions (their motion_config).
 grasp_target:
   # Must be the controller's active tool for /solve_ik. tcpgrip is every arm's default tool: flange +Z

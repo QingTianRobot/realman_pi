@@ -116,6 +116,7 @@ export default withMermaid(defineConfig({
           { text: "VLA 策略桥接节点", link: "/development/policy-bridge" },
           { text: "Policy 任务（行为树监督）", link: "/development/policy-task" },
           { text: "6D 位姿识别", link: "/development/pose6d-perception" },
+          { text: "6D 抓取表", link: "/development/pose6d-grasp-tables" },
           { text: "独立数据录制平台", link: "/development/recording-platform" },
           { text: "策略运行偏离标注", link: "/development/quality-annotation" },
           { text: "训练控制平台（命令行）", link: "/development/training-console" },

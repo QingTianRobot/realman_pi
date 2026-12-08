@@ -107,6 +107,7 @@ def _instance_rows(trace: dict) -> list[dict]:
             "pose_camera_object": pose.get("pose_camera_object"),
             "selection_status": verdict.get("selection_status") or pose.get("selection_status"),
             "selection_reason": verdict.get("selection_reason") or pose.get("selection_reason"),
+            "grasp_block_reason": verdict.get("grasp_block_reason"),
             "candidate_count": len(candidates.get(instance_id, [])),
             "rejection_reasons": sorted({str(r.get("reason")) for r in rejections if r.get("reason")}),
             "selected": instance_id == selected_id,
@@ -117,21 +118,62 @@ def _instance_rows(trace: dict) -> list[dict]:
 GRASP_NORMAL_MARKER_M = 0.03  # drawn length of a grasp's outward normal
 
 
+def _table_markers(stats: dict, instance_id: str, chosen, K) -> list[dict]:
+    markers = []
+    for checked in stats.get("checked") or []:
+        try:
+            contact = np.asarray(checked["T_camera_contact"], dtype=np.float64)
+        except (KeyError, TypeError, ValueError):
+            continue
+        normal = -contact[:3, 2]
+        points = _project(K, np.vstack([contact[:3, 3], contact[:3, 3] + GRASP_NORMAL_MARKER_M * normal]))
+        if points is None:
+            continue
+        marker = {"grasp_id": checked["grasp_id"], "pixel": list(points[0]), "normal_tip_pixel": list(points[1]),
+                  "status": "selected" if chosen == (instance_id, checked["grasp_id"]) else checked["status"]}
+        if checked.get("reason"):
+            marker["reason"] = checked["reason"]
+        markers.append(marker)
+    return markers
+
+
 def _grasp_markers(trace: dict, rows: list[dict], K) -> None:
-    """Give each posed instance one marker per annotated grasp region: pixel position, normal tip, verdict.
+    """Give each posed instance one marker per grasp: annotated regions, or the checked table grasps.
 
     ``status`` is ``selected``, ``candidate``, ``rejected`` (with ``reason`` and the screening details) or
-    ``unscreened`` (the pose failed the reliability gate, so the region was never screened).
+    ``unscreened`` (the pose failed the reliability gate, so the region was never screened). Instances screened
+    against a grasp table also get ``table`` (counts) and markers for the grasps that reached the corridor/IK
+    checks only.
     """
+    tables = trace.get("table") or {}
+    selected = trace.get("selected")
+    chosen = (str(selected[0].get("instance_id")), selected[1].get("grasp_id")) if selected else None
+    for row in rows:
+        stats = tables.get(row["instance_id"])
+        if stats is None:
+            continue
+        if selected and str(selected[0].get("instance_id")) == row["instance_id"]:
+            b = selected[1]
+            best_info = {"grasp_id": b.get("grasp_id"), "table_score": b.get("table_score"),
+                         "joint_travel": b.get("joint_travel_score_deg")}
+        else:
+            best_info = None
+        row["table"] = {"grasps_total": stats.get("grasps_total", 0), "passed_cheap": stats.get("passed_cheap", 0),
+                        "checked": len(stats.get("checked") or []), "rejected_by": dict(stats.get("rejected_by") or {}),
+                        "best": best_info}
+        if K is not None:
+            row["grasps"] = _table_markers(stats, row["instance_id"], chosen, K)
     annotation = trace.get("annotation") or {}
     regions = [grasp for grasp in annotation.get("grasps", []) if isinstance(grasp, dict)]
     if K is None or not regions:
         return
     verdicts = {str(row.get("instance_id")): row for row in trace.get("rows") or []}
     candidates = trace.get("candidates") or {}
-    selected = trace.get("selected")
-    chosen = (str(selected[0].get("instance_id")), selected[1].get("grasp_id")) if selected else None
     for row in rows:
+        if row["instance_id"] in tables:
+            continue
+        if trace.get("uses_table") and row.get("pose_reliable") is not True:
+            continue  # table object with unreliable pose: don't emit disc annotation markers
         T = row.get("pose_camera_object")
         if T is None or row.get("pose_status") != "ok":
             continue
@@ -183,6 +225,7 @@ def build_report(run: dict, trace: dict, outcome: Any) -> dict:
             "object_width_m": best.get("object_width_m"),
             "closing_direction_camera": best.get("closing_direction_camera"),
             "joint_travel_score_deg": best.get("joint_travel_score_deg"),
+            "table_score": best.get("table_score"),
             "T_camera_contact": best.get("T_camera_contact"),
             "T_camera_grasp_tcp": best.get("T_camera_grasp_tcp"),
             "T_camera_prepare_tcp": best.get("T_camera_prepare_tcp"),
@@ -196,6 +239,7 @@ def build_report(run: dict, trace: dict, outcome: Any) -> dict:
         "outcome": outcome_fields,
         "instances": rows,
         "grasp": grasp,
+        "table_problem": trace.get("table_problem"),
         "image_size": list(frame["rgb"].shape[1::-1]) if frame else None,
         "camera_frame": frame.get("camera_frame") if frame else None,
         "T_base_camera": frame.get("T_base_camera") if frame else None,

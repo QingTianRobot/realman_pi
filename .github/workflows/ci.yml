@@ -54,6 +54,7 @@ jobs:
             src/driver/realman_web_control:test \
             src/driver/realman_msgs:test \
             src/gripper/gripper_ros2:test \
+            src/perception/pose6d_grasp_tables:test \
             src/behavior/realman_bt_mock:test \
             src/behavior/realman_bt:test/test_bt_launcher.py \
             src/recording/realman_recording:test/test_quality_events.py \
@@ -69,7 +70,8 @@ jobs:
             tools/velocity_follow:tests; do
             dir="${suite%%:*}"; target="${suite#*:}"
             echo "== $dir"
-            (cd "$dir" && PYTHONPATH=. python -m pytest -q "$target" -p no:cacheprovider)
+            # realman_web_control imports pose6d_grasp_tables (installed beside it in the image)
+            (cd "$dir" && PYTHONPATH=".:$GITHUB_WORKSPACE/src/perception/pose6d_grasp_tables" python -m pytest -q "$target" -p no:cacheprovider)
           done
 
   site:

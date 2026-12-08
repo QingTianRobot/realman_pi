@@ -504,6 +504,7 @@ class WebControlNode(Node):
             calibration_config_file=calibration_config_file,
             calibration_log_root=calibration_log_root,
             pose6d_config_file=config_root / "ros" / "pose6d_perception.yaml",
+            pose6d_model_root=os.environ.get("POSE6D_MODEL_ROOT", "/models"),
             on_command=self._enqueue_command,
             on_client_connected=lambda client_id: self._enqueue_command(client_id, {"type": "client_connected"}),
             logger=self.get_logger(),

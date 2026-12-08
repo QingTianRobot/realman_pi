@@ -112,6 +112,7 @@ export function mountModelsPanel(log: (message: string) => void) {
       unit: $<HTMLSelectElement>("#model-unit").value, replace: $<HTMLInputElement>("#model-replace").checked ? "1" : "0" });
     try {
       await api(`/api/pose6d/models?${query}`, { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } });
+      if (meshCache?.id === query.get("object_id")) meshCache = undefined;   // a replaced mesh must be refetched
       message.textContent = `已上传 ${query.get("object_id")}，可以生成抓取表。`;
       log(`上传模型 ${query.get("object_id")}`);
       await refresh();

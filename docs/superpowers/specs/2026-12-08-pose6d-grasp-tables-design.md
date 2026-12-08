@@ -62,8 +62,13 @@ import paths change (`posemarker.` -> `pose6d_grasp_tables.posemarker.`).
   model.json           {object_id, label, mesh_file, mesh_scale_to_m, mesh_sha256, created_at}
   job.json             {state: queued|running|done|failed, progress 0..1, message, started_at, finished_at}
   draft/grasps.npz, draft/meta.json      latest generated table
-  enabled/grasps.npz, enabled/meta.json  table in use (copied from draft on Enable, atomically)
+  tables/<stamp>/                        copies of enabled drafts (newest 3 kept)
+  enabled -> tables/<stamp>              relative symlink, swapped atomically on Enable
 ```
+
+`grasps.npz` carries one extra field beside the poseMarker ones: `entry_depth_m`, how far the object reaches
+back from G toward the palm inside the jaw column. Detection starts the approach corridor and the prepare
+pose there.
 
 `object_id` matches `^[a-z0-9_]{1,48}$`. Existing models (`eu_plug_1124/` with its own file names) gain
 `model.json`/`draft/`/`enabled/` beside their files; their mesh is referenced by `mesh_file`, never moved.
@@ -100,10 +105,11 @@ Inputs: mesh (scaled to metres), gripper model, parameters (defaults in brackets
    when the module is written and stored as constants with their source; `config gripper:` values
    (`max_opening_m`, `finger_depth_m`, `finger_thickness_m`, `clearance_m`) stay authoritative where they
    overlap. Reject when any dense point lies inside a finger or the palm box (`palm_object_clearance`,
-   `finger_overlaps_object_when_open`), or when a contact lies outside the pad rectangle
-   (`contact_outside_pad`).
-6. **Score** in [0, 1]: weighted friction margin (cone slack), pad centring (contact distance from the pad
-   centre), width margin (distance from both opening limits). Passing grasps get `closure_ok = True`.
+   `finger_overlaps_object_when_open`), or inside the pad area between the open jaw and the contact
+   (`closing_blocked`: the pads would touch another surface first). Contacts always sit at the pad centre
+   (G origin = contact midpoint), so there is no separate pad-edge check.
+6. **Score** in [0, 1]: 0.5 × friction margin (cone slack) + 0.3 × width margin (distance from both opening
+   limits) + 0.2 × palm margin (1 − `entry_depth_m` / palm distance). Passing grasps get `closure_ok = True`.
 7. **De-duplicate and cap.** Vendored NMS (5 mm, 10°), keep the best `max_grasps` [500] passing grasps and
    up to 1000 rejected ones (highest score) with `reject_reason` tokens.
 8. **Output.** All `GRASP_FIELDS` of the poseMarker schema; `approach_angle_from_down_deg` against object
@@ -140,8 +146,9 @@ inset keeps working.
 ### `/pose6d.html` "物体模型" section
 
 - List of models (from the models directory): id, label, unit, mesh size, table state (none / draft /
-  enabled, counts), YOLO/WAPR status (WAPR: id in the pose server's hello `models`; YOLO: class names from
-  the YOLO server hello, if it reports them, else "未知").
+  enabled, counts), WAPR status (id in the pose server's hello `models`, probed at most every 30 s; "未知"
+  when the server does not answer). YOLO is a fixed-class model and is not probed; the panel says that new
+  objects need YOLO/WAPR work outside this page.
 - Upload form: OBJ file (≤ 50 MB), object id, label, unit m/cm/mm. Creates `<id>/` (refuses an existing id
   unless "replace mesh" is ticked, which also clears draft/enabled).
 - Generate button → `POST /api/pose6d/models/<id>/generate` starts `python3 -m pose6d_grasp_tables.job`;
@@ -157,8 +164,10 @@ inset keeps working.
 - Upload: wrong extension, oversize, unparsable OBJ, bad id, existing id → 4xx with a Chinese message.
 - Generation: mesh check failures, object wider than the gripper everywhere, 0 passing grasps → job
   `failed` with the reason; `enabled/` is never touched by a job.
-- Detection: unreadable or schema-invalid enabled table → that object falls back to contact discs if it has
-  them, else `no_candidate` with "抓取表不可用：<reason>"; logged once per table mtime.
+- Detection: unreadable or schema-invalid enabled table, or a table generated from a different mesh
+  (sha256 mismatch) → that object falls back to contact discs if it has them, else `no_candidate` with
+  "抓取表不可用：<reason>"; the reason is also in the debug bundle. A newly uploaded object is registered
+  when `pose6d_perception` restarts; enabling a table for an already registered object needs no restart.
 
 ### Tests
 

@@ -56,7 +56,6 @@
 .ax-y { color: oklch(0.6 0.16 150); }
 .ax-z { color: oklch(0.55 0.16 255); }
 
-.grasp > p { margin: 0 0 6px; }
 .grasp dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
 .grasp dl div { border-top: 1px solid var(--line); padding-top: 6px; }
 .grasp dl div.wide { grid-column: 1 / -1; }

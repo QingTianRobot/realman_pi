@@ -154,12 +154,12 @@ test("pose6d page lists one rejection per line and outlines the hovered instance
   await expect(lines).toHaveCount(3);
   // The "；" inside the IK detail does not start a new line.
   await expect(lines.nth(1)).toContainText("准备位 IK roll 0°：timeout）");
-  await expect(page.locator("#grasp .message-lines li")).toHaveCount(3);
+  await expect(page.locator("#grasp .message-lines")).toHaveCount(0);  // reasons are shown once, in the pipeline panel
 
   await lines.nth(2).hover();
   await expect(page.locator("#image-highlight rect.instance-box")).toHaveAttribute("x", "366");
   await expect(page.locator("#image-highlight")).toContainText("#1 eu");
-  await expect(page.locator(".instance-line.hovered")).toHaveCount(5);  // 2 summary lines + 2 grasp lines + table row
+  await expect(page.locator(".instance-line.hovered")).toHaveCount(3);  // 2 summary lines + table row
   // The hovered line names grasp_02: the inset lists every annotated grasp with its verdict.
   await expect(page.locator("#image-highlight .grasp-inset circle")).toHaveCount(2);
   await expect(page.locator("#image-highlight")).toContainText("2 grasp_02 · 下压角 162.8° > 40°");

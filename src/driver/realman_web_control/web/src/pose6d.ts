@@ -268,8 +268,8 @@ function renderGrasp(report: Report) {
     graspState.textContent = outcome.reason ? String(outcome.reason).toUpperCase() : "—";
     graspState.className = `status ${outcome.reason ? "offline" : ""}`;
     grasp.className = "grasp hint";
-    if (outcome.message) grasp.innerHTML = `<p>未生成抓取：</p>${messageLines(outcome.message)}`;
-    else grasp.textContent = "无选中的抓取。";
+    // The per-instance reasons are already listed under 识别流水线; do not repeat them here.
+    grasp.textContent = outcome.reason ? "未生成抓取，原因见「识别流水线」。" : "无选中的抓取。";
     return;
   }
   graspState.textContent = "READY"; graspState.className = "status ready";
@@ -413,7 +413,7 @@ function onInstanceHover(event: Event) {
   const sameRun = !line || !runSummary.contains(line) || live?.run_id === shownRun;
   highlightInstance(line && sameRun ? Number(line.dataset.instance) : undefined, line?.dataset.grasp);
 }
-for (const container of [runSummary, grasp, instancesBody]) {
+for (const container of [runSummary, instancesBody]) {
   container.addEventListener("mouseover", onInstanceHover);
   container.addEventListener("mouseleave", () => highlightInstance(undefined));
 }

@@ -169,9 +169,14 @@ test("pose6d page lists one rejection per line and outlines the hovered instance
     const panel = document.querySelector(".inset-panel")!.getBoundingClientRect();
     const image = document.querySelector("#image")!.getBoundingClientRect();
     const right = Math.max(...[...document.querySelectorAll(".inset-legend")].map((text) => text.getBoundingClientRect().right));
-    return { textInside: right <= panel.right, panelInside: panel.left >= image.left && panel.right <= image.right + 0.5 };
+    const legend = document.querySelector(".inset-legend")!;
+    // The SVG is scaled with the image; the legend's on-screen size must match the reason lines.
+    const legendPx = Number(legend.getAttribute("font-size")) * image.width / (document.querySelector("#image-highlight") as SVGSVGElement).viewBox.baseVal.width;
+    const reasonPx = parseFloat(getComputedStyle(document.querySelector("#run-summary")!).fontSize);
+    return { textInside: right <= panel.right, panelInside: panel.left >= image.left && panel.right <= image.right + 0.5,
+      sameSize: Math.abs(legendPx - reasonPx) < 0.1 };
   });
-  expect(fit).toEqual({ textInside: true, panelInside: true });
+  expect(fit).toEqual({ textInside: true, panelInside: true, sameSize: true });
   await page.locator("#instances tbody tr").first().hover();
   await expect(page.locator("#image-highlight rect.instance-box")).toHaveAttribute("x", "10");
   await page.locator(".topbar").hover();

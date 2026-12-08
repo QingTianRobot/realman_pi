@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import hashlib
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -125,13 +126,19 @@ def _uploaded_models(model_root: Path, configured_ids) -> dict:
     found = {}
     if not model_root.is_dir():
         return found
-    for directory in sorted(path for path in model_root.iterdir() if path.is_dir()):
+    for directory in sorted(path for path in model_root.iterdir() if path.is_dir() and not path.name.startswith(".")):
         if not (directory / "model.json").is_file():
             continue
         try:
             record = read_model(directory)
-        except (OSError, ValueError):
-            continue  # a half-written or broken upload must not stop the node
+        except (OSError, ValueError) as error:
+            # a half-written or broken upload must not stop the node
+            logging.getLogger(__name__).warning("skipping uploaded model %s: %s", directory, error)
+            continue
+        if record["object_id"] != directory.name:
+            logging.getLogger(__name__).warning("skipping uploaded model %s: object_id %r differs from the directory",
+                                                directory, record["object_id"])
+            continue
         if record["object_id"] in configured_ids or record["object_id"] in found:
             continue
         if not (directory / record["mesh_file"]).is_file():

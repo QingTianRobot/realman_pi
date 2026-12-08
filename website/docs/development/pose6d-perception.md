@@ -283,7 +283,7 @@ ros2 action send_goal /pose6d_perception/detect_grasp_target \
 
 「6D 位姿与抓取」图例：粗坐标轴为可靠位姿，细坐标轴为未通过 within-group 阈值的位姿；灰点为候选抓取点，红点为选中的抓取 TCP，紫线为夹爪闭合方向（长度为物体宽度），黄箭头从预备点指向抓取点。
 
-识别失败时，流水线和「生成的抓取位置」里的原因按实例、抓取位逐行列出，每行前的色块与实例颜色一致。鼠标悬停在某行或实例明细的某一行上，识别画面会用 YOLO 框圈出该实例并压暗其余区域，同一实例的所有行一起高亮；框坐标来自 `report.json` 的 `instances[].bbox` 和 `image_size`。
+识别失败时，流水线和「生成的抓取位置」里的原因按实例、抓取位逐行列出，每行前的色块与实例颜色一致。鼠标悬停在某行或实例明细的某一行上，识别画面会用 YOLO 框圈出该实例并压暗其余区域，同一实例的所有行一起高亮；框坐标来自 `report.json` 的 `instances[].bbox` 和 `image_size`。同时图上角会放大显示该实例的每个标注抓取位（编号圆点 = 接触点，短线 = 外法线），下方列出编号对应的抓取位和结论（选中、可行候选、淘汰原因，或位姿不可靠未筛选）；悬停的原因行指向哪个抓取位，就突出哪个。
 
 行为树里的 `DetectPose6dTarget` 和网页上的测试按钮走同一个 Action，所以两种来源的识别都会出现在流水线和识别记录里。
 
@@ -293,11 +293,11 @@ ros2 action send_goal /pose6d_perception/detect_grasp_target \
 
 | 文件 | 内容 |
 | --- | --- |
-| `report.json` | 运行信息（臂、物体、各阶段 `elapsed_sec`/`duration_sec`、总耗时）、`outcome`（与 Action Result 同字段）、`instances`、`grasp`、`T_base_camera`；最后写入，存在即表示记录完整 |
+| `report.json` | 运行信息（臂、物体、各阶段 `elapsed_sec`/`duration_sec`、总耗时）、`outcome`（与 Action Result 同字段）、`instances`（每个有位姿的实例带 `grasps`：每个标注抓取位的 `pixel`、`normal_tip_pixel`、`status` = selected/candidate/rejected/unscreened 及淘汰 `reason`）、`grasp`、`T_base_camera`；最后写入，存在即表示记录完整 |
 | `rgb.jpg` | 采集到的原图 |
 | `yolo.jpg` | YOLO 检测框、类别和置信度 |
 | `sam.jpg` | SAM2 掩码，颜色与实例明细里的色块一致 |
-| `pose.jpg` | WAPR 位姿坐标轴、候选抓取点、选中的抓取点、预备点和夹爪闭合线 |
+| `pose.jpg` | WAPR 位姿坐标轴、可靠位姿的全部标注抓取位（灰点 = 候选，空心圈 = 淘汰，短线 = 外法线）、选中的抓取点、预备点和夹爪闭合线 |
 | `depth.jpg` | 伪彩色深度 |
 
 采集前就失败的识别只有 `report.json`，网页上对应的图片标签会变灰。

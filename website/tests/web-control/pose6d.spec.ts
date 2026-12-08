@@ -38,7 +38,11 @@ const rejectedReport = {
     message: "实例 #0：位姿可靠性筛选未通过（within_group -27.209 < 10.000）；实例 #1：抓取位 grasp_01 IK 可达性检查未完成（抓取位 IK roll 0°：timeout；准备位 IK roll 0°：timeout）；实例 #1：抓取位 grasp_02 下压角 162.8° 超过上限 40.0°" },
   instances: [
     { instance_id: "o:0", colour_index: 0, class_name: "eu", bbox: [10, 20, 60, 70], selected: false, rejection_reasons: [] },
-    { instance_id: "o:1", colour_index: 1, class_name: "eu", bbox: [366, 284, 415, 333], selected: false, rejection_reasons: [] },
+    { instance_id: "o:1", colour_index: 1, class_name: "eu", bbox: [366, 284, 415, 333], selected: false, rejection_reasons: [],
+      grasps: [
+        { grasp_id: "grasp_01", status: "rejected", reason: "GRASP_CHECK_UNAVAILABLE", pixel: [390, 300], normal_tip_pixel: [390, 280] },
+        { grasp_id: "grasp_02", status: "rejected", reason: "DOWN_ANGLE_EXCEEDED", down_angle_deg: 162.8, maximum_down_angle_deg: 40, pixel: [392, 310], normal_tip_pixel: [395, 330] },
+      ] },
   ],
   grasp: null, images: ["pose.jpg"],
 };
@@ -153,11 +157,15 @@ test("pose6d page lists one rejection per line and outlines the hovered instance
   await expect(page.locator("#grasp .message-lines li")).toHaveCount(3);
 
   await lines.nth(2).hover();
-  await expect(page.locator("#image-highlight rect")).toHaveAttribute("x", "366");
-  await expect(page.locator("#image-highlight text")).toContainText("#1 eu");
+  await expect(page.locator("#image-highlight rect.instance-box")).toHaveAttribute("x", "366");
+  await expect(page.locator("#image-highlight")).toContainText("#1 eu");
   await expect(page.locator(".instance-line.hovered")).toHaveCount(5);  // 2 summary lines + 2 grasp lines + table row
+  // The hovered line names grasp_02: the inset lists every annotated grasp with its verdict.
+  await expect(page.locator("#image-highlight .grasp-inset circle")).toHaveCount(2);
+  await expect(page.locator("#image-highlight")).toContainText("2 grasp_02 · 下压角 162.8° > 40°");
+  await expect(page.locator("#image-highlight")).toContainText("1 grasp_01 · IK 检查失败");
   await page.locator("#instances tbody tr").first().hover();
-  await expect(page.locator("#image-highlight rect")).toHaveAttribute("x", "10");
+  await expect(page.locator("#image-highlight rect.instance-box")).toHaveAttribute("x", "10");
   await page.locator(".topbar").hover();
-  await expect(page.locator("#image-highlight rect")).toHaveCount(0);
+  await expect(page.locator("#image-highlight rect.instance-box")).toHaveCount(0);
 });

@@ -64,7 +64,8 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
 
     ``trace`` (a dict, optional) receives the intermediate results for the debug bundle:
     ``frame``, ``instances`` (YOLO box/class/confidence + SAM mask), ``poses`` (WAPR results),
-    ``rows`` (per-instance screening verdicts), ``eligible`` and ``selected``.
+    ``rows`` (per-instance screening verdicts), ``annotation`` (the model's grasp regions), ``eligible`` and
+    ``selected``.
 
     ``tool_problem`` returns why the controller's active tool cannot be used (or None). It is checked after
     the poses, right before grasp IK screening, so a wrong tool still yields YOLO/SAM/pose results.
@@ -76,6 +77,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
     model = settings.models.get(object_id)
     if model is None:
         return DetectionOutcome("invalid_goal", f"unknown object_id {object_id}")
+    trace["annotation"] = model["annotation"]
     if frame["T_base_camera"] is None:
         return DetectionOutcome("calibration_unavailable", frame["calibration_detail"])
     store = ObservationStore()

@@ -33,10 +33,10 @@ def settings(annotation=ANNOTATION):
                                  "maximum_roi_pixels": 100000},
            "grasp_target": {"tool_name": "tcpgrip", "T_grasp_tcp": {"xyz_m": [0, 0, 0], "rpy_rad": [0, 0, 0]},
                               "prepare_distance_m": .04, "grasp_depth_m": .015,
-                              "workspace_m": [[-2, -2, -2], [2, 2, 2]], "collision_margin_m": .001,
+                              "collision_margin_m": .001,
                               "cartesian_sample_step_m": .005, "angular_sample_step_rad": .05},
            "vision": {"max_detections": 16, "max_mask_bytes": 1 << 24}}
-    return NS(raw=raw, profile={"base_frame": "r/base_link"}, tool_name="tcpgrip", T_flange_tcp=np.eye(4),
+    return NS(raw=raw, profile={"base_frame": "r/base_link", "workspace_m": [[-2, -2, -2], [2, 2, 2]]}, tool_name="tcpgrip", T_flange_tcp=np.eye(4),
               models={"plug": {"model_sha256": "p" * 64, "annotation": annotation, "grasp_enabled": True,
                                "vertices_obj": VERTICES}},
               default_object_id="plug", selection=validate_grasp_selection_config({}), gripper=GRIPPER,
@@ -133,6 +133,16 @@ def test_unreliable_pose_is_no_candidate():
     vision = FakeVision(results=[{"instance_id": None, "status": "ok", "within_group": 2.0, "score": 1.0,
                                   "pose_camera_object": np.eye(4).tolist()}])
     assert detect(frame(), "plug", settings(), vision, ik()).reason == "no_candidate"
+
+
+def test_prepare_pose_is_checked_against_the_profile_workspace():
+    cramped = settings()
+    cramped.profile["workspace_m"] = [[-.01, -.01, -.01], [.01, .01, .01]]
+    trace = {}
+    outcome = detect(frame(), "plug", cramped, FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "no_candidate" and "workspace" in outcome.message
+    [row] = trace["rows"]
+    assert [r["reason"] for r in row["grasp_screening_rejections"]] == ["PREPARE_WORKSPACE_INVALID"]
 
 
 def test_unreachable_everywhere_is_no_candidate():

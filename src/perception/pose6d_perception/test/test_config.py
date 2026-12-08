@@ -74,6 +74,7 @@ def test_loads_models_profile_and_tool(tmp_path):
     assert np.allclose(settings.T_flange_tcp[:3, 3], [0, 0, .25])
     assert settings.models["eu_plug"]["vertices_obj"].shape == (8, 3)
     assert settings.gripper["closing_axis"] == "y"
+    assert np.asarray(settings.profile["workspace_m"]).shape == (2, 3)
     minimum, maximum = settings.joint_limits_degrees
     assert len(minimum) == len(maximum) == 6 and all(a < b for a, b in zip(minimum, maximum))
 
@@ -85,6 +86,8 @@ def test_served_settings_cover_both_wrists_and_share_models(tmp_path):
     assert served["l"].profile["name"] == "left_wrist" and served["l"].profile["base_frame"] == "l/base_link"
     assert served["l"].models is served["r"].models
     assert "left_wrist" in served["l"].calibration_problem
+    # Each arm screens against its own box (the conveyors sit on opposite sides).
+    assert served["l"].profile["workspace_m"] != served["r"].profile["workspace_m"]
 
 
 def test_without_served_profiles_only_the_default_is_served(tmp_path):
@@ -141,6 +144,9 @@ def test_complete_extrinsics_are_accepted(tmp_path):
     (lambda s: s["models"]["eu_plug"].update(mesh_scale_to_m=0.001), "bounding box"),
     (lambda s: s["ik"].update(joint_limits_degrees=[[0] * 6, [0] * 6]), "joint_limits_degrees"),
     (lambda s: s["vision"].update(max_detections=0), "max_detections"),
+    (lambda s: s["profiles"]["right_wrist"].pop("workspace_m"), "right_wrist workspace_m"),
+    (lambda s: s["profiles"]["right_wrist"].update(workspace_m=[[0, 0, 0], [0, 1, 1]]), "min < max"),
+    (lambda s: s["grasp_target"].update(workspace_m=[[-1, -1, -1], [1, 1, 1]]), "moved to profiles"),
 ])
 def test_invalid_settings_are_rejected(tmp_path, mutate, message):
     root, models, _ = config_tree(tmp_path, mutate=mutate)

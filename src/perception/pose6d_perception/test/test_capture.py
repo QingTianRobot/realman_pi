@@ -69,6 +69,33 @@ def test_freeze_frame_aligns_depth_to_colour_in_metres_and_rgb_order():
     assert frame["joint_positions_rad"] == (0.0,) * 6
 
 
+def test_depth_arriving_a_frame_late_pairs_with_the_previous_colour_frame():
+    # Live Orbbec wrist cameras: the newest colour frame's depth twin has not arrived yet, so the newest
+    # depth is one 30 Hz frame (33 ms) older. Use the newest colour frame that already has its depth.
+    data = streams()
+    late = NOW - 100_000_000 + 33_400_000
+    data["color"].append(color(late))
+    data["color_info"].append(info("cam_color", late))
+    frame = freeze_frame(data, NOW, 0, settings(), lookup)
+    assert frame["timestamp_ns"] == NOW - 100_000_000
+
+
+def test_colour_without_any_matching_depth_is_not_paired():
+    data = streams()
+    data["depth"] = [depth(NOW - 100_000_000 - 33_400_000)]
+    with pytest.raises(CaptureNotReady, match="not paired"):
+        freeze_frame(data, NOW, 0, settings(), lookup)
+
+
+def test_paired_frame_must_still_be_newer_than_the_request():
+    data = streams()
+    late = NOW - 100_000_000 + 33_400_000
+    data["color"].append(color(late))
+    data["color_info"].append(info("cam_color", late))
+    with pytest.raises(CaptureNotReady, match="new"):
+        freeze_frame(data, NOW, NOW - 90_000_000, settings(), lookup)
+
+
 def test_missing_depth_is_not_ready():
     data = streams()
     data["depth"] = []

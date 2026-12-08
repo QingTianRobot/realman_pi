@@ -229,6 +229,8 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 **`capture`**：采集帧准入条件：RGB-D 时间差（`maximum_pair_skew_sec`）、帧龄（`maximum_capture_age_sec`）、关节静止时间（`settle_sec`）、关节速度上限（`maximum_joint_velocity_rad_sec`）。
 
+彩色和深度驱动给同一帧打相同的时间戳，但深度帧发布得更晚（SJD 的 Orbbec 腕部相机实测会晚一帧以上，即超过 33 ms），所以最新的彩色帧通常还没有对应的深度帧。采集时从最新的彩色帧往前找，取第一个满足以下条件的：深度图和两路 CameraInfo 都已到达、时间差在 `maximum_pair_skew_sec` 内、且不早于 goal 开始时刻。实测通常往前退一帧。若所有缓存的彩色帧都配不上，按最新那一帧的原因（如 `RGB-D/CameraInfo timestamps are not paired`）继续等待，直到超时返回 `capture_failed`。不要用调大 `maximum_pair_skew_sec` 来绕过：手臂刚停时，跨帧配对可能把两个不同位置的图像拼在一起。
+
 **`vision`**：三个视觉服务的 WebSocket URI（`pose_ws_uri` / `yolo_ws_uri` / `sam2_ws_uri`）、连接超时、推理超时，以及各服务的模型 SHA-256 校验值（握手时验证）。
 
 **`wapr_reliability`**：`minimum_within_group`——WAPR within-group 分数阈值，低于此值的位姿直接舍弃。

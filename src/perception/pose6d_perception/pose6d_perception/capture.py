@@ -66,6 +66,33 @@ def _base_camera(settings, lookup, stamp):
         return None, f"capture-time TF {settings.profile['base_frame']} <- {settings.profile['flange_frame']}: {error}"
 
 
+def _newest_rgbd_set(streams: dict, now_ns: int, not_before_ns: int, capture: dict):
+    """Return the newest colour frame (not older than the request) whose depth and CameraInfo twins arrived.
+
+    The colour and depth drivers stamp each frame pair alike but publish depth later (on the SJD Orbbec
+    wrist cameras more than one 30 Hz frame later), so the newest colour frame usually has no depth yet.
+    The reported problem is the one met by the newest colour frame.
+    """
+    problem = None
+    for color in reversed(streams["color"]):
+        stamp = stamp_ns(color)
+        if stamp < not_before_ns:
+            break
+        depth, color_info, depth_info = [min(streams[k], key=lambda item: abs(stamp_ns(item) - stamp))
+                                         for k in ("depth", "color_info", "depth_info")]
+        if stamp_ns(depth) < not_before_ns:
+            problem = problem or "waiting for a new depth image"
+            continue
+        try:
+            validate_timing([stamp_ns(m) for m in (color, depth, color_info, depth_info)], now_ns,
+                            skew_sec=capture["maximum_pair_skew_sec"], age_sec=capture["maximum_capture_age_sec"])
+        except ValueError as error:
+            problem = problem or str(error)
+            continue
+        return color, depth, color_info, depth_info
+    raise CaptureNotReady(problem or "waiting for a new image")
+
+
 def freeze_frame(streams: dict, now_ns: int, not_before_ns: int, settings, lookup) -> dict:
     capture = settings.raw["capture"]
     missing = [name for name in ("color", "depth", "color_info", "depth_info", "joints") if not streams.get(name)]
@@ -76,19 +103,10 @@ def freeze_frame(streams: dict, now_ns: int, not_before_ns: int, settings, looku
     joint_positions = np.asarray(streams["joints"][-1].position, dtype=np.float64)
     if joint_positions.shape != (6,) or not np.isfinite(joint_positions).all():
         raise CaptureNotReady("joint feedback must contain six finite radians")
-    color = streams["color"][-1]
-    stamp = stamp_ns(color)
-    if stamp < not_before_ns:
+    if stamp_ns(streams["color"][-1]) < not_before_ns:
         raise CaptureNotReady("waiting for a new image")
-    depth, color_info, depth_info = [min(streams[k], key=lambda item: abs(stamp_ns(item) - stamp))
-                                     for k in ("depth", "color_info", "depth_info")]
-    if stamp_ns(depth) < not_before_ns:
-        raise CaptureNotReady("waiting for a new depth image")
-    try:
-        validate_timing([stamp_ns(m) for m in (color, depth, color_info, depth_info)], now_ns,
-                        skew_sec=capture["maximum_pair_skew_sec"], age_sec=capture["maximum_capture_age_sec"])
-    except ValueError as error:
-        raise CaptureNotReady(str(error)) from error
+    color, depth, color_info, depth_info = _newest_rgbd_set(streams, now_ns, not_before_ns, capture)
+    stamp = stamp_ns(color)
     color_model, depth_model = camera_model(color_info), camera_model(depth_info)
     profile = settings.profile
     if (color_model.frame != profile["color_frame"] or color.header.frame_id != color_model.frame

@@ -5,6 +5,7 @@ import "./calibration.css";
 import "./pose6d.css";
 import { ARM_ICON_SVG } from "./arm_icon";
 import { buildBtTree, renderBtNode, statusPill, type BtRuntime, type BtTreeNode } from "./bt_tree";
+import { MODELS_PANEL_HTML, mountModelsPanel } from "./pose6d_models";
 
 type EventMessage = Record<string, any> & { type: string };
 type Pose6dConfig = {
@@ -50,6 +51,7 @@ app.innerHTML = `
     <section class="panel grasp-panel"><div class="panel-title"><div><span class="eyebrow">GRASP</span><h2>生成的抓取位置</h2></div><span id="grasp-state" class="status">—</span></div><div id="grasp" class="grasp hint">无选中的抓取。</div></section>
     <section class="panel instance-panel"><div class="panel-title"><div><span class="eyebrow">INSTANCES</span><h2>实例明细</h2></div><span id="instance-count" class="status">0</span></div><div class="table-wrap"><table id="instances"><thead><tr><th></th><th>类别</th><th>置信度</th><th>掩码像素</th><th>有效深度</th><th>位姿</th><th>within-group</th><th>候选</th><th>结果</th></tr></thead><tbody><tr><td colspan="9" class="hint">—</td></tr></tbody></table></div></section>
     </div>
+    ${MODELS_PANEL_HTML}
     <section class="panel log-panel"><div class="panel-title"><div><span class="eyebrow">EVENTS</span><h2>实时事件</h2></div></div><pre id="log"></pre></section>
   </main>
 `;
@@ -507,3 +509,4 @@ renderImageTabs();
 void loadConfig();
 void refreshRuns().then(() => { if (runs[0]) void showRun(runs[0].run_id); });
 connect();
+mountModelsPanel(writeLog);

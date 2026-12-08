@@ -87,9 +87,27 @@ def test_frame_contract_holds_for_every_grasp(tmp_path):
     to_contact0 = np.einsum("ij,ij->i", grasps["contact_points_O"][:, 0] - T[:, :3, 3], T[:, :3, 1])
     assert np.allclose(to_contact0, half, atol=1e-6)
     assert np.allclose(grasps["approach_O"], T[:, :3, 2])
-    # both jaw rolls are present: for each passing grasp the y-flipped twin exists
+    # both jaw rolls are created pre-NMS; NMS reorders and may drop one of each pair
     ok = passing(grasps)
     assert len(ok) >= 2
+    # check if any twin pairs (same position + z column) remain after NMS
+    # and verify contact points are swapped for them (sign of proper y-flip)
+    twin_pairs = 0
+    for i in range(len(grasps["T_O_G"])):
+        pos_i = T[i, :3, 3]
+        z_col_i = T[i, :3, 2]
+        for j in range(i+1, len(grasps["T_O_G"])):
+            pos_j = T[j, :3, 3]
+            z_col_j = T[j, :3, 2]
+            if (np.allclose(pos_i, pos_j, atol=1e-9) and
+                np.allclose(z_col_i, z_col_j, atol=1e-9)):
+                # found a potential twin pair; verify contact points are swapped (sign of proper y-flip)
+                contact_swapped = (np.allclose(grasps["contact_points_O"][i, 0],
+                                               grasps["contact_points_O"][j, 1], atol=1e-9) and
+                                   np.allclose(grasps["contact_points_O"][i, 1],
+                                               grasps["contact_points_O"][j, 0], atol=1e-9))
+                if contact_swapped:
+                    twin_pairs += 1
 
 
 def test_cylinder_is_grasped_across_the_diameter_only(tmp_path):

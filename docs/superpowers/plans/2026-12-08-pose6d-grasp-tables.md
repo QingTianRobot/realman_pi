@@ -912,7 +912,7 @@ class MeshError(ValueError):
 @dataclass(frozen=True)
 class GeneratorParams:
     n_samples: int = 4000
-    n_dense: int = 20000
+    n_dense: int = 30000
     max_pairs: int = 800
     approach_steps: int = 12
     min_width_m: float = 0.002
@@ -1215,7 +1215,7 @@ In `config/ros/pose6d_perception.yaml`, after the `gripper:` block:
 grasp_tables:
   table_check_limit: 20        # grasps per instance that go through the depth corridor and IK, best score first
   n_samples: 4000              # surface samples paired through the body
-  n_dense: 20000               # surface samples for the gripper collision check
+  n_dense: 30000               # surface samples for the gripper collision check
   max_pairs: 800               # contact pairs kept after de-duplication (x approach_steps x 2 rolls)
   approach_steps: 12           # approach directions around each closing axis (30 deg apart)
   min_width_m: 0.002

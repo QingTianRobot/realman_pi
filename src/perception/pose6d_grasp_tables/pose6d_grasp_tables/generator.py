@@ -31,7 +31,7 @@ class MeshError(ValueError):
 @dataclass(frozen=True)
 class GeneratorParams:
     n_samples: int = 4000
-    n_dense: int = 20000
+    n_dense: int = 30000
     max_pairs: int = 800
     approach_steps: int = 12
     min_width_m: float = 0.002
@@ -273,7 +273,8 @@ def generate(vertices_m, faces, gripper: GripperModel, params: GeneratorParams, 
     result = {key: value[order] for key, value in grasps.items()}
     result["grasp_id"] = np.arange(len(order), dtype=np.int64)
     report.update(passing=int(len(kept)), rejected=int(len(rejected)),
-                  rejected_by={reason: int(np.count_nonzero(reasons == reason)) * 2 for reason in REASONS
+                  rejected_by={reason: int(np.count_nonzero(reasons == reason)) * 2  # both roll variants share each pair's rejection reason
+                               for reason in REASONS
                                if np.any(reasons == reason)})
     report_progress(1.0, "完成")
     return result, report

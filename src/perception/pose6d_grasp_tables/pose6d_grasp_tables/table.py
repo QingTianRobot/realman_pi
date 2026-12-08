@@ -95,14 +95,15 @@ def read_table(directory) -> GraspTable:
                          f"expected {SCHEMA!r}")
     with np.load(directory / "grasps.npz", allow_pickle=False) as data:
         grasps = {key: data[key] for key in data.files}
+    # Non-finite values are checked first: the vendored validator would compute determinants of NaN poses.
+    for field_name in ("T_O_G", "contact_width_m", "score", "entry_depth_m"):
+        arr = grasps.get(field_name)
+        if arr is not None and (arr.dtype.kind not in "fiu" or not np.isfinite(arr).all()):
+            raise ValueError(f"{directory}: {field_name!r} contains non-finite values")
     _validate_grasps(grasps, str(directory))
     entry = grasps.get("entry_depth_m")
     if entry is None or entry.shape != grasps["score"].shape:
         raise ValueError(f"{directory}: grasps.npz lacks entry_depth_m (not made by pose6d_grasp_tables)")
-    for field_name in ("T_O_G", "contact_width_m", "score", "entry_depth_m"):
-        arr = grasps.get(field_name)
-        if arr is not None and not np.isfinite(arr).all():
-            raise ValueError(f"{directory}: {field_name!r} contains non-finite values")
     return GraspTable(grasps=grasps, meta=meta)
 
 

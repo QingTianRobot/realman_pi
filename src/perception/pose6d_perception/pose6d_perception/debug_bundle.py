@@ -17,6 +17,8 @@ from typing import Any
 
 import numpy as np
 
+from .geometry import surface_contact_pose
+
 IMAGE_NAMES = ("rgb.jpg", "yolo.jpg", "sam.jpg", "pose.jpg", "depth.jpg")
 RUN_ID_PATTERN = re.compile(r"^\d{8}T\d{6}_\d{3}Z-[0-9a-f]{8}$")
 # BGR; one colour per instance, cycled.
@@ -112,6 +114,60 @@ def _instance_rows(trace: dict) -> list[dict]:
     return rows
 
 
+GRASP_NORMAL_MARKER_M = 0.03  # drawn length of a grasp's outward normal
+
+
+def _grasp_markers(trace: dict, rows: list[dict], K) -> None:
+    """Give each posed instance one marker per annotated grasp region: pixel position, normal tip, verdict.
+
+    ``status`` is ``selected``, ``candidate``, ``rejected`` (with ``reason`` and the screening details) or
+    ``unscreened`` (the pose failed the reliability gate, so the region was never screened).
+    """
+    annotation = trace.get("annotation") or {}
+    regions = [grasp for grasp in annotation.get("grasps", []) if isinstance(grasp, dict)]
+    if K is None or not regions:
+        return
+    verdicts = {str(row.get("instance_id")): row for row in trace.get("rows") or []}
+    candidates = trace.get("candidates") or {}
+    selected = trace.get("selected")
+    chosen = (str(selected[0].get("instance_id")), selected[1].get("grasp_id")) if selected else None
+    for row in rows:
+        T = row.get("pose_camera_object")
+        if T is None or row.get("pose_status") != "ok":
+            continue
+        instance_id = row["instance_id"]
+        rejections = verdicts.get(instance_id, {}).get("grasp_screening_rejections") or []
+        rejected = {r.get("grasp_id"): r for r in rejections}
+        passed = {c.get("grasp_id") for c in candidates.get(instance_id, [])}
+        markers = []
+        for region in regions:
+            grasp_id = region.get("grasp_id", "")
+            try:
+                contact, normal = surface_contact_pose(T, region["contact_region"])
+            except (KeyError, TypeError, ValueError, np.linalg.LinAlgError):
+                continue
+            points = _project(K, np.vstack([contact[:3, 3], contact[:3, 3] + GRASP_NORMAL_MARKER_M * normal]))
+            if points is None:
+                continue
+            marker = {"grasp_id": grasp_id, "pixel": list(points[0]), "normal_tip_pixel": list(points[1])}
+            rejection = rejected.get(grasp_id) or rejected.get("*")
+            if chosen == (instance_id, grasp_id):
+                marker["status"] = "selected"
+            elif grasp_id in passed:
+                marker["status"] = "candidate"
+            elif rejection is not None:
+                marker.update(status="rejected", reason=rejection.get("reason"))
+                for key in ("down_angle_deg", "maximum_down_angle_deg", "workspace_reason"):
+                    if rejection.get(key) is not None:
+                        marker[key] = rejection[key]
+            elif row.get("pose_reliable") is not True:
+                marker["status"] = "unscreened"
+            else:
+                marker["status"] = "unknown"
+            markers.append(marker)
+        row["grasps"] = markers
+
+
 def build_report(run: dict, trace: dict, outcome: Any) -> dict:
     """The JSON half of a bundle: run metadata, per-stage timing, instances and the chosen grasp."""
     outcome_fields = dict(outcome.__dict__) if outcome is not None else {}
@@ -132,11 +188,13 @@ def build_report(run: dict, trace: dict, outcome: Any) -> dict:
             "T_camera_prepare_tcp": best.get("T_camera_prepare_tcp"),
         }
     frame = trace.get("frame")
+    rows = _instance_rows(trace)
+    _grasp_markers(trace, rows, np.asarray(frame["K"], dtype=np.float64) if frame and frame.get("K") is not None else None)
     report = {
         **run,
         "object_id": trace.get("object_id") or run.get("object_id", ""),
         "outcome": outcome_fields,
-        "instances": _instance_rows(trace),
+        "instances": rows,
         "grasp": grasp,
         "image_size": list(frame["rgb"].shape[1::-1]) if frame else None,
         "camera_frame": frame.get("camera_frame") if frame else None,
@@ -193,12 +251,20 @@ def render_images(trace: dict, report: dict) -> dict[str, np.ndarray]:
         length = 0.04 if item.get("pose_reliable") else 0.02
         _axes(cv2, pose, K, T, length, 3 if item.get("pose_reliable") else 1)
     grasp = report.get("grasp")
-    for candidates in (trace.get("candidates") or {}).values():
-        for candidate in candidates:
-            point = candidate.get("T_camera_contact")
-            projected = _project(K, np.asarray(point, dtype=np.float64)[:3, 3]) if point is not None else None
-            if projected:
-                cv2.circle(pose, projected[0], 3, (200, 200, 200), -1, cv2.LINE_AA)
+    # Every annotated region of a reliable pose: filled grey = candidate, hollow instance colour = rejected.
+    for row in report["instances"]:
+        if row.get("pose_reliable") is not True:
+            continue
+        colour = PALETTE[row.get("colour_index", 0)]
+        for marker in row.get("grasps") or []:
+            if marker["status"] == "selected":
+                continue
+            point, tip = tuple(marker["pixel"]), tuple(marker["normal_tip_pixel"])
+            cv2.line(pose, point, tip, colour, 1, cv2.LINE_AA)
+            if marker["status"] == "candidate":
+                cv2.circle(pose, point, 4, (200, 200, 200), -1, cv2.LINE_AA)
+            else:
+                cv2.circle(pose, point, 4, colour, 1, cv2.LINE_AA)
     if grasp:
         contact = _project(K, np.asarray(grasp["T_camera_grasp_tcp"], dtype=np.float64)[:3, 3]) if grasp.get("T_camera_grasp_tcp") else None
         prepare = _project(K, np.asarray(grasp["T_camera_prepare_tcp"], dtype=np.float64)[:3, 3]) if grasp.get("T_camera_prepare_tcp") else None

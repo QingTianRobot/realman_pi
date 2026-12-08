@@ -30,6 +30,22 @@ const okReport = {
   grasp: { instance_id: "box/0", grasp_id: "g3", roll_degrees: 180, contact_z_base_m: 0.2, object_width_m: 0.031, joint_travel_score_deg: 12.5 },
   images: ["rgb.jpg", "yolo.jpg", "sam.jpg", "pose.jpg", "depth.jpg"],
 };
+const REJECTED_RUN = "20261207T083000_000Z-cccccccc";
+const rejectedReport = {
+  run_id: REJECTED_RUN, arm_id: "r", object_id: "eu_plug_1124", duration_sec: 1.15, image_size: [640, 480],
+  stages: [{ stage: "capture", elapsed_sec: 0 }, { stage: "select", elapsed_sec: 1.1 }],
+  outcome: { reason: "no_candidate", candidate_count: 0, instance_count: 2,
+    message: "实例 #0：位姿可靠性筛选未通过（within_group -27.209 < 10.000）；实例 #1：抓取位 grasp_01 IK 可达性检查未完成（抓取位 IK roll 0°：timeout；准备位 IK roll 0°：timeout）；实例 #1：抓取位 grasp_02 下压角 162.8° 超过上限 40.0°" },
+  instances: [
+    { instance_id: "o:0", colour_index: 0, class_name: "eu", bbox: [10, 20, 60, 70], selected: false, rejection_reasons: [] },
+    { instance_id: "o:1", colour_index: 1, class_name: "eu", bbox: [366, 284, 415, 333], selected: false, rejection_reasons: [],
+      grasps: [
+        { grasp_id: "grasp_01", status: "rejected", reason: "GRASP_CHECK_UNAVAILABLE", pixel: [390, 300], normal_tip_pixel: [390, 280] },
+        { grasp_id: "grasp_02", status: "rejected", reason: "DOWN_ANGLE_EXCEEDED", down_angle_deg: 162.8, maximum_down_angle_deg: 40, pixel: [392, 310], normal_tip_pixel: [395, 330] },
+      ] },
+  ],
+  grasp: null, images: ["pose.jpg"],
+};
 const failedReport = {
   run_id: NEW_RUN, arm_id: "l", object_id: "", duration_sec: 0.4, stages: [{ stage: "capture", elapsed_sec: 0.01 }, { stage: "segment", elapsed_sec: 0.2 }],
   outcome: { reason: "no_object", message: "YOLO found no object", candidate_count: 0, instance_count: 0 },
@@ -65,7 +81,7 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/pose6d/runs?**", (route) => route.fulfill({ json: { runs } }));
   await page.route("**/api/pose6d/runs/*/*", (route) => {
     const [runId, name] = new URL(route.request().url()).pathname.split("/").slice(-2);
-    if (name === "report.json") return route.fulfill({ json: runId === OLD_RUN ? okReport : failedReport });
+    if (name === "report.json") return route.fulfill({ json: runId === OLD_RUN ? okReport : runId === REJECTED_RUN ? rejectedReport : failedReport });
     return route.fulfill({ body: PIXEL, contentType: "image/png" });
   });
   (page as any).__setRuns = (value: typeof runs) => { runs = value; };
@@ -129,4 +145,35 @@ test("pose6d page highlights the DetectPose6dTarget node of the running tree", a
   await expect(page.locator("#bt-state")).toContainText("pose6d_pick");
   await expect(page.locator("#bt-detect")).toContainText("Detect");
   await expect(page.locator(".bt-node.detect-highlight")).toHaveCount(1);
+});
+
+test("pose6d page lists one rejection per line and outlines the hovered instance", async ({ page }) => {
+  (page as any).__setRuns([{ run_id: REJECTED_RUN, reason: "no_candidate", arm_id: "r", duration_sec: 1.15, instance_count: 2 }]);
+  await page.goto("pose6d.html");
+  const lines = page.locator("#run-summary .message-lines li");
+  await expect(lines).toHaveCount(3);
+  // The "；" inside the IK detail does not start a new line.
+  await expect(lines.nth(1)).toContainText("准备位 IK roll 0°：timeout）");
+  await expect(page.locator("#grasp .message-lines")).toHaveCount(0);  // reasons are shown once, in the pipeline panel
+
+  await lines.nth(2).hover();
+  await expect(page.locator("#image-highlight rect.instance-box")).toHaveAttribute("x", "366");
+  await expect(page.locator("#image-highlight")).toContainText("#1 eu");
+  await expect(page.locator(".instance-line.hovered")).toHaveCount(3);  // 2 summary lines + table row
+  // The hovered line names grasp_02: the inset lists every annotated grasp with its verdict.
+  await expect(page.locator("#image-highlight .grasp-inset circle")).toHaveCount(2);
+  await expect(page.locator("#image-highlight")).toContainText("2 grasp_02 · 下压角 162.8° > 40°");
+  await expect(page.locator("#image-highlight")).toContainText("1 grasp_01 · IK 检查失败");
+  // The legend panel is widened to its longest line and stays inside the image.
+  const fit = await page.evaluate(() => {
+    const panel = document.querySelector(".inset-panel")!.getBoundingClientRect();
+    const image = document.querySelector("#image")!.getBoundingClientRect();
+    const right = Math.max(...[...document.querySelectorAll(".inset-legend")].map((text) => text.getBoundingClientRect().right));
+    return { textInside: right <= panel.right, panelInside: panel.left >= image.left && panel.right <= image.right + 0.5 };
+  });
+  expect(fit).toEqual({ textInside: true, panelInside: true });
+  await page.locator("#instances tbody tr").first().hover();
+  await expect(page.locator("#image-highlight rect.instance-box")).toHaveAttribute("x", "10");
+  await page.locator(".topbar").hover();
+  await expect(page.locator("#image-highlight rect.instance-box")).toHaveCount(0);
 });

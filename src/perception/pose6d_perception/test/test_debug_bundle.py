@@ -54,3 +54,24 @@ def test_prune_keeps_newest(tmp_path):
     (tmp_path / "not-a-run").mkdir()
     assert prune_runs(tmp_path, 2) == ids[:3]
     assert sorted(path.name for path in tmp_path.iterdir()) == sorted(ids[3:] + ["not-a-run"])
+
+
+def _markers(tmp_path, port, vision=None):
+    trace = {}
+    outcome = detect(frame(), "", settings(), vision or FakeVision(instances=_instances()), port, trace=trace)
+    directory = write_bundle(tmp_path, new_run_id(token="2"), {"arm_id": "r", "stages": []}, trace, outcome)
+    report = json.loads((directory / "report.json").read_text())
+    return outcome, report["instances"][0].get("grasps")
+
+
+def test_selected_grasp_region_gets_a_pixel_marker(tmp_path):
+    outcome, [marker] = _markers(tmp_path, ik())
+    assert outcome.reason == "ok"
+    assert marker["grasp_id"] == "top" and marker["status"] == "selected"
+    assert len(marker["pixel"]) == 2 and len(marker["normal_tip_pixel"]) == 2  # normal faces the camera here
+
+
+def test_rejected_grasp_regions_are_still_marked_with_their_reason(tmp_path):
+    outcome, [marker] = _markers(tmp_path, ik((False, 1, [], "no solution")))
+    assert outcome.reason == "no_candidate"
+    assert marker["status"] == "rejected" and marker["reason"] == "NO_ROLL_WITH_GRASP_AND_PREPARE_IK"

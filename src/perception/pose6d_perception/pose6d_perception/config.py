@@ -12,6 +12,8 @@ import yaml
 
 from .frames import from_pose, transform
 from .grasp_screening import validate_gripper_config, validate_grasp_selection_config
+from pose6d_grasp_tables.generator import GeneratorParams
+from pose6d_grasp_tables.table import read_model
 
 CALIBRATION_KEYS = ("calibration_id", "intrinsics_sha256", "T_flange_color")
 
@@ -61,6 +63,7 @@ class Settings:
     selection: dict
     gripper: dict
     joint_limits_degrees: tuple
+    grasp_tables: dict
 
 
 def _positive(section: dict, key: str, name: str) -> float:
@@ -107,12 +110,44 @@ def _check_annotation_on_mesh(object_id: str, annotation: dict, vertices: np.nda
                              f"bounding box; check mesh_scale_to_m")
 
 
+def validate_grasp_tables_config(section) -> dict:
+    """Detection keys of ``grasp_tables:``; the generator keys are checked here too so a typo fails at start."""
+    section = dict(section or {})
+    limit = section.get("table_check_limit", 20)
+    if type(limit) is not int or not 1 <= limit <= 200:
+        raise ValueError("grasp_tables.table_check_limit must be an integer from 1 through 200")
+    GeneratorParams.from_config(section)      # raises "grasp_tables.<key> ..." for bad generator keys
+    return {"table_check_limit": limit}
+
+
+def _uploaded_models(model_root: Path, configured_ids) -> dict:
+    """Specs for <model_root>/<dir>/model.json objects that the config does not list (uploaded on :8765)."""
+    found = {}
+    if not model_root.is_dir():
+        return found
+    for directory in sorted(path for path in model_root.iterdir() if path.is_dir()):
+        if not (directory / "model.json").is_file():
+            continue
+        try:
+            record = read_model(directory)
+        except (OSError, ValueError):
+            continue  # a half-written or broken upload must not stop the node
+        if record["object_id"] in configured_ids or record["object_id"] in found:
+            continue
+        if not (directory / record["mesh_file"]).is_file():
+            continue
+        found[record["object_id"]] = {"label": record["label"], "mesh_dir": directory.name,
+                                      "mesh_file": record["mesh_file"], "mesh_scale_to_m": record["mesh_scale_to_m"]}
+    return found
+
+
 def _models(raw: dict, model_root: Path) -> dict:
     configured = raw.get("models")
     if not isinstance(configured, dict) or not configured:
         raise ValueError("models must be a non-empty mapping")
+    specs = {**_uploaded_models(model_root, set(configured)), **configured}
     models = {}
-    for object_id, spec in configured.items():
+    for object_id, spec in specs.items():
         if not isinstance(spec, dict) or not isinstance(spec.get("mesh_dir"), str) or not isinstance(spec.get("mesh_file"), str):
             raise ValueError(f"model {object_id} needs mesh_dir and mesh_file")
         mesh_dir = model_root / spec["mesh_dir"]
@@ -133,7 +168,8 @@ def _models(raw: dict, model_root: Path) -> dict:
         models[object_id] = {"label": spec.get("label", object_id), "annotation": annotation,
                              "vertices_obj": vertices,
                              "grasp_enabled": spec.get("grasp_enabled", True) is True,
-                             "model_sha256": hashlib.sha256(mesh_path.read_bytes()).hexdigest()}
+                             "model_sha256": hashlib.sha256(mesh_path.read_bytes()).hexdigest(),
+                             "table_dir": mesh_dir / "enabled"}
     return models
 
 
@@ -212,7 +248,8 @@ def _profile_settings(root: Path, raw: dict, profile: dict, models: dict, limits
                     tool_name=tool_name, T_flange_tcp=from_pose(tool_pose["xyz_m"], tool_pose["quaternion_wxyz"]),
                     selection=validate_grasp_selection_config(raw.get("grasp_selection", {})),
                     gripper=validate_gripper_config(raw.get("gripper")),
-                    joint_limits_degrees=(limits[0].tolist(), limits[1].tolist()))
+                    joint_limits_degrees=(limits[0].tolist(), limits[1].tolist()),
+                    grasp_tables=validate_grasp_tables_config(raw.get("grasp_tables")))
 
 
 def _load(root: Path, model_root: Path | None, names) -> dict:

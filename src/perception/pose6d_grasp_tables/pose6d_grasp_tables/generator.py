@@ -264,11 +264,17 @@ def generate(vertices_m, faces, gripper: GripperModel, params: GeneratorParams, 
         "reject_reason": both(reasons),
         "entry_depth_m": both(entry),
     }
-    asset = GraspAsset(name="", root=Path("."), mesh=Mesh(vertices, faces), collision=None, grasps=grasps, meta={})
-    kept = asset.select(closure_ok=True, top_k=params.max_grasps, diverse=True,
+    # NMS compares closing axes without sign, so it would drop each grasp's roll twin. Select on the
+    # first roll only, then append the twin (index + n) of every selected grasp.
+    n = len(R)
+    first = {key: value[:n] for key, value in grasps.items()}
+    asset = GraspAsset(name="", root=Path("."), mesh=Mesh(vertices, faces), collision=None, grasps=first, meta={})
+    kept = asset.select(closure_ok=True, top_k=params.max_grasps // 2, diverse=True,
                         min_dist_m=params.nms_distance_m, min_angle_deg=params.nms_angle_deg)
-    rejected = np.flatnonzero(~grasps["closure_ok"])
-    rejected = rejected[np.argsort(-grasps["score"][rejected], kind="stable")][:params.max_rejected]
+    rejected = np.flatnonzero(~first["closure_ok"])
+    rejected = rejected[np.argsort(-first["score"][rejected], kind="stable")][:params.max_rejected // 2]
+    kept = np.stack([kept, kept + n], 1).reshape(-1)
+    rejected = np.stack([rejected, rejected + n], 1).reshape(-1)
     order = np.concatenate([kept, rejected]).astype(np.int64)
     result = {key: value[order] for key, value in grasps.items()}
     result["grasp_id"] = np.arange(len(order), dtype=np.int64)

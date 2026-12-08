@@ -1,0 +1,156 @@
+import sys
+import time
+
+import numpy as np
+import pytest
+import yaml
+
+from pose6d_grasp_tables.fixtures import box_obj, hand_built_table
+from pose6d_grasp_tables.table import mesh_sha256, read_json, read_table, write_table
+from realman_web_control.pose6d_models import ModelError, ModelStore
+
+
+def config(tmp_path, models=None):
+    path = tmp_path / "pose6d_perception.yaml"
+    path.write_text(yaml.safe_dump({"models": models or {}, "vision": {"pose_ws_uri": "ws://127.0.0.1:9"}}))
+    return path
+
+
+def stub(script):
+    return lambda directory, config_file: [sys.executable, "-c", script, str(directory)]
+
+
+DONE = ("import json,sys,pathlib; d=pathlib.Path(sys.argv[1]); "
+        "(d/'job.json').write_text(json.dumps({'state':'done','progress':1.0,'message':'ok'}))")
+
+
+def store(tmp_path, models=None, script=DONE):
+    root = tmp_path / "models"
+    root.mkdir()
+    return ModelStore(root, config(tmp_path, models), job_command=stub(script))
+
+
+def wait_job(model_store, object_id, timeout=10):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        job = model_store.summary(object_id)["job"]
+        if job and job["state"] in ("done", "failed"):
+            return job
+        time.sleep(.05)
+    raise AssertionError("job did not finish")
+
+
+def test_upload_registers_a_model_and_lists_it(tmp_path):
+    s = store(tmp_path)
+    summary = s.create("cube", "方块", "mm", box_obj(40, 40, 40).encode(), False)
+    assert summary["registered"] and summary["mesh_scale_to_m"] == .001 and summary["draft"] is None
+    record = read_json(s.root / "cube" / "model.json")
+    assert record["mesh_sha256"] == mesh_sha256(s.root / "cube" / "mesh.obj") and record["label"] == "方块"
+    listing = s.list_models()
+    assert [m["object_id"] for m in listing["models"]] == ["cube"] and listing["pose_server_models"] is None
+
+
+@pytest.mark.parametrize("args, status, text", [
+    (("Bad-Id", "x", "mm", b"v 0 0 0"), 400, "物体 ID"),
+    (("cube", "x", "inch", b"v 0 0 0"), 400, "单位"),
+    (("cube", "x", "mm", b""), 400, "空"),
+    (("cube", "x", "mm", b"\xff\xfe\x00garbage"), 400, "OBJ"),
+    (("cube", "x", "m", None), 400, "5–500"),
+])
+def test_upload_errors(tmp_path, args, status, text):
+    s = store(tmp_path)
+    object_id, label, unit, data = args
+    data = box_obj(1, 1, 1).encode() if data is None else data
+    with pytest.raises(ModelError) as error:
+        s.create(object_id, label, unit, data, False)
+    assert error.value.status == status and text in error.value.message
+    assert not any(p.name.endswith(".obj") for p in s.root.iterdir())    # no stray upload file
+
+
+def test_existing_id_needs_replace_and_replace_clears_tables(tmp_path):
+    s = store(tmp_path)
+    s.create("cube", "方块", "mm", box_obj(40, 40, 40).encode(), False)
+    with pytest.raises(ModelError) as error:
+        s.create("cube", "方块", "mm", box_obj(30, 30, 30).encode(), False)
+    assert error.value.status == 409
+    (s.root / "cube" / "draft").mkdir()
+    s.create("cube", "方块", "mm", box_obj(30, 30, 30).encode(), True)
+    assert not (s.root / "cube" / "draft").exists()
+
+
+def test_configured_models_cannot_be_replaced_but_can_be_generated(tmp_path):
+    s = store(tmp_path, {"plug": {"label": "插头", "mesh_dir": "plug_dir", "mesh_file": "p.obj"}})
+    (s.root / "plug_dir").mkdir()
+    (s.root / "plug_dir" / "p.obj").write_text(box_obj(.03, .02, .01))
+    with pytest.raises(ModelError) as error:
+        s.create("plug", "x", "m", box_obj(.03, .02, .01).encode(), True)
+    assert error.value.status == 409
+    summary = s.start_job("plug")
+    assert summary["configured"] and summary["job"]["state"] in ("queued", "running", "done")
+    record = read_json(s.root / "plug_dir" / "model.json")
+    assert record["object_id"] == "plug" and record["mesh_file"] == "p.obj" and record["mesh_scale_to_m"] == 1.0
+    assert wait_job(s, "plug")["state"] == "done"
+
+
+def test_only_one_job_runs_at_a_time(tmp_path):
+    s = store(tmp_path, script="import time; time.sleep(2)")
+    for name in ("a", "b"):
+        s.create(name, name, "mm", box_obj(40, 40, 40).encode(), False)
+    s.start_job("a")
+    with pytest.raises(ModelError) as error:
+        s.start_job("b")
+    assert error.value.status == 409 and "a" in error.value.message
+
+
+def test_a_crashed_job_is_reported_failed(tmp_path):
+    s = store(tmp_path, script="import sys; sys.exit(3)")
+    s.create("cube", "方块", "mm", box_obj(40, 40, 40).encode(), False)
+    s.start_job("cube")
+    job = wait_job(s, "cube")
+    assert job["state"] == "failed" and "3" in job["message"]
+
+
+def draft(s, object_id, sha=None, scores=(.5, .9)):
+    poses = [np.eye(4)] * len(scores)
+    grasps, meta = hand_built_table(poses, widths=[.03] * len(scores), scores=list(scores),
+                                    mesh_sha256=sha or mesh_sha256(s.root / object_id / "mesh.obj"))
+    write_table(s.root / object_id / "draft", grasps, meta)
+
+
+def test_enable_promotes_the_draft_and_refuses_a_stale_one(tmp_path):
+    s = store(tmp_path)
+    s.create("cube", "方块", "mm", box_obj(40, 40, 40).encode(), False)
+    with pytest.raises(ModelError) as error:
+        s.enable("cube")
+    assert error.value.status == 409
+    draft(s, "cube")
+    summary = s.enable("cube")
+    assert summary["enabled"]["passing"] == 2 and (s.root / "cube" / "enabled").is_symlink()
+    assert len(read_table(s.root / "cube" / "enabled")) == 2
+    draft(s, "cube", sha="f" * 64)
+    assert s.summary("cube")["draft"]["stale"] is True
+    with pytest.raises(ModelError) as error:
+        s.enable("cube")
+    assert error.value.status == 409 and "网格" in error.value.message
+
+
+def test_table_preview_returns_the_best_first(tmp_path):
+    s = store(tmp_path)
+    s.create("cube", "方块", "mm", box_obj(40, 40, 40).encode(), False)
+    draft(s, "cube", scores=(.2, .9, .5))
+    preview = s.table_preview("cube", "draft", 2)
+    assert [g["score"] for g in preview["grasps"]] == [.9, .5]
+    assert len(preview["grasps"][0]["T_O_G"]) == 4 and preview["mesh_scale_to_m"] == .001
+    with pytest.raises(ModelError) as error:
+        s.table_preview("cube", "enabled", 10)
+    assert error.value.status == 404
+    with pytest.raises(ModelError):
+        s.table_preview("cube", "other", 10)
+
+
+def test_missing_models_root_is_service_unavailable(tmp_path):
+    s = ModelStore(tmp_path / "absent", config(tmp_path))
+    assert s.list_models()["models"] == []
+    with pytest.raises(ModelError) as error:
+        s.create("cube", "x", "mm", box_obj(40, 40, 40).encode(), False)
+    assert error.value.status == 503

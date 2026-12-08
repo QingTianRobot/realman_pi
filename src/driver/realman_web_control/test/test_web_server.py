@@ -310,3 +310,38 @@ def test_pose6d_runs_list_newest_complete_bundles_and_serve_whitelisted_files(tm
     for run_id, name in ((newer, "../report.json"), (newer, "secret.txt"), ("../x", "report.json"), (partial, "report.json")):
         with pytest.raises(web.HTTPNotFound):
             asyncio.run(server._pose6d_run_file(FakeRunRequest(run_id, name)))
+
+
+class FakeContent:
+    def __init__(self, data: bytes):
+        self.data = data
+
+    async def iter_chunked(self, size):
+        for start in range(0, len(self.data), size):
+            yield self.data[start:start + size]
+
+
+class FakeUploadRequest:
+    def __init__(self, data: bytes, query: dict[str, str], object_id: str = ""):
+        self.content = FakeContent(data)
+        self.query = query
+        self.headers = {}
+        self.match_info = {"object_id": object_id}
+
+
+def test_pose6d_model_routes_upload_list_and_report_errors(tmp_path):
+    from pose6d_grasp_tables.fixtures import box_obj
+
+    server = _pose6d_server(tmp_path)
+    models_root = tmp_path / "models"
+    models_root.mkdir()
+    server.set_pose6d_model_root(models_root)
+    response = asyncio.run(server._pose6d_model_upload(FakeUploadRequest(
+        box_obj(40, 40, 40).encode(), {"object_id": "cube", "label": "方块", "unit": "mm"})))
+    assert response.status == 200 and json.loads(response.body)["object_id"] == "cube"
+    listing = json.loads(asyncio.run(server._pose6d_models(FakeRequest())).body)
+    assert "cube" in [m["object_id"] for m in listing["models"]]
+    response = asyncio.run(server._pose6d_model_upload(FakeUploadRequest(b"", {"object_id": "BAD"})))
+    assert response.status == 400 and "物体 ID" in json.loads(response.body)["error"]
+    response = asyncio.run(server._pose6d_model_enable(FakeUploadRequest(b"", {}, "cube")))
+    assert response.status == 409

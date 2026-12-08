@@ -274,6 +274,9 @@ services:
       # (same mount as the bringup container).
       - ./config/ros:/opt/rm65_ws/config/ros:rw
       - ./logs:/opt/rm65_ws/logs
+      # /pose6d.html object models: uploads, generated grasp tables and the enabled-table switch. Same host
+      # directory pose6d_perception mounts read-only.
+      - ${POSE6D_MODEL_DIR:-../pose6d-models}:/models:rw
     # Production :8765 console: recover after host reboot or Docker restart like
     # realman_bringup_remote; `docker compose stop` still keeps it down.
     restart: unless-stopped

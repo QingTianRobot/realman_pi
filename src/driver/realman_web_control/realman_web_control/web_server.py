@@ -221,6 +221,7 @@ class WebControlServer:
         calibration_log_root: str | Path,
         on_command: Callable[[str, dict[str, Any]], None],
         pose6d_config_file: str | Path | None = None,
+        pose6d_model_root: str | Path | None = None,
         on_client_connected: Callable[[str], None] | None,
         logger: Any,
         param_store: Any = None,
@@ -245,6 +246,9 @@ class WebControlServer:
         self.param_reader = param_reader
         # Topbar link strip (GET /api/links); None answers "unavailable".
         self.link_reader = link_reader
+        self.pose6d_models: Any = None
+        if pose6d_model_root is not None:
+            self.set_pose6d_model_root(pose6d_model_root)
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
@@ -256,6 +260,11 @@ class WebControlServer:
         self._bt_runtime_latest: dict[str, Any] = dict(BT_RUNTIME_UNAVAILABLE)
         self._bt_runtime_task: asyncio.Task[None] | None = None
         self._bt_clients_present: asyncio.Event | None = None
+
+    def set_pose6d_model_root(self, root: str | Path) -> None:
+        from .pose6d_models import ModelStore
+
+        self.pose6d_models = ModelStore(root, self.pose6d_config_file)
 
     @property
     def read_only(self) -> bool:
@@ -343,6 +352,13 @@ class WebControlServer:
         app.router.add_get("/api/pose6d/config", self._pose6d_config)
         app.router.add_get("/api/pose6d/runs", self._pose6d_runs)
         app.router.add_get("/api/pose6d/runs/{run_id}/{name}", self._pose6d_run_file)
+        app.router.add_get("/api/pose6d/models", self._pose6d_models)
+        app.router.add_post("/api/pose6d/models", self._pose6d_model_upload)
+        app.router.add_get("/api/pose6d/models/{object_id}", self._pose6d_model)
+        app.router.add_get("/api/pose6d/models/{object_id}/mesh.obj", self._pose6d_model_mesh)
+        app.router.add_get("/api/pose6d/models/{object_id}/table", self._pose6d_model_table)
+        app.router.add_post("/api/pose6d/models/{object_id}/generate", self._pose6d_model_generate)
+        app.router.add_post("/api/pose6d/models/{object_id}/enable", self._pose6d_model_enable)
         app.router.add_get("/ws", self._websocket)
         app.router.add_get("/models/{path:.*}", self._model_asset)
         app.router.add_get("/{path:.*}", self._static_asset)
@@ -924,6 +940,84 @@ class WebControlServer:
             return web.FileResponse(candidate, headers={"Cache-Control": "no-store", "Content-Type": "application/json"})
         # Bundles are immutable once report.json exists.
         return web.FileResponse(candidate, headers={"Cache-Control": "max-age=3600"})
+
+    async def _pose6d_models_json(self, call: Callable[[Any], Any]) -> Any:
+        from aiohttp import web
+
+        from .pose6d_models import ModelError
+
+        headers = {"Cache-Control": "no-store"}
+        if self.pose6d_models is None:
+            return web.json_response({"error": "pose6d 模型目录未配置"}, status=503, headers=headers)
+        try:
+            payload = await asyncio.get_running_loop().run_in_executor(None, call, self.pose6d_models)
+        except ModelError as error:
+            return web.json_response({"error": error.message}, status=error.status, headers=headers)
+        return web.json_response(payload, headers=headers)
+
+    def _pose6d_write_allowed(self, request: Any) -> None:
+        from aiohttp import web
+
+        if not self._origin_allowed(request):
+            raise web.HTTPForbidden(text="origin is not allowed")
+
+    async def _pose6d_models(self, _request: Any) -> Any:
+        return await self._pose6d_models_json(lambda store: store.list_models())
+
+    async def _pose6d_model(self, request: Any) -> Any:
+        object_id = request.match_info["object_id"]
+        return await self._pose6d_models_json(lambda store: store.summary(object_id))
+
+    async def _pose6d_model_upload(self, request: Any) -> Any:
+        from aiohttp import web
+
+        from .pose6d_models import MAX_UPLOAD_BYTES
+
+        self._pose6d_write_allowed(request)
+        chunks: list[bytes] = []
+        size = 0
+        async for chunk in request.content.iter_chunked(1 << 16):
+            size += len(chunk)
+            if size > MAX_UPLOAD_BYTES:
+                return web.json_response({"error": "文件超过 50 MB"}, status=413)
+            chunks.append(chunk)
+        data = b"".join(chunks)
+        query = request.query
+        return await self._pose6d_models_json(lambda store: store.create(
+            query.get("object_id", ""), query.get("label", ""), query.get("unit", "m"), data,
+            query.get("replace") == "1"))
+
+    async def _pose6d_model_generate(self, request: Any) -> Any:
+        self._pose6d_write_allowed(request)
+        object_id = request.match_info["object_id"]
+        return await self._pose6d_models_json(lambda store: store.start_job(object_id))
+
+    async def _pose6d_model_enable(self, request: Any) -> Any:
+        self._pose6d_write_allowed(request)
+        object_id = request.match_info["object_id"]
+        return await self._pose6d_models_json(lambda store: store.enable(object_id))
+
+    async def _pose6d_model_table(self, request: Any) -> Any:
+        object_id = request.match_info["object_id"]
+        which = request.query.get("which", "draft")
+        try:
+            top = int(request.query.get("top", "50"))
+        except ValueError:
+            top = 50
+        return await self._pose6d_models_json(lambda store: store.table_preview(object_id, which, top))
+
+    async def _pose6d_model_mesh(self, request: Any) -> Any:
+        from aiohttp import web
+
+        from .pose6d_models import ModelError
+
+        if self.pose6d_models is None:
+            raise web.HTTPNotFound()
+        try:
+            path = self.pose6d_models.mesh_path(request.match_info["object_id"])
+        except ModelError as error:
+            raise web.HTTPNotFound(text=error.message) from error
+        return web.FileResponse(path, headers={"Cache-Control": "no-store", "Content-Type": "text/plain"})
 
     def _origin_allowed(self, request: Any) -> bool:
         origin = request.headers.get("Origin")

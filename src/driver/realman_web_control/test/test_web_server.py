@@ -345,3 +345,74 @@ def test_pose6d_model_routes_upload_list_and_report_errors(tmp_path):
     assert response.status == 400 and "物体 ID" in json.loads(response.body)["error"]
     response = asyncio.run(server._pose6d_model_enable(FakeUploadRequest(b"", {}, "cube")))
     assert response.status == 409
+
+
+class FakeBadOriginRequest(FakeUploadRequest):
+    """Like FakeUploadRequest but carries a cross-origin Origin header."""
+    scheme = "http"
+    host = "127.0.0.1:8765"
+
+    def __init__(self, data: bytes, query: dict[str, str], object_id: str = ""):
+        super().__init__(data, query, object_id)
+        self.headers = {"Origin": "http://evil.example.com"}
+
+
+def _pose6d_server_with_models(tmp_path):
+    """Return a server that has a model 'cube' already uploaded."""
+    from pose6d_grasp_tables.fixtures import box_obj, hand_built_table
+    from pose6d_grasp_tables.table import write_table, mesh_sha256
+
+    server = _pose6d_server(tmp_path)
+    models_root = tmp_path / "models"
+    models_root.mkdir()
+    server.set_pose6d_model_root(models_root)
+    asyncio.run(server._pose6d_model_upload(FakeUploadRequest(
+        box_obj(40, 40, 40).encode(), {"object_id": "cube", "label": "方块", "unit": "mm"})))
+    # Write a draft table so table / enable routes can be exercised
+    cube_dir = models_root / "cube"
+    import numpy as np
+    poses = [np.eye(4)]
+    grasps, meta = hand_built_table(poses, widths=[.03], scores=[.8],
+                                    mesh_sha256=mesh_sha256(cube_dir / "mesh.obj"))
+    write_table(cube_dir / "draft", grasps, meta)
+    return server, models_root
+
+
+def test_pose6d_model_mesh_route(tmp_path):
+    server, _ = _pose6d_server_with_models(tmp_path)
+    response = asyncio.run(server._pose6d_model_mesh(FakeUploadRequest(b"", {}, "cube")))
+    # FileResponse — check the path name
+    assert Path(response._path).name == "mesh.obj"
+    assert response.headers.get("Cache-Control") == "no-store"
+
+
+def test_pose6d_model_table_route(tmp_path):
+    server, _ = _pose6d_server_with_models(tmp_path)
+    req = type("R", (), {"match_info": {"object_id": "cube"},
+                         "query": {"which": "draft", "top": "10"}})()
+    response = asyncio.run(server._pose6d_model_table(req))
+    payload = json.loads(response.body)
+    assert payload["which"] == "draft" and len(payload["grasps"]) == 1
+
+
+def test_pose6d_model_generate_route(tmp_path):
+    server, _ = _pose6d_server_with_models(tmp_path)
+    response = asyncio.run(server._pose6d_model_generate(FakeUploadRequest(b"", {}, "cube")))
+    payload = json.loads(response.body)
+    assert payload["job"]["state"] in ("queued", "running", "done", "failed")
+    if server.pose6d_models._process is not None:
+        server.pose6d_models._process.terminate()
+        server.pose6d_models._process.wait(timeout=5)
+
+
+def test_pose6d_post_routes_reject_bad_origin(tmp_path):
+    server, _ = _pose6d_server_with_models(tmp_path)
+
+    with pytest.raises(web.HTTPForbidden):
+        asyncio.run(server._pose6d_model_generate(FakeBadOriginRequest(b"", {}, "cube")))
+
+    with pytest.raises(web.HTTPForbidden):
+        asyncio.run(server._pose6d_model_enable(FakeBadOriginRequest(b"", {}, "cube")))
+
+    with pytest.raises(web.HTTPForbidden):
+        asyncio.run(server._pose6d_model_upload(FakeBadOriginRequest(b"", {"object_id": "cube"})))

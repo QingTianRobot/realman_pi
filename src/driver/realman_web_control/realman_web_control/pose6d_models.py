@@ -142,10 +142,20 @@ class ModelStore:
         if record is None:
             raise ModelError(404, f"没有物体 {object_id}")
         directory = self._model_dir(object_id)
-        mesh = directory / record["mesh_file"]
+        # For configured models, reflect current config values in summary
+        spec = self._configured().get(object_id)
+        if spec is not None:
+            label = str(spec.get("label", object_id))
+            mesh_scale_to_m = float(spec.get("mesh_scale_to_m", 1.0))
+            mesh_file = str(spec.get("mesh_file", record.get("mesh_file", "")))
+        else:
+            label = record["label"]
+            mesh_scale_to_m = record["mesh_scale_to_m"]
+            mesh_file = record["mesh_file"]
+        mesh = directory / mesh_file
         current_sha = mesh_sha256(mesh) if mesh.is_file() else None
-        return {"object_id": object_id, "label": record["label"], "mesh_file": record["mesh_file"],
-                "mesh_scale_to_m": record["mesh_scale_to_m"], "configured": object_id in self._configured(),
+        return {"object_id": object_id, "label": label, "mesh_file": mesh_file,
+                "mesh_scale_to_m": mesh_scale_to_m, "configured": spec is not None,
                 "registered": (directory / "model.json").is_file(), "mesh_present": mesh.is_file(),
                 "job": self._reconcile(object_id, directory, read_job(directory)),
                 "draft": self._table_summary(directory / "draft", current_sha),
@@ -178,16 +188,15 @@ class ModelStore:
         return {"root": str(self.root), "models": models, "pose_server_models": self.pose_server_models()}
 
     # -- actions ---------------------------------------------------------------------------------------
-    def _job_busy(self) -> str | None:
-        with self._lock:
-            if self._process is not None and self._process.poll() is None:
-                return self._process_id
-        return None
-
     def create(self, object_id, label, unit, data: bytes, replace: bool) -> dict:
         object_id = self._check_id(object_id)
-        if object_id in self._configured():
+        configured = self._configured()
+        # Refuse ids that equal any configured key OR any configured mesh_dir
+        configured_dirs = {str(v.get("mesh_dir")) for v in configured.values() if v.get("mesh_dir")}
+        if object_id in configured:
             raise ModelError(409, "该物体在 pose6d_perception.yaml 中配置，网格不能在网页上替换")
+        if object_id in configured_dirs:
+            raise ModelError(409, "该目录名是已配置物体的网格目录，不能覆盖")
         if unit not in UNIT_SCALE:
             raise ModelError(400, "单位只能是 m、cm 或 mm")
         if not data:
@@ -196,42 +205,72 @@ class ModelStore:
             raise ModelError(413, "文件超过 50 MB")
         if not self.root.is_dir():
             raise ModelError(503, f"模型目录 {self.root} 不存在（检查 POSE6D_MODEL_DIR 挂载）")
-        directory = self.root / object_id
-        if directory.exists() and not replace:
-            raise ModelError(409, '物体 ID 已存在；勾选“替换网格”可覆盖（会清除已生成和启用的抓取表）')
-        if self._job_busy() == object_id:
-            raise ModelError(409, "该物体正在生成抓取表")
+        # Parse and validate OBJ before acquiring lock (CPU-intensive)
         upload = self.root / f".upload-{uuid.uuid4().hex}.obj"
         upload.write_bytes(data)
         try:
             try:
                 mesh = load_obj(upload)
             except (ValueError, UnicodeDecodeError, IndexError) as error:
-                raise ModelError(400, f"OBJ 解析失败：{error}") from error
+                # Strip absolute temp path prefix from error message
+                msg = str(error)
+                if ": " in msg:
+                    msg = msg.split(": ", 1)[1]
+                raise ModelError(400, f"OBJ 解析失败：{msg}") from error
             vertices = mesh.vertices[np.unique(mesh.faces)] * UNIT_SCALE[unit]
             diagonal = float(np.linalg.norm(vertices.max(axis=0) - vertices.min(axis=0)))
             if not 0.005 <= diagonal <= 0.5:
                 raise ModelError(400, f"按所选单位，包围盒对角线 {diagonal * 1000:.1f} mm 不在 5–500 mm 范围内")
-            if directory.exists():
-                shutil.rmtree(directory)
-            directory.mkdir(parents=True)
-            os.replace(upload, directory / MESH_FILE)
+            # Hold lock across existence check, delete, mkdir, and write
+            with self._lock:
+                if (self._process is not None and self._process.poll() is None
+                        and self._process_id == object_id):
+                    raise ModelError(409, "该物体正在生成抓取表")
+                directory = self.root / object_id
+                if directory.is_symlink():
+                    raise ModelError(409, f"目录 {object_id} 是符号链接，无法覆盖")
+                if directory.exists() and not replace:
+                    raise ModelError(409, '物体 ID 已存在；勾选"替换网格"可覆盖（会清除已生成和启用的抓取表）')
+                if directory.exists():
+                    # Only delete if it is a web-uploaded model (model.json with matching object_id)
+                    try:
+                        existing = read_model(directory)
+                    except (OSError, ValueError):
+                        raise ModelError(409, f"目录 {object_id} 存在但不含有效 model.json，无法覆盖")
+                    if existing.get("object_id") != object_id:
+                        raise ModelError(409, f"目录 {object_id} 包含其他物体（{existing.get('object_id')}），无法覆盖")
+                    shutil.rmtree(directory)
+                directory.mkdir(parents=True)
+                os.replace(upload, directory / MESH_FILE)
+                write_json(directory / "model.json", {
+                    "object_id": object_id, "label": (str(label).strip() or object_id)[:64],
+                    "mesh_file": MESH_FILE, "mesh_scale_to_m": UNIT_SCALE[unit],
+                    "mesh_sha256": mesh_sha256(directory / MESH_FILE), "unit": unit, "created_at": _now()})
         finally:
             upload.unlink(missing_ok=True)
-        write_json(directory / "model.json", {
-            "object_id": object_id, "label": (str(label).strip() or object_id)[:64], "mesh_file": MESH_FILE,
-            "mesh_scale_to_m": UNIT_SCALE[unit], "mesh_sha256": mesh_sha256(directory / MESH_FILE),
-            "unit": unit, "created_at": _now()})
         return self.summary(object_id)
 
     def _ensure_model_json(self, object_id: str, directory: Path) -> None:
+        """Write (or rebuild for configured models) model.json before spawning a job."""
+        spec = self._configured().get(object_id)
+        if spec is not None:
+            # Configured model: always rebuild from config + current mesh sha so sha matches
+            record = self._record(object_id)
+            if record is None:
+                raise ModelError(404, f"没有物体 {object_id}")
+            mesh = directory / record["mesh_file"]
+            if not mesh.is_file():
+                raise ModelError(404, f"找不到网格 {mesh.name}")
+            write_json(directory / "model.json", {**record, "mesh_sha256": mesh_sha256(mesh), "created_at": _now()})
+            return
+        # Uploaded model: write only if model.json is absent or sha is missing
         record = self._record(object_id)
         if record is None:
             raise ModelError(404, f"没有物体 {object_id}")
         mesh = directory / record["mesh_file"]
         if not mesh.is_file():
-            raise ModelError(404, f"找不到网格 {mesh}")
-        if record["mesh_sha256"] is None or (directory / "model.json").is_file() is False:
+            raise ModelError(404, f"找不到网格 {mesh.name}")
+        if record["mesh_sha256"] is None or not (directory / "model.json").is_file():
             write_json(directory / "model.json", {**record, "mesh_sha256": mesh_sha256(mesh), "created_at": _now()})
 
     def start_job(self, object_id) -> dict:
@@ -244,26 +283,41 @@ class ModelStore:
                 raise ModelError(409, f"{self._process_id} 正在生成抓取表，请等待完成")
             self._ensure_model_json(object_id, directory)
             write_job(directory, state="queued", progress=0.0, message="等待启动", started_at=_now(), finished_at=None)
-            with (directory / "job.log").open("wb") as log:
-                self._process = subprocess.Popen(self.job_command(directory, self.config_file),
-                                                 stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-            self._process_id = object_id
+            try:
+                with (directory / "job.log").open("wb") as log:
+                    self._process = subprocess.Popen(self.job_command(directory, self.config_file),
+                                                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                self._process_id = object_id
+            except Exception as error:
+                write_job(directory, state="failed", finished_at=_now(),
+                          message=f"无法启动生成进程：{error}")
+                raise ModelError(503, f"无法启动生成进程：{error}") from error
         return self.summary(object_id)
 
     def enable(self, object_id) -> dict:
         object_id = self._check_id(object_id)
         directory = self._model_dir(object_id)
-        if self._job_busy() == object_id:
-            raise ModelError(409, "抓取表生成中，完成后再启用")
-        summary = self.summary(object_id)
-        if summary["draft"] is None:
-            raise ModelError(409, "还没有生成好的抓取表")
-        if summary["draft"]["stale"]:
-            raise ModelError(409, "网格已变更，请重新生成后再启用")
-        try:
-            promote(directory)
-        except (OSError, ValueError) as error:
-            raise ModelError(400, f"草稿不可用：{error}") from error
+        with self._lock:
+            if (self._process is not None and self._process.poll() is None
+                    and self._process_id == object_id):
+                raise ModelError(409, "抓取表生成中，完成后再启用")
+            # Inspect draft directly (can't call summary() — would deadlock via _reconcile)
+            record = self._record(object_id)
+            if record is None:
+                raise ModelError(404, f"没有物体 {object_id}")
+            spec = self._configured().get(object_id)
+            mesh_file = str(spec.get("mesh_file", record.get("mesh_file", ""))) if spec else record["mesh_file"]
+            mesh = directory / mesh_file
+            current_sha = mesh_sha256(mesh) if mesh.is_file() else None
+            draft_summary = self._table_summary(directory / "draft", current_sha)
+            if draft_summary is None:
+                raise ModelError(409, "还没有生成好的抓取表")
+            if draft_summary["stale"]:
+                raise ModelError(409, "网格已变更，请重新生成后再启用")
+            try:
+                promote(directory)
+            except (OSError, ValueError) as error:
+                raise ModelError(400, f"草稿不可用：{error}") from error
         return self.summary(object_id)
 
     def table_preview(self, object_id, which: str, top: int) -> dict:

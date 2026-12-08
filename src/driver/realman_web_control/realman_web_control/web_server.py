@@ -979,7 +979,8 @@ class WebControlServer:
         async for chunk in request.content.iter_chunked(1 << 16):
             size += len(chunk)
             if size > MAX_UPLOAD_BYTES:
-                return web.json_response({"error": "文件超过 50 MB"}, status=413)
+                return web.json_response({"error": "文件超过 50 MB"}, status=413,
+                                         headers={"Cache-Control": "no-store"})
             chunks.append(chunk)
         data = b"".join(chunks)
         query = request.query

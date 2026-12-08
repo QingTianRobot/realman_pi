@@ -97,9 +97,15 @@ def test_only_one_job_runs_at_a_time(tmp_path):
     for name in ("a", "b"):
         s.create(name, name, "mm", box_obj(40, 40, 40).encode(), False)
     s.start_job("a")
-    with pytest.raises(ModelError) as error:
-        s.start_job("b")
-    assert error.value.status == 409 and "a" in error.value.message
+    try:
+        with pytest.raises(ModelError) as error:
+            s.start_job("b")
+        assert error.value.status == 409 and "a" in error.value.message
+    finally:
+        # Terminate the sleeping child so it does not outlive the test
+        if s._process is not None:
+            s._process.terminate()
+            s._process.wait(timeout=5)
 
 
 def test_a_crashed_job_is_reported_failed(tmp_path):
@@ -154,3 +160,83 @@ def test_missing_models_root_is_service_unavailable(tmp_path):
     with pytest.raises(ModelError) as error:
         s.create("cube", "x", "mm", box_obj(40, 40, 40).encode(), False)
     assert error.value.status == 503
+
+
+def test_create_refuses_configured_mesh_dir_as_id(tmp_path):
+    """create() must refuse ids equal to any configured mesh_dir, not just configured keys."""
+    s = store(tmp_path, {"plug": {"label": "插头", "mesh_dir": "plug_dir", "mesh_file": "p.obj"}})
+    (s.root / "plug_dir").mkdir()
+    (s.root / "plug_dir" / "p.obj").write_text(box_obj(.03, .02, .01))
+    with pytest.raises(ModelError) as error:
+        s.create("plug_dir", "x", "m", box_obj(.03, .02, .01).encode(), True)
+    assert error.value.status == 409
+    # Vendor mesh must still be intact
+    assert (s.root / "plug_dir" / "p.obj").exists()
+
+
+def test_create_refuses_symlink_directory(tmp_path):
+    """create() must not rmtree a symlink directory."""
+    s = store(tmp_path)
+    target = tmp_path / "external"
+    target.mkdir()
+    (s.root / "myid").symlink_to(target)
+    with pytest.raises(ModelError) as error:
+        s.create("myid", "x", "m", box_obj(.03, .02, .01).encode(), True)
+    assert error.value.status == 409
+    assert (s.root / "myid").is_symlink()   # symlink must still exist
+
+
+def test_create_refuses_replace_without_model_json(tmp_path):
+    """replace=True on a directory that lacks a valid model.json must be refused."""
+    s = store(tmp_path)
+    (s.root / "foreign").mkdir()
+    with pytest.raises(ModelError) as error:
+        s.create("foreign", "x", "m", box_obj(.03, .02, .01).encode(), True)
+    assert error.value.status == 409
+
+
+def test_obj_parse_error_does_not_leak_temp_path(tmp_path):
+    """ModelError messages from OBJ parse failures must not expose the upload temp path."""
+    s = store(tmp_path)
+    with pytest.raises(ModelError) as error:
+        s.create("x", "x", "m", b"not valid obj\n", False)
+    assert "/models/.upload-" not in error.value.message
+    assert str(s.root) not in error.value.message
+
+
+def test_configured_summary_reflects_config_values(tmp_path):
+    """summary() for a configured model must use current label/mesh_scale_to_m from config."""
+    s = store(tmp_path, {"plug": {"label": "插头", "mesh_dir": "plug_dir",
+                                  "mesh_file": "p.obj", "mesh_scale_to_m": 0.001}})
+    (s.root / "plug_dir").mkdir()
+    (s.root / "plug_dir" / "p.obj").write_text(box_obj(.03, .02, .01))
+    summary = s.summary("plug")
+    assert summary["label"] == "插头" and summary["mesh_scale_to_m"] == 0.001
+
+
+def test_configured_model_json_rebuilt_before_job(tmp_path):
+    """start_job() for a configured model must rebuild model.json with the current mesh sha."""
+    s = store(tmp_path, {"plug": {"label": "插头", "mesh_dir": "plug_dir", "mesh_file": "p.obj"}})
+    (s.root / "plug_dir").mkdir()
+    mesh = s.root / "plug_dir" / "p.obj"
+    mesh.write_text(box_obj(.03, .02, .01))
+    # Write a stale model.json with wrong sha
+    import json
+    (s.root / "plug_dir" / "model.json").write_text(json.dumps({
+        "object_id": "plug", "label": "old", "mesh_file": "p.obj",
+        "mesh_scale_to_m": 1.0, "mesh_sha256": "deadbeef" * 8}))
+    s.start_job("plug")
+    record = read_json(s.root / "plug_dir" / "model.json")
+    assert record["mesh_sha256"] == mesh_sha256(mesh)
+    assert wait_job(s, "plug")["state"] == "done"
+
+
+def test_default_job_command_shape(tmp_path):
+    """_default_job_command returns [sys.executable, '-m', 'pose6d_grasp_tables.job', <dir>, '--config', <cfg>]."""
+    from realman_web_control.pose6d_models import _default_job_command
+
+    directory = tmp_path / "mymodel"
+    config_file = tmp_path / "config.yaml"
+    cmd = _default_job_command(directory, config_file)
+    assert cmd == [sys.executable, "-m", "pose6d_grasp_tables.job", str(directory),
+                   "--config", str(config_file)]

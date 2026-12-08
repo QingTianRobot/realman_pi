@@ -46,7 +46,7 @@ app.innerHTML = `
     <section class="panel history-panel"><div class="panel-title"><div><span class="eyebrow">HISTORY</span><h2>识别记录</h2></div><button id="refresh" class="button ghost" type="button">刷新</button></div><ul id="runs" class="runs"><li class="hint">读取中…</li></ul></section>
     </div>
     <div class="pose-col pose-col-right">
-    <section class="panel image-panel"><div class="panel-title"><div><span class="eyebrow">OVERLAYS</span><h2>识别画面</h2></div><span id="image-run" class="status">—</span></div><div id="image-tabs" class="image-tabs" role="tablist"></div><figure class="image-stage"><img id="image" alt="" hidden /><figcaption id="image-empty" class="hint">选择一次识别记录后显示 YOLO 框、SAM 掩码、6D 坐标轴和抓取点。</figcaption></figure><p class="hint legend">坐标轴：<b class="ax-x">X</b> <b class="ax-y">Y</b> <b class="ax-z">Z</b>；粗轴 = 可靠位姿，细轴 = 未通过 within-group 阈值；灰点 = 候选抓取点，红点 = 选中抓取 TCP，紫线 = 夹爪闭合方向与物体宽度，黄箭头 = 预备点 → 抓取点。</p></section>
+    <section class="panel image-panel"><div class="panel-title"><div><span class="eyebrow">OVERLAYS</span><h2>识别画面</h2></div><span id="image-run" class="status">—</span></div><div id="image-tabs" class="image-tabs" role="tablist"></div><figure class="image-stage"><div id="image-frame" class="image-frame" hidden><img id="image" alt="" /><svg id="image-highlight" class="image-highlight" aria-hidden="true"></svg></div><figcaption id="image-empty" class="hint">选择一次识别记录后显示 YOLO 框、SAM 掩码、6D 坐标轴和抓取点。</figcaption></figure><p class="hint legend">坐标轴：<b class="ax-x">X</b> <b class="ax-y">Y</b> <b class="ax-z">Z</b>；粗轴 = 可靠位姿，细轴 = 未通过 within-group 阈值；灰点 = 候选抓取点，红点 = 选中抓取 TCP，紫线 = 夹爪闭合方向与物体宽度，黄箭头 = 预备点 → 抓取点。</p></section>
     <section class="panel grasp-panel"><div class="panel-title"><div><span class="eyebrow">GRASP</span><h2>生成的抓取位置</h2></div><span id="grasp-state" class="status">—</span></div><div id="grasp" class="grasp hint">无选中的抓取。</div></section>
     <section class="panel instance-panel"><div class="panel-title"><div><span class="eyebrow">INSTANCES</span><h2>实例明细</h2></div><span id="instance-count" class="status">0</span></div><div class="table-wrap"><table id="instances"><thead><tr><th></th><th>类别</th><th>置信度</th><th>掩码像素</th><th>有效深度</th><th>位姿</th><th>within-group</th><th>候选</th><th>结果</th></tr></thead><tbody><tr><td colspan="9" class="hint">—</td></tr></tbody></table></div></section>
     </div>
@@ -70,6 +70,8 @@ const triggerState = $("#trigger-state");
 const triggerHint = $("#trigger-hint");
 const imageTabs = $("#image-tabs");
 const image = $<HTMLImageElement>("#image");
+const imageFrame = $("#image-frame");
+const imageHighlight = document.querySelector<SVGSVGElement>("#image-highlight")!;
 const imageEmpty = $("#image-empty");
 const imageRun = $("#image-run");
 const grasp = $("#grasp");
@@ -87,6 +89,7 @@ let runs: RunSummary[] = [];
 let shownRun = "";
 let shownImages: string[] = [];
 let activeImage = "pose.jpg";
+let shownReport: Report | undefined;
 // Live run as reported by /pose6d_perception/events.
 let live: { run_id: string; stages: { stage: string; elapsed_sec: number }[]; arm_id?: string; object_id?: string; result?: Record<string, any> } | undefined;
 const btToggled = new Map<string, boolean>();
@@ -104,6 +107,19 @@ function runTime(run: { started_at?: number; run_id: string }) {
   if (typeof run.started_at === "number") return new Date(run.started_at * 1000).toLocaleString();
   const match = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})/.exec(run.run_id);
   return match ? new Date(Date.UTC(+match[1], +match[2] - 1, +match[3], +match[4], +match[5], +match[6])).toLocaleString() : run.run_id;
+}
+// The node joins one rejection per instance/grasp with "；" (IK details nest "；" inside parentheses, so
+// only split before the next "实例 #N：").
+function messageLines(message: unknown) {
+  const text = String(message ?? "").trim();
+  if (!text) return "";
+  const lines = text.split(/；(?=实例 #)/).map((line) => {
+    const match = /^实例 #(\d+)：/.exec(line);
+    if (!match) return `<li>${escapeHtml(line)}</li>`;
+    const index = Number(match[1]);
+    return `<li class="instance-line" data-instance="${index}"><span class="swatch" style="background:${PALETTE[index % PALETTE.length]}"></span><span>${escapeHtml(line)}</span></li>`;
+  });
+  return `<ul class="message-lines">${lines.join("")}</ul>`;
 }
 function reasonPill(reason?: string) {
   const ok = reason === "ok";
@@ -168,7 +184,7 @@ function renderStages() {
   if (live.result) {
     runState.textContent = live.result.reason === "ok" ? "OK" : String(live.result.reason).toUpperCase();
     runState.className = `status ${live.result.reason === "ok" ? "ready" : "offline"}`;
-    runSummary.innerHTML = `<div>${reasonPill(live.result.reason)} <span>${escapeHtml(live.result.message)}</span></div><div class="meta">运行 ${escapeHtml(live.run_id)} · 臂 ${escapeHtml(live.arm_id ?? live.result.arm_id)} · 物体 ${escapeHtml(live.result.object_id || live.object_id || "默认")} · ${fmt(live.result.duration_sec, 2)} s · 实例 ${escapeHtml(live.result.instance_count)} · 候选 ${escapeHtml(live.result.candidate_count)}</div>`;
+    runSummary.innerHTML = `<div>${reasonPill(live.result.reason)}</div>${messageLines(live.result.message)}<div class="meta">运行 ${escapeHtml(live.run_id)} · 臂 ${escapeHtml(live.arm_id ?? live.result.arm_id)} · 物体 ${escapeHtml(live.result.object_id || live.object_id || "默认")} · ${fmt(live.result.duration_sec, 2)} s · 实例 ${escapeHtml(live.result.instance_count)} · 候选 ${escapeHtml(live.result.candidate_count)}</div>`;
   } else {
     runState.textContent = "RUNNING"; runState.className = "status ready running";
     runSummary.innerHTML = `<div class="meta">运行 ${escapeHtml(live.run_id)} · 臂 ${escapeHtml(live.arm_id)} · 物体 ${escapeHtml(live.object_id || "默认")} · 阶段 ${escapeHtml(lastStage ?? "start")}</div>`;
@@ -220,9 +236,9 @@ function renderImageTabs() {
   if (shownRun && shownImages.includes(activeImage)) {
     image.src = `/api/pose6d/runs/${encodeURIComponent(shownRun)}/${activeImage}`;
     image.alt = `${shownRun} ${activeImage}`;
-    image.hidden = false; imageEmpty.hidden = true;
+    imageFrame.hidden = false; imageEmpty.hidden = true;
   } else {
-    image.hidden = true; imageEmpty.hidden = false;
+    imageFrame.hidden = true; imageEmpty.hidden = false;
     imageEmpty.textContent = shownRun ? "这次识别没有该画面（多半在采集或分割前就失败了）。" : "选择一次识别记录后显示 YOLO 框、SAM 掩码、6D 坐标轴和抓取点。";
   }
 }
@@ -236,11 +252,11 @@ imageTabs.addEventListener("click", (event) => {
 
 function renderInstances(rows: InstanceRow[]) {
   instanceCount.textContent = String(rows.length);
-  instancesBody.innerHTML = rows.length ? rows.map((row) => {
+  instancesBody.innerHTML = rows.length ? rows.map((row, index) => {
     const pose = row.pose_status ? `${escapeHtml(row.pose_status)}${row.pose_reliable === true ? " · 可靠" : row.pose_reliable === false ? " · 不可靠" : ""}` : "—";
     const verdict = row.selected ? `<b class="chosen">选中</b>` : escapeHtml([row.selection_status, row.selection_reason].filter(Boolean).join(" · ") || row.segmentation_message || "—");
     const rejections = (row.rejection_reasons ?? []).length ? `<div class="reasons">${escapeHtml(row.rejection_reasons.join(", "))}</div>` : "";
-    return `<tr class="${row.selected ? "selected" : ""}"><td><span class="swatch" style="background:${PALETTE[row.colour_index ?? 0]}"></span></td><td>${escapeHtml(row.class_name ?? "—")}</td><td>${fmt(row.confidence)}</td><td>${escapeHtml(row.mask_pixels ?? 0)}</td><td>${escapeHtml(row.valid_depth_pixels ?? 0)}</td><td>${pose}${row.pose_score !== undefined && row.pose_score !== null ? `<div class="reasons">score ${fmt(row.pose_score)}</div>` : ""}</td><td>${fmt(row.within_group, 1)} / ${fmt(row.reliability_threshold, 1)}</td><td>${escapeHtml(row.candidate_count ?? 0)}</td><td>${verdict}${rejections}</td></tr>`;
+    return `<tr class="instance-line${row.selected ? " selected" : ""}" data-instance="${index}"><td><span class="swatch" style="background:${PALETTE[row.colour_index ?? 0]}"></span></td><td>${escapeHtml(row.class_name ?? "—")}</td><td>${fmt(row.confidence)}</td><td>${escapeHtml(row.mask_pixels ?? 0)}</td><td>${escapeHtml(row.valid_depth_pixels ?? 0)}</td><td>${pose}${row.pose_score !== undefined && row.pose_score !== null ? `<div class="reasons">score ${fmt(row.pose_score)}</div>` : ""}</td><td>${fmt(row.within_group, 1)} / ${fmt(row.reliability_threshold, 1)}</td><td>${escapeHtml(row.candidate_count ?? 0)}</td><td>${verdict}${rejections}</td></tr>`;
   }).join("") : `<tr><td colspan="9" class="hint">这次识别没有分割出实例。</td></tr>`;
 }
 
@@ -251,7 +267,8 @@ function renderGrasp(report: Report) {
     graspState.textContent = outcome.reason ? String(outcome.reason).toUpperCase() : "—";
     graspState.className = `status ${outcome.reason ? "offline" : ""}`;
     grasp.className = "grasp hint";
-    grasp.textContent = outcome.message ? `未生成抓取：${outcome.message}` : "无选中的抓取。";
+    if (outcome.message) grasp.innerHTML = `<p>未生成抓取：</p>${messageLines(outcome.message)}`;
+    else grasp.textContent = "无选中的抓取。";
     return;
   }
   graspState.textContent = "READY"; graspState.className = "status ready";
@@ -285,6 +302,8 @@ async function showRun(runId: string) {
     return;
   }
   shownRun = runId;
+  shownReport = report;
+  highlightInstance(undefined);
   shownImages = report.images ?? [];
   if (!shownImages.includes(activeImage)) activeImage = IMAGE_TABS.map(([name]) => name).find((name) => shownImages.includes(name)) ?? "pose.jpg";
   imageRun.textContent = `${runTime(report)} · ${report.outcome?.reason ?? "—"}`;
@@ -299,6 +318,40 @@ async function showRun(runId: string) {
     renderStages();
   }
   runsList.querySelectorAll(".run").forEach((element) => element.classList.toggle("selected", (element as HTMLElement).dataset.run === runId));
+}
+
+// ---- instance hover ------------------------------------------------------------------------
+
+// Outline one instance's YOLO box on the shown image and dim the rest; undefined clears it.
+function highlightInstance(index: number | undefined) {
+  document.querySelectorAll(".instance-line.hovered").forEach((element) => element.classList.remove("hovered"));
+  const row = index === undefined ? undefined : shownReport?.instances?.[index];
+  const size = shownReport?.image_size;
+  const bbox = row?.bbox;
+  if (index === undefined || !Array.isArray(size) || size.length !== 2 || !Array.isArray(bbox) || bbox.length !== 4) {
+    imageHighlight.innerHTML = "";
+    return;
+  }
+  document.querySelectorAll(`.instance-line[data-instance="${index}"]`).forEach((element) => element.classList.add("hovered"));
+  const [width, height] = size.map(Number);
+  const [x0, y0, x1, y1] = bbox.map(Number);
+  const colour = PALETTE[row.colour_index ?? index % PALETTE.length];
+  const stroke = Math.max(2, width / 320);
+  imageHighlight.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  imageHighlight.innerHTML = `<path class="dim" fill-rule="evenodd" d="M0 0H${width}V${height}H0Z M${x0} ${y0}V${y1}H${x1}V${y0}Z" />`
+    + `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" fill="none" stroke="${colour}" stroke-width="${stroke}" />`
+    + `<text x="${x0}" y="${Math.max(y0 - stroke * 2, stroke * 8)}" fill="${colour}" font-size="${stroke * 8}" font-weight="700">#${index} ${escapeHtml(row.class_name ?? "")}</text>`;
+}
+
+function onInstanceHover(event: Event) {
+  const line = (event.target as HTMLElement).closest<HTMLElement>(".instance-line");
+  // A live summary belongs to the shown bundle only once showRun has loaded it.
+  const sameRun = !line || !runSummary.contains(line) || live?.run_id === shownRun;
+  highlightInstance(line && sameRun ? Number(line.dataset.instance) : undefined);
+}
+for (const container of [runSummary, grasp, instancesBody]) {
+  container.addEventListener("mouseover", onInstanceHover);
+  container.addEventListener("mouseleave", () => highlightInstance(undefined));
 }
 
 // ---- trigger -------------------------------------------------------------------------------

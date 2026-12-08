@@ -269,7 +269,7 @@ ros2 action send_goal /pose6d_perception/detect_grasp_target \
 
 ## 监控网页 /pose6d.html
 
-`:8765` 控制界面顶栏的「6DoF 识别」按钮打开 `/pose6d.html`。这个页面只用来观察和测试，不会让机械臂运动。
+`:8765` 控制界面顶栏的「6DoF 识别」按钮打开 `/pose6d.html`。这个页面只用来观察和测试，不会让机械臂运动。页面只在两种情况下有新数据：单独调试识别模块（用下方「执行一次识别」），或行为树运行到 `DetectPose6dTarget`；其余时间只能翻看历史识别记录。
 
 | 面板 | 内容 | 数据来源 |
 | --- | --- | --- |
@@ -282,6 +282,8 @@ ros2 action send_goal /pose6d_perception/detect_grasp_target \
 | 识别记录 | 最近 `keep_runs` 次识别，点击切换 | `GET /api/pose6d/runs` |
 
 「6D 位姿与抓取」图例：粗坐标轴为可靠位姿，细坐标轴为未通过 within-group 阈值的位姿；灰点为候选抓取点，红点为选中的抓取 TCP，紫线为夹爪闭合方向（长度为物体宽度），黄箭头从预备点指向抓取点。
+
+识别失败时，流水线和「生成的抓取位置」里的原因按实例、抓取位逐行列出，每行前的色块与实例颜色一致。鼠标悬停在某行或实例明细的某一行上，识别画面会用 YOLO 框圈出该实例并压暗其余区域，同一实例的所有行一起高亮；框坐标来自 `report.json` 的 `instances[].bbox` 和 `image_size`。
 
 行为树里的 `DetectPose6dTarget` 和网页上的测试按钮走同一个 Action，所以两种来源的识别都会出现在流水线和识别记录里。
 

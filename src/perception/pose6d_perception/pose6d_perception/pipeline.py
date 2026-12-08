@@ -166,7 +166,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                             candidates, rejected, stats = _screen_table_instance(item, obs, table, settings, ik_port)
                             trace.setdefault("table", {})[str(item.get("instance_id"))] = stats
                             best = select_table_candidate(candidates)
-                        except Canceled:
+                        except (Canceled, TimeoutError):
                             raise
                         except Exception as exc:
                             screening_problem = f"{type(exc).__name__}: {exc}"

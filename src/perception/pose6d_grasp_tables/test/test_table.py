@@ -195,3 +195,11 @@ def test_table_cache_returns_problem_for_missing_meta(tmp_path):
     (tmp_path / "enabled" / "meta.json").unlink()
     table, problem = TableCache().get(tmp_path / "enabled", "a" * 64)
     assert table is None and problem
+
+
+def test_table_cache_reports_a_dangling_enabled_link(tmp_path):
+    import os
+    from pose6d_grasp_tables.table import TableCache
+    os.symlink("tables/gone", tmp_path / "enabled")
+    table, problem = TableCache().get(tmp_path / "enabled", "a" * 64)
+    assert table is None and "链接目标不存在" in problem

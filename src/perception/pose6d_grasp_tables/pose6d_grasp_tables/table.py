@@ -175,6 +175,8 @@ class TableCache:
         directory = Path(directory)
         try:
             if not directory.is_dir():
+                if directory.is_symlink() and not directory.exists():
+                    return None, f"enabled 链接目标不存在：{os.readlink(directory)}"
                 if directory.exists():
                     return None, f"enabled 路径不是目录：{directory.name}"
                 return None, None

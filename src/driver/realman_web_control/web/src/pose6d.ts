@@ -374,13 +374,29 @@ function graspInset(row: InstanceRow, colour: string, width: number, height: num
   const line = size / 11;
   const legend = markers.map((marker: Record<string, any>, index: number) => {
     const focused = focus === marker.grasp_id;
-    return `<text class="${focus !== undefined && !focused ? "faded" : ""}" x="${left + line * 0.4}" y="${top + size + line * (index + 1.05)}" font-size="${line * 0.72}" font-weight="${focused ? 700 : 500}" fill="#fff" stroke="rgb(0 0 0 / .8)" stroke-width="${line * 0.18}" paint-order="stroke">${index + 1} ${escapeHtml(marker.grasp_id)} · ${escapeHtml(graspVerdict(marker))}</text>`;
+    return `<text class="inset-legend${focus !== undefined && !focused ? " faded" : ""}" x="${left + line * 0.4}" y="${top + size + line * (index + 1.05)}" font-size="${line * 0.72}" font-weight="${focused ? 700 : 500}" fill="#fff" stroke="rgb(0 0 0 / .8)" stroke-width="${line * 0.18}" paint-order="stroke">${index + 1} ${escapeHtml(marker.grasp_id)} · ${escapeHtml(graspVerdict(marker))}</text>`;
   }).join("");
-  return `<rect x="${left}" y="${top}" width="${size}" height="${size + line * (markers.length + 0.4)}" rx="${pad}" fill="rgb(0 0 0 / .55)" stroke="${colour}" stroke-width="${pad / 4}" />`
+  return `<g class="inset-group" data-pad="${pad}"><rect class="inset-panel" x="${left}" y="${top}" width="${size}" height="${size + line * (markers.length + 0.4)}" rx="${pad}" fill="rgb(0 0 0 / .55)" stroke="${colour}" stroke-width="${pad / 4}" />`
     + `<svg class="grasp-inset" x="${left}" y="${top}" width="${size}" height="${size}" viewBox="${crop.join(" ")}">`
     + `<image href="${imageHref}" x="0" y="0" width="${width}" height="${height}" />`
     + `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" fill="none" stroke="${colour}" stroke-width="${unit * 0.8}" stroke-dasharray="${unit * 3} ${unit * 2}" />`
-    + dots + `</svg>` + legend;
+    + dots + `</svg>` + legend + `</g>`;
+}
+
+// The legend is sized from the inset image; once rendered, widen the panel to the longest legend line and
+// keep the whole group inside the image.
+function fitInset(width: number) {
+  const group = imageHighlight.querySelector<SVGGElement>(".inset-group");
+  const panel = group?.querySelector<SVGRectElement>(".inset-panel");
+  if (!group || !panel) return;
+  const pad = Number(group.dataset.pad) || 0;
+  const left = Number(panel.getAttribute("x"));
+  const texts = [...group.querySelectorAll<SVGTextElement>(".inset-legend")];
+  const textRight = Math.max(0, ...texts.map((text) => { const box = text.getBBox(); return box.x + box.width; }));
+  const panelWidth = Math.min(width - 2 * pad, Math.max(Number(panel.getAttribute("width")), textRight - left + pad));
+  panel.setAttribute("width", String(panelWidth));
+  const shift = Math.min(0, width - pad - (left + panelWidth));
+  group.setAttribute("transform", `translate(${shift} 0)`);
 }
 
 // Outline one instance's YOLO box on the shown image, dim the rest and show its annotated grasp regions;
@@ -405,6 +421,7 @@ function highlightInstance(index: number | undefined, graspId?: string) {
     + `<rect class="instance-box" x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" fill="none" stroke="${colour}" stroke-width="${stroke}" />`
     + `<text x="${x0}" y="${Math.max(y0 - stroke * 2, stroke * 8)}" fill="${colour}" font-size="${stroke * 8}" font-weight="700">#${index} ${escapeHtml(row.class_name ?? "")}</text>`
     + graspInset(row, colour, width, height, box, graspId);
+  fitInset(width);
 }
 
 function onInstanceHover(event: Event) {

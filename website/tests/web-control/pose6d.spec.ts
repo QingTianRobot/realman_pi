@@ -164,6 +164,14 @@ test("pose6d page lists one rejection per line and outlines the hovered instance
   await expect(page.locator("#image-highlight .grasp-inset circle")).toHaveCount(2);
   await expect(page.locator("#image-highlight")).toContainText("2 grasp_02 · 下压角 162.8° > 40°");
   await expect(page.locator("#image-highlight")).toContainText("1 grasp_01 · IK 检查失败");
+  // The legend panel is widened to its longest line and stays inside the image.
+  const fit = await page.evaluate(() => {
+    const panel = document.querySelector(".inset-panel")!.getBoundingClientRect();
+    const image = document.querySelector("#image")!.getBoundingClientRect();
+    const right = Math.max(...[...document.querySelectorAll(".inset-legend")].map((text) => text.getBoundingClientRect().right));
+    return { textInside: right <= panel.right, panelInside: panel.left >= image.left && panel.right <= image.right + 0.5 };
+  });
+  expect(fit).toEqual({ textInside: true, panelInside: true });
   await page.locator("#instances tbody tr").first().hover();
   await expect(page.locator("#image-highlight rect.instance-box")).toHaveAttribute("x", "10");
   await page.locator(".topbar").hover();

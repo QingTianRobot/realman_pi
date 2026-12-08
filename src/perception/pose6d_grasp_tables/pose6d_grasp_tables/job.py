@@ -11,7 +11,9 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import shutil
 import sys
+import uuid
 
 import yaml
 
@@ -32,7 +34,7 @@ def _now() -> str:
 def _describe(report: dict) -> str:
     pairs = report["pairs"]
     parts = [f"{text} {pairs[key]}" for key, text in PAIR_TEXT.items() if pairs.get(key)]
-    parts += [f"{REASON_TEXT[key]} {count}" for key, count in report["rejected_by"].items()]
+    parts += [f"{REASON_TEXT.get(key, key)} {count}" for key, count in report["rejected_by"].items()]
     return "，".join(parts) or "没有可用接触对"
 
 
@@ -42,6 +44,7 @@ def run(model_dir, config_file) -> dict:
         raise FileNotFoundError(f"model directory {model_dir} does not exist")
     write_job(model_dir, state="running", progress=0.0, message="读取网格", started_at=_now(), finished_at=None,
               pid=os.getpid())
+    staging = model_dir / f".draft.{uuid.uuid4().hex}"
     try:
         raw = yaml.safe_load(Path(config_file).read_text(encoding="utf-8")) or {}
         gripper = GripperModel.from_config(raw.get("gripper"))
@@ -74,8 +77,12 @@ def run(model_dir, config_file) -> dict:
             "extra_fields": {"entry_depth_m": "object depth behind the grasp centre inside the jaw column (m)"},
             "created_at": _now(),
         }
-        write_table(model_dir / "draft", grasps, meta)
+        # Write the whole table beside draft/, then swap, so a failure never leaves a half-written draft.
+        write_table(staging, grasps, meta)
+        shutil.rmtree(model_dir / "draft", ignore_errors=True)
+        os.replace(staging, model_dir / "draft")
     except Exception as error:  # the job must always end in a final state the page can show
+        shutil.rmtree(staging, ignore_errors=True)
         return write_job(model_dir, state="failed", message=str(error) or type(error).__name__, finished_at=_now())
     return write_job(model_dir, state="done", progress=1.0, finished_at=_now(),
                      message=f"{report['passing']} 个抓取通过，{report['rejected']} 个淘汰样例",

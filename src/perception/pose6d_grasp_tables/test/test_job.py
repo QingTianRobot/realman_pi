@@ -5,6 +5,7 @@ import numpy as np
 import yaml
 
 from pose6d_grasp_tables.fixtures import box_obj, hand_built_table
+from pose6d_grasp_tables import job
 from pose6d_grasp_tables.job import main, run
 from pose6d_grasp_tables.table import mesh_sha256, read_job, read_table, write_json, write_table
 
@@ -68,3 +69,20 @@ def test_main_exit_code(tmp_path):
     assert main([str(directory), "--config", str(config(tmp_path))]) == 0
     assert main([str(tmp_path / "missing"), "--config", str(config(tmp_path))]) == 1
     assert os.path.isfile(directory / "job.json")
+
+
+def test_a_failed_table_write_leaves_the_previous_draft_and_no_staging(tmp_path, monkeypatch):
+    directory = model(tmp_path, 40)
+    assert run(directory, config(tmp_path))["state"] == "done"
+    before = (directory / "draft" / "grasps.npz").read_bytes()
+
+    def broken(target, grasps, meta):
+        Path(target).mkdir(parents=True)
+        (Path(target) / "grasps.npz").write_bytes(b"partial")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(job, "write_table", broken)
+    record = run(directory, config(tmp_path))
+    assert record["state"] == "failed" and "disk full" in record["message"]
+    assert (directory / "draft" / "grasps.npz").read_bytes() == before
+    assert not list(directory.glob(".draft.*"))

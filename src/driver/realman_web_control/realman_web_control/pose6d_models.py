@@ -139,7 +139,7 @@ class ModelStore:
             return None
 
     # -- summaries -------------------------------------------------------------------------------------
-    def _table_summary(self, directory: Path, current_sha: str | None) -> dict | None:
+    def _table_summary(self, directory: Path, current_sha: str | None, scale: float | None = None) -> dict | None:
         try:
             meta = read_json(directory / "meta.json")
         except (OSError, ValueError):
@@ -147,7 +147,8 @@ class ModelStore:
         counts = meta.get("counts") or {}
         return {"passing": int(counts.get("passing", 0)), "rejected": int(counts.get("rejected", 0)),
                 "created_at": meta.get("created_at"),
-                "stale": current_sha is not None and meta.get("mesh_sha256") != current_sha}
+                "stale": (current_sha is not None and meta.get("mesh_sha256") != current_sha)
+                or (scale is not None and meta.get("mesh_scale_to_m") != scale)}
 
     def _reconcile(self, object_id: str, directory: Path, job: dict | None) -> dict | None:
         if not job or job.get("state") not in ("queued", "running"):
@@ -187,8 +188,8 @@ class ModelStore:
                 "mesh_scale_to_m": mesh_scale_to_m, "configured": spec is not None,
                 "registered": (directory / "model.json").is_file(), "mesh_present": mesh.is_file(),
                 "job": self._reconcile(object_id, directory, read_job(directory)),
-                "draft": self._table_summary(directory / "draft", current_sha),
-                "enabled": self._table_summary(directory / "enabled", current_sha)}
+                "draft": self._table_summary(directory / "draft", current_sha, mesh_scale_to_m),
+                "enabled": self._table_summary(directory / "enabled", current_sha, mesh_scale_to_m)}
 
     def pose_server_models(self) -> list[str] | None:
         stamp, value = self._probe
@@ -354,13 +355,14 @@ class ModelStore:
                 raise ModelError(404, f"没有物体 {object_id}")
             spec = self._configured().get(object_id)
             mesh_file = str(spec.get("mesh_file", record.get("mesh_file", ""))) if spec else record["mesh_file"]
+            scale = float(spec.get("mesh_scale_to_m", 1.0)) if spec else record["mesh_scale_to_m"]
             mesh = directory / mesh_file
             current_sha = mesh_sha256(mesh) if mesh.is_file() else None
-            draft_summary = self._table_summary(directory / "draft", current_sha)
+            draft_summary = self._table_summary(directory / "draft", current_sha, scale)
             if draft_summary is None:
                 raise ModelError(409, "还没有生成好的抓取表")
             if draft_summary["stale"]:
-                raise ModelError(409, "网格已变更，请重新生成后再启用")
+                raise ModelError(409, "网格或单位已变更，请重新生成后再启用")
             try:
                 promote(directory)
             except (OSError, ValueError) as error:

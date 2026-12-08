@@ -116,10 +116,11 @@ def test_a_crashed_job_is_reported_failed(tmp_path):
     assert job["state"] == "failed" and "3" in job["message"]
 
 
-def draft(s, object_id, sha=None, scores=(.5, .9)):
+def draft(s, object_id, sha=None, scores=(.5, .9), scale=None):
     poses = [np.eye(4)] * len(scores)
     grasps, meta = hand_built_table(poses, widths=[.03] * len(scores), scores=list(scores),
                                     mesh_sha256=sha or mesh_sha256(s.root / object_id / "mesh.obj"))
+    meta["mesh_scale_to_m"] = s.summary(object_id)["mesh_scale_to_m"] if scale is None else scale
     write_table(s.root / object_id / "draft", grasps, meta)
 
 
@@ -326,3 +327,13 @@ def test_upload_rejects_nan_in_unused_vertex(tmp_path):
     with pytest.raises(ModelError) as error:
         s.create("cube", "方块", "m", nan_obj.encode(), False)
     assert error.value.status == 400 and "非有限" in error.value.message
+
+
+def test_a_draft_generated_at_another_scale_is_stale_and_cannot_be_enabled(tmp_path):
+    s = store(tmp_path)
+    s.create("cube", "方块", "mm", box_obj(40, 40, 40).encode(), False)
+    draft(s, "cube", scale=.01)                            # generated while the unit was cm
+    assert s.summary("cube")["draft"]["stale"] is True
+    with pytest.raises(ModelError) as error:
+        s.enable("cube")
+    assert error.value.status == 409 and "单位" in error.value.message

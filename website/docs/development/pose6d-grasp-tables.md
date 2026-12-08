@@ -23,7 +23,7 @@ description: 为每个物体生成并启用抓取表，替代手工标注的四�
 
 **替换网格：** 勾选「替换网格」可覆盖同 ID 的已有上传（会清除 `draft`、`enabled` 和已生成的所有副本，只删上传相关条目，不改动目录里的其他文件）。配置文件 `pose6d_perception.yaml` 中的 `models:` 条目不能在网页上替换。
 
-**注意：** `pose6d_perception` 在启动时加载网格顶点。上传替换后，`enabled` 表的 `stale` 字段会变为 `true`（sha256 不符），识别时回落到接触圆盘标注；已启用的旧表要到下次重启节点后才会被新网格替换。需重新生成并启用后，重启 `pose6d_perception`，才能以新网格执行识别。
+**注意：** `pose6d_perception` 在启动时读取每个物体网格的顶点和 sha256。替换已上传物体的网格后（替换会删除 `enabled`），即使重新生成并启用了新表，识别仍按启动时的旧 sha 判断，报告「网格已变更」并回落到接触圆盘，直到重启 `pose6d_perception`。只有对网格未变的物体启用新表才无需重启。
 
 **上传失败原因：**
 
@@ -376,7 +376,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 pytest src/perception/pose6d_grasp_tables/test/
 ```
 
-覆盖：40 mm 正方体（宽度、闭合轴、无穿体）、30 mm × 80 mm 圆柱（侧面抓取、无轴向抓取）、120 mm 正方体（0 个通过：超出夹爪开口）；vendored 加载器往返读写；G 系约定（+y/+z）。真实网格集成测试需设置环境变量 `POSE6D_EU_PLUG_OBJ=<OBJ 文件路径>`，测试文件为 `test/test_eu_plug.py`（未设置时跳过）。
+覆盖：40 mm 正方体（宽度、闭合轴、无穿体）、30 mm × 100 mm 圆柱（侧面抓取、无轴向抓取）、120 mm 正方体（0 个通过：超出夹爪开口）；vendored 加载器往返读写；G 系约定（+y/+z）。真实网格集成测试需设置环境变量 `POSE6D_EU_PLUG_OBJ=<OBJ 文件路径>`，测试文件为 `test/test_eu_plug.py`（未设置时跳过）。
 
 ### 检测管线（无 ROS）
 

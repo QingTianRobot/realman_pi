@@ -274,3 +274,55 @@ def test_replace_of_an_upload_keeps_files_it_did_not_create(tmp_path):
     s.create("cube", "方块", "mm", box_obj(30, 30, 30).encode(), True)
     assert (s.root / "cube" / "notes.txt").read_text() == "keep"
     assert read_json(s.root / "cube" / "model.json")["source"] == "upload"
+
+
+def test_configured_model_json_rebuilt_with_new_scale_before_job(tmp_path):
+    """start_job() must rebuild model.json from the current config — not from a stale model.json.
+
+    Reproduces the bug where scale 0.001 stayed 0.001 even after the config changed to 0.01:
+    _ensure_model_json used to call _record() first which preferred the old model.json.
+    """
+    import json
+    s = store(tmp_path, {"plug": {"label": "插头", "mesh_dir": "plug_dir",
+                                  "mesh_file": "p.obj", "mesh_scale_to_m": 0.01}})
+    (s.root / "plug_dir").mkdir()
+    mesh = s.root / "plug_dir" / "p.obj"
+    mesh.write_text(box_obj(.03, .02, .01))
+    # Stale model.json from a previous job with the OLD scale (0.001).
+    (s.root / "plug_dir" / "model.json").write_text(json.dumps({
+        "object_id": "plug", "label": "插头", "mesh_file": "p.obj",
+        "mesh_scale_to_m": 0.001, "mesh_sha256": "deadbeef" * 8}))
+    s.start_job("plug")
+    record = read_json(s.root / "plug_dir" / "model.json")
+    # model.json must now have the new scale from config, not the old 0.001
+    assert record["mesh_scale_to_m"] == 0.01
+    assert record["mesh_sha256"] == mesh_sha256(mesh)
+    assert wait_job(s, "plug")["state"] == "done"
+
+
+def test_table_preview_scale_comes_from_meta(tmp_path):
+    """table_preview() must return the scale stored in meta.json (from generation), not from model.json."""
+    s = store(tmp_path, {"plug": {"label": "插头", "mesh_dir": "plug_dir",
+                                  "mesh_file": "p.obj", "mesh_scale_to_m": 0.01}})
+    (s.root / "plug_dir").mkdir()
+    mesh = s.root / "plug_dir" / "p.obj"
+    mesh.write_text(box_obj(.03, .02, .01))
+    # Write a draft table whose meta says scale=0.001 (the scale used at generation time).
+    sha = mesh_sha256(mesh)
+    poses = [np.eye(4)]
+    grasps, meta = hand_built_table(poses, widths=[.03], scores=[.5], mesh_sha256=sha)
+    meta = dict(meta)
+    meta["mesh_scale_to_m"] = 0.001   # explicitly set the scale the table was generated with
+    write_table(s.root / "plug_dir" / "draft", grasps, meta)
+    preview = s.table_preview("plug", "draft", 10)
+    assert preview["mesh_scale_to_m"] == 0.001   # from meta, not from config (0.01)
+
+
+def test_upload_rejects_nan_in_unused_vertex(tmp_path):
+    """create() must reject an OBJ that has a NaN vertex, even if it is not used by any face."""
+    s = store(tmp_path)
+    # A valid triangle plus an unused v nan nan nan
+    nan_obj = "v 0 0 0\nv 0.05 0 0\nv 0 0.05 0\nv 0 0 0.05\nv nan nan nan\nf 1 2 3\nf 1 2 4\n"
+    with pytest.raises(ModelError) as error:
+        s.create("cube", "方块", "m", nan_obj.encode(), False)
+    assert error.value.status == 400 and "非有限" in error.value.message

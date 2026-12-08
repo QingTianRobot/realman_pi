@@ -296,3 +296,20 @@ def test_table_screening_error_without_annotation_becomes_unavailable(tmp_path, 
     s = table_settings(tmp_path, annotation=None)
     outcome = detect(frame(), "plug", s, FakeVision(), ik())
     assert outcome.reason == "no_candidate" and "抓取表不可用" in outcome.message
+
+
+def test_table_scale_mismatch_falls_back_to_discs(tmp_path):
+    """An enabled table whose meta.mesh_scale_to_m differs from the model's configured scale is rejected."""
+    pose = np.eye(4)
+    pose[2, 3] = .01
+    grasps, meta = hand_built_table([pose], widths=[.02], scores=[.9], entry_depths=[.01], mesh_sha256="p" * 64)
+    meta = dict(meta)
+    meta["mesh_scale_to_m"] = 0.001   # table was generated with scale 0.001
+    write_table(tmp_path / "enabled", grasps, meta)
+    s = settings(ANNOTATION)
+    s.models["plug"].update(table_dir=tmp_path / "enabled", mesh_scale_to_m=0.01)  # config now says 0.01
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(), ik(), trace=trace)
+    # Must fall back to contact disc, not use the table
+    assert outcome.reason == "ok" and outcome.grasp_id == "top"
+    assert "网格单位" in trace["table_problem"]

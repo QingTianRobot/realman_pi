@@ -170,8 +170,12 @@ class TableCache:
         self._lock = threading.Lock()
         self._entries: dict = {}
 
-    def get(self, directory, expected_mesh_sha256: str):
-        """Return (table, None), (None, problem) or (None, None) when there is no enabled table."""
+    def get(self, directory, expected_mesh_sha256: str, expected_mesh_scale_to_m: float | None = None):
+        """Return (table, None), (None, problem) or (None, None) when there is no enabled table.
+
+        When *expected_mesh_scale_to_m* is supplied the table's ``meta.mesh_scale_to_m`` must match it,
+        otherwise the table is treated as unavailable (the operator changed the scale and must regenerate).
+        """
         directory = Path(directory)
         try:
             if not directory.is_dir():
@@ -186,7 +190,7 @@ class TableCache:
             stamp = (str(directory.resolve()),) + tuple((directory / name).stat().st_mtime_ns for name in TABLE_FILES)
         except Exception as exc:
             return None, f"{type(exc).__name__}: {exc}"
-        key = (str(directory), expected_mesh_sha256)
+        key = (str(directory), expected_mesh_sha256, expected_mesh_scale_to_m)
         with self._lock:
             cached = self._entries.get(key)
             if cached is not None and cached[0] == stamp:
@@ -195,6 +199,9 @@ class TableCache:
             table, problem = read_table(directory), None
             if table.meta.get("mesh_sha256") != expected_mesh_sha256:
                 table, problem = None, "网格已变更，需要重新生成并启用抓取表"
+            elif (expected_mesh_scale_to_m is not None
+                  and table.meta.get("mesh_scale_to_m") != expected_mesh_scale_to_m):
+                table, problem = None, "抓取表的网格单位与当前配置不一致，请重新生成"
         except Exception as error:
             table, problem = None, f"{type(error).__name__}: {error}"
         with self._lock:

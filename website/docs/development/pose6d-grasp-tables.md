@@ -19,13 +19,16 @@ description: 为每个物体生成并启用抓取表，替代手工标注的四�
 
 ### 上传网格
 
-点击「上传 OBJ」，填写物体 ID（`^[a-z0-9_]{1,48}$`）、显示名称和网格单位（m / cm / mm），选择 OBJ 文件（≤ 50 MB）。上传成功后该物体出现在列表中，`model.json` 里的 `source` 字段为 `upload`。
+点击「上传」，填写物体 ID（`^[a-z0-9_]{1,48}$`）、显示名称和网格单位（m / cm / mm），选择 OBJ 文件（≤ 50 MB）。上传成功后该物体出现在列表中，`model.json` 里的 `source` 字段为 `upload`。
 
 **替换网格：** 勾选「替换网格」可覆盖同 ID 的已有上传（会清除 `draft`、`enabled` 和已生成的所有副本，只删上传相关条目，不改动目录里的其他文件）。配置文件 `pose6d_perception.yaml` 中的 `models:` 条目不能在网页上替换。
 
+**注意：** `pose6d_perception` 在启动时加载网格顶点。上传替换后，`enabled` 表的 `stale` 字段会变为 `true`（sha256 不符），识别时回落到接触圆盘标注；已启用的旧表要到下次重启节点后才会被新网格替换。需重新生成并启用后，重启 `pose6d_perception`，才能以新网格执行识别。
+
 **上传失败原因：**
 
-- 扩展名不是 `.obj`、文件超过 50 MB、OBJ 无法解析、ID 格式不合法、ID 已存在且未勾选替换
+- 页面（提交前，客户端检查）：文件扩展名不是 `.obj`
+- 服务端：文件超过 50 MB、OBJ 无法解析（含非有限顶点）、ID 格式不合法、ID 已存在且未勾选替换
 - 物体 ID 与已配置物体的网格目录名冲突
 - `pose6d_perception.yaml` 无法读取（返回 503）
 
@@ -39,7 +42,7 @@ WAPR 列显示该 ID 是否已被 WAPR 位姿服务器识别（每 30 s 探测�
 
 ### 预览草稿
 
-生成完成后，点击「预览」弹出 three.js 视图：左侧显示物体网格，右侧叠加得分最高的 N 个夹爪线框（颜色深浅代表得分）；右侧面板列出通过数量和各拒绝原因计数。
+生成完成后，点击「预览草稿」（或「预览启用」），列表下方出现全宽 3D 预览区（位于事件日志之上）：画布内物体网格与夹爪线框叠加（颜色越绿分数越高），画布下方一行显示通过数量和生成时淘汰计数。
 
 ### 启用
 
@@ -82,7 +85,7 @@ WAPR 列显示该 ID 是否已被 WAPR 位姿服务器识别（每 30 s 探测�
 | `T_O_G` | (N, 4, 4) | float64 | 物体系→抓取系 G 的变换（行优先，米） |
 | `contact_points_O` | (N, 2, 3) | float64 | 两个接触点在物体系中的位置（m） |
 | `contact_normals_O` | (N, 2, 3) | float64 | 两个接触点的外法向（物体系） |
-| `approach_O` | (N, 3) | float64 | 接近方向（物体系，+z 分量） |
+| `approach_O` | (N, 3) | float64 | G 系在物体系中的 +z 轴方向（即接近方向在物体系的单位向量） |
 | `contact_width_m` | (N,) | float64 | 两接触点间距（m） |
 | `pregrasp_opening_m` | (N,) | float64 | 建议的预开口距离（m） |
 | `pad_offset_m` | (N,) | float64 | 指腹偏移量；本包恒为 0 |
@@ -144,7 +147,7 @@ vendored 加载器位于 `src/perception/pose6d_grasp_tables/pose6d_grasp_tables
 
 ### 步骤 4：接近方向枚举
 
-以每个配对中点为原点、闭合轴 y 为基，生成 `approach_steps`（默认 12，间隔 30°）个接近方向。每个方向再生成**两种夹爪翻转**（jaw roll）：+y 朝向接触点 0 和 +y 朝向接触点 1（即绕 z 轴翻转 180°），两种变体以相邻行存入表中（前半段为第一种翻转，后半段为第二种）。因此一个配对最多贡献 `approach_steps × 2` 行。
+以每个配对中点为原点、闭合轴 y 为基，生成 `approach_steps`（默认 12，间隔 30°）个接近方向。每个方向再生成**两种夹爪翻转**（jaw roll）：+y 朝向接触点 0 和 +y 朝向接触点 1（即绕 z 轴翻转 180°），两种变体以相邻行存入表中（每对翻转互为相邻行）。因此一个配对最多贡献 `approach_steps × 2` 行。
 
 ### 步骤 5：夹爪碰撞筛选（张口状态）
 
@@ -154,7 +157,7 @@ vendored 加载器位于 `src/perception/pose6d_grasp_tables/pose6d_grasp_tables
 |-----------|---------|
 | `closing_blocked` | 夹爪张开时两指腹之间（闭合行程内）有物体点 |
 | `finger_overlaps_object_when_open` | 张开的手指（23 mm 宽、`finger_thickness_m` 厚的直板，从掌面延伸到指尖）与物体重叠 |
-| `palm_object_clearance` | 掌部区域（palm face = 0.123 m 以内、palm back = 0.250 m 以外）有物体点 |
+| `palm_object_clearance` | 掌部盒（G 系 −z 方向 0.123 m–0.250 m 之间、|x|/|y| ≤ 37.5 mm）内有物体点 |
 
 夹爪参数（来自 `config/ros/pose6d_perception.yaml` 的 `gripper:` 节）：
 
@@ -181,7 +184,7 @@ score = 0.5 × friction_margin + 0.3 × width_margin + 0.2 × palm_margin
 
 ### 步骤 7：去重与截断
 
-vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms_angle_deg`）仅在**第一种翻转的候选**中运行，取得分最高的 `max_grasps // 2` 个；随后每个被保留的抓取都附上其在后半段的翻转副本（下标 + N，N 为第一半段总数），两者一起输出。**因此 `max_grasps` 实际上限制了两种翻转合计的通过抓取数。** 被拒绝的抓取保留得分最高的 `max_rejected // 2` 个（同样附上翻转副本），供预览展示。
+vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms_angle_deg`）仅在**第一种翻转的候选**中运行，取得分最高的 `max_grasps // 2` 个；随后每个被保留的抓取都附上其相邻配对的翻转副本，两者一起输出。**因此 `max_grasps` 实际上限制了两种翻转合计的通过抓取数。** 被拒绝的抓取保留得分最高的 `max_rejected // 2` 个（同样附上相邻翻转副本），供预览展示。
 
 | 配置键 | 默认值 | 说明 |
 |--------|--------|------|
@@ -239,6 +242,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 | `grasps.npz` / `meta.json` 不可读或 schema 不合法 | 同上 |
 | 任意浮点字段含非有限值 | 同上 |
 | `meta.mesh_sha256` ≠ `model["model_sha256"]` | 同上（提示"网格已变更，需要重新生成并启用"） |
+| `meta.mesh_scale_to_m` ≠ `model["mesh_scale_to_m"]` | 同上（提示"抓取表的网格单位与当前配置不一致，请重新生成"）|
 | 筛选过程抛出异常 | 同上 |
 | 有标注但抓取表通过了载入，只是全部抓取被过滤掉 | `no_candidate`（不再回落到圆盘） |
 
@@ -253,7 +257,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 | `instances[].table.best` | 嵌套 | 被选中的最优抓取的 `{grasp_id, table_score, ...}` |
 | `instances[].grasp_block_reason` | 每个实例 | 抓取表不可用时的具体原因 |
 | `grasp.table_score` | 顶层 `grasp` | 最终选中抓取的得分 |
-| markers `t<n>` | 识别图 | 经过接近通道和 IK 检查的抓取位标记（与接触圆盘的编号圆点并列） |
+| markers `t<n>` | 识别图 | 经过接近通道和 IK 检查的抓取位标记 |
 
 ### 新增 reason / status 值
 
@@ -264,6 +268,8 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 | `WIDTH_EXCEEDS_GRIPPER` | 廉价过滤：宽度超出夹爪 | — |
 | `DOWN_ANGLE_EXCEEDED` | 廉价过滤：下压角超限 | — |
 | `PREPARE_WORKSPACE_INVALID` | 廉价过滤：准备位在工作区外 | — |
+| `GRASP_IK_UNREACHABLE` | IK 检查：抓取位不可达 | — |
+| `PREPARE_IK_UNREACHABLE` | IK 检查：准备位不可达 | — |
 
 ## 已知限制
 
@@ -274,7 +280,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 
 ## API
 
-以下七个接口由 `:8765` 的 `aiohttp` 服务端提供。需要写权限的接口在只读模式下返回 403。
+以下七个接口由 `:8765` 的 `aiohttp` 服务端提供。需要写权限的接口在请求 Origin 不合法时返回 403（非同源请求被拒绝）。
 
 ### `GET /api/pose6d/models`
 
@@ -287,19 +293,19 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
   "root": "/models",
   "models": [
     {
-      "object_id": "eu_plug_1124",
-      "label": "EU 两脚插头",
-      "mesh_file": "eu_plug_1124.obj",
+      "object_id": "cube_01",
+      "label": "方块",
+      "mesh_file": "mesh.obj",
       "mesh_scale_to_m": 0.001,
-      "configured": true,
-      "registered": true,
+      "configured": false,
+      "registered": false,
       "mesh_present": true,
       "job": null,
       "draft": null,
-      "enabled": {"passing": 420, "rejected": 150, "created_at": "2026-12-08T10:00:00+00:00", "stale": false}
+      "enabled": {"passing": 42, "rejected": 15, "created_at": "2026-12-08T10:00:00+00:00", "stale": false}
     }
   ],
-  "pose_server_models": ["eu_plug_1124"]
+  "pose_server_models": null
 }
 ```
 
@@ -352,7 +358,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 
 ### `POST /api/pose6d/models/{object_id}/generate`
 
-在后台启动生成任务（全局串行，同时只能运行一个）。成功返回该物体的 summary，`job.state` 为 `queued`。
+在后台启动生成任务（全局串行，同时只能运行一个）。成功返回该物体的 summary，`job.state` 为 `queued` 或 `running`（若前序任务刚完成立即开始）。
 
 **响应：** 成功 200；已有任务在运行时 409；配置文件不可用时 503。
 
@@ -370,7 +376,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 pytest src/perception/pose6d_grasp_tables/test/
 ```
 
-覆盖：40 mm 正方体（宽度、闭合轴、无穿体）、30 mm × 80 mm 圆柱（侧面抓取、无轴向抓取）、120 mm 正方体（0 个通过：超出夹爪开口）；`eu_plug_1124` 网格（≥ 1 个通过、`load_asset` 验收）；vendored 加载器往返读写；G 系约定（+y/+z）。
+覆盖：40 mm 正方体（宽度、闭合轴、无穿体）、30 mm × 80 mm 圆柱（侧面抓取、无轴向抓取）、120 mm 正方体（0 个通过：超出夹爪开口）；vendored 加载器往返读写；G 系约定（+y/+z）。真实网格集成测试需设置环境变量 `POSE6D_EU_PLUG_OBJ=<OBJ 文件路径>`，测试文件为 `test/test_eu_plug.py`（未设置时跳过）。
 
 ### 检测管线（无 ROS）
 
@@ -392,9 +398,11 @@ pytest src/driver/realman_web_control/test/test_pose6d_models.py
 ### Playwright 端到端测试（web-control）
 
 ```bash
-PLAYWRIGHT_CHROME_PATH="$HOME/Library/Caches/ms-playwright/chromium-1234/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
+PLAYWRIGHT_CHROME_PATH=<Chrome 路径> \
   npx playwright test --config config/web-control/playwright.config.mjs \
   website/tests/web-control/pose6d-models.spec.ts
 ```
+
+`<Chrome 路径>` 为系统中 Chrome 或 Chromium 可执行文件的绝对路径（例如通过 `npx playwright install --dry-run chromium` 查看 ms-playwright 缓存路径，或使用系统 `/Applications/Google Chrome.app/...`）。
 
 覆盖：上传表单、生成进度轮询、草稿预览、启用按钮。

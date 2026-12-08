@@ -120,18 +120,23 @@ class ModelStore:
         return self.root / str(spec["mesh_dir"]) if spec and spec.get("mesh_dir") else self.root / object_id
 
     def _record(self, object_id: str) -> dict | None:
-        """model.json, or the record the configured entry implies (without a sha)."""
+        """Config spec for configured IDs; model.json for uploaded IDs.
+
+        For configured IDs the record is always built from the current config (never from a potentially
+        stale model.json) so that label/mesh_file/mesh_scale_to_m changes in the config are picked up
+        immediately. mesh_sha256 is left as None; _ensure_model_json writes it when a job starts.
+        """
+        spec = self._configured().get(object_id)
+        if spec is not None:
+            return {"object_id": object_id, "label": str(spec.get("label", object_id)),
+                    "mesh_file": str(spec.get("mesh_file", "")),
+                    "mesh_scale_to_m": float(spec.get("mesh_scale_to_m", 1.0)),
+                    "mesh_sha256": None}
         directory = self._model_dir(object_id)
         try:
             return read_model(directory)
         except (OSError, ValueError):
-            pass
-        spec = self._configured().get(object_id)
-        if spec is None:
             return None
-        return {"object_id": object_id, "label": str(spec.get("label", object_id)),
-                "mesh_file": str(spec.get("mesh_file", "")), "mesh_scale_to_m": float(spec.get("mesh_scale_to_m", 1.0)),
-                "mesh_sha256": None}
 
     # -- summaries -------------------------------------------------------------------------------------
     def _table_summary(self, directory: Path, current_sha: str | None) -> dict | None:
@@ -242,6 +247,9 @@ class ModelStore:
                 if ": " in msg:
                     msg = msg.split(": ", 1)[1]
                 raise ModelError(400, f"OBJ 解析失败：{msg}") from error
+            # Reject non-finite vertices anywhere in the file (including vertices not referenced by faces).
+            if not np.isfinite(mesh.vertices).all():
+                raise ModelError(400, "OBJ 含有非有限顶点（NaN 或 Inf），请修正后重新上传")
             vertices = mesh.vertices[np.unique(mesh.faces)] * UNIT_SCALE[unit]
             diagonal = float(np.linalg.norm(vertices.max(axis=0) - vertices.min(axis=0)))
             if not 0.005 <= diagonal <= 0.5:
@@ -282,15 +290,21 @@ class ModelStore:
         """Write (or rebuild for configured models) model.json before spawning a job."""
         spec = self._configured().get(object_id)
         if spec is not None:
-            # Configured model: always rebuild from config + current mesh sha so sha matches
-            record = self._record(object_id)
-            if record is None:
-                raise ModelError(404, f"没有物体 {object_id}")
-            mesh = directory / record["mesh_file"]
+            # Configured model: build directly from the current config spec — never read a potentially
+            # stale model.json.  This ensures that mesh_file/mesh_scale_to_m/label changes in the config
+            # reach the next job without an operator having to clear the old model.json manually.
+            mesh_file = str(spec.get("mesh_file", ""))
+            mesh = directory / mesh_file
             if not mesh.is_file():
                 raise ModelError(404, f"找不到网格 {mesh.name}")
-            record = {key: value for key, value in record.items() if key != "source"}
-            write_json(directory / "model.json", {**record, "mesh_sha256": mesh_sha256(mesh), "created_at": _now()})
+            write_json(directory / "model.json", {
+                "object_id": object_id,
+                "label": str(spec.get("label", object_id)),
+                "mesh_file": mesh_file,
+                "mesh_scale_to_m": float(spec.get("mesh_scale_to_m", 1.0)),
+                "mesh_sha256": mesh_sha256(mesh),
+                "created_at": _now(),
+            })
             return
         # Uploaded model: write only if model.json is absent or sha is missing
         record = self._record(object_id)
@@ -368,7 +382,9 @@ class ModelStore:
             raise ModelError(400, f"抓取表不可用：{error}") from error
         grasps = table.grasps
         order = table.passing_order()[:max(1, min(500, int(top)))]
-        return {"which": which, "meta": table.meta, "mesh_scale_to_m": record["mesh_scale_to_m"],
+        # Use the scale the table was actually generated with; fall back to the record as a last resort.
+        scale = table.meta.get("mesh_scale_to_m") or record["mesh_scale_to_m"]
+        return {"which": which, "meta": table.meta, "mesh_scale_to_m": float(scale),
                 "rejected_by": (table.meta.get("counts") or {}).get("rejected_by", {}),
                 "grasps": [{"index": int(i), "T_O_G": grasps["T_O_G"][i].tolist(),
                             "width_m": float(grasps["contact_width_m"][i]), "score": float(grasps["score"][i]),

@@ -209,3 +209,34 @@ def test_grasp_tables_section_is_validated(tmp_path):
                                         mutate=lambda s, bad=bad: s["grasp_tables"].update(bad))
         with pytest.raises(ValueError, match="grasp_tables"):
             load_settings(root2, model_root=models2)
+
+
+def test_uploaded_model_with_nan_vertex_is_skipped(tmp_path):
+    """An uploaded model whose OBJ has a non-finite vertex must be silently skipped, not kill the node."""
+    root, models, _ = config_tree(tmp_path)
+    directory = models / "nan_object"
+    directory.mkdir()
+    # An OBJ with an unused v nan nan nan (read_obj_vertices raises on non-finite data)
+    (directory / "mesh.obj").write_text("v 0 0 0\nv 0.05 0 0\nv 0 0.05 0\nv nan nan nan\nf 1 2 3\n")
+    write_json(directory / "model.json", {
+        "object_id": "nan_object", "label": "坏网格", "mesh_file": "mesh.obj",
+        "mesh_scale_to_m": 1.0, "mesh_sha256": "0" * 64})
+    settings = load_settings(root, model_root=models)
+    # nan_object must have been skipped (not in models)
+    assert "nan_object" not in settings.models
+    # Other models are unaffected
+    assert "eu_plug" in settings.models
+
+
+def test_uploaded_model_mesh_scale_to_m_is_stored(tmp_path):
+    """Models loaded by _models must carry mesh_scale_to_m so the TableCache scale check can compare it."""
+    root, models, _ = config_tree(tmp_path)
+    write_uploaded(models, object_id="thing", record={
+        "object_id": "thing", "label": "物体", "mesh_file": "mesh.obj",
+        "mesh_scale_to_m": 0.001, "mesh_sha256": "0" * 64})
+    # Also write a valid mesh.obj for the upload
+    (models / "thing" / "mesh.obj").write_text(box_obj(40, 40, 40))
+    settings = load_settings(root, model_root=models)
+    assert settings.models["thing"]["mesh_scale_to_m"] == 0.001
+    # Configured models carry scale too (eu_plug has no explicit scale in config_tree → defaults to 1.0)
+    assert settings.models["eu_plug"]["mesh_scale_to_m"] == pytest.approx(1.0)

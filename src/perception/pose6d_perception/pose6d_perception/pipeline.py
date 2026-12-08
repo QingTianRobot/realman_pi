@@ -85,7 +85,7 @@ def _screen_table_instance(item, obs, table, settings, ik_port):
 def _enabled_table(model):
     if model.get("table_dir") is None:
         return None, None
-    return TABLES.get(model["table_dir"], model["model_sha256"])
+    return TABLES.get(model["table_dir"], model["model_sha256"], model.get("mesh_scale_to_m"))
 
 
 def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage: None,

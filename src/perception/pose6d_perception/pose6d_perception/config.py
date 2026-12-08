@@ -148,35 +148,48 @@ def _uploaded_models(model_root: Path, configured_ids) -> dict:
     return found
 
 
+def _load_one_model(object_id: str, spec: dict, model_root: Path) -> dict:
+    """Validate and load a single model spec; raises ValueError or OSError on bad data."""
+    if not isinstance(spec, dict) or not isinstance(spec.get("mesh_dir"), str) or not isinstance(spec.get("mesh_file"), str):
+        raise ValueError(f"model {object_id} needs mesh_dir and mesh_file")
+    mesh_dir = model_root / spec["mesh_dir"]
+    mesh_path = mesh_dir / spec["mesh_file"]
+    if not mesh_path.is_file():
+        raise ValueError(f"mesh for {object_id} does not exist: {mesh_path}")
+    scale = spec.get("mesh_scale_to_m", 1.0)
+    if type(scale) not in (int, float) or not math.isfinite(scale) or scale <= 0:
+        raise ValueError(f"model {object_id} mesh_scale_to_m must be a positive number")
+    vertices = read_obj_vertices(mesh_path, float(scale))
+    annotation = None
+    if spec.get("annotation_file"):
+        annotation = json.loads((mesh_dir / spec["annotation_file"]).read_text(encoding="utf-8"))
+        if (annotation.get("object_id") != spec.get("annotation_object_id", object_id)
+                or annotation.get("normal_convention") != "outward_surface"):
+            raise ValueError(f"grasp annotation identity or normal convention mismatch for {object_id}")
+        _check_annotation_on_mesh(object_id, annotation, vertices)
+    return {"label": spec.get("label", object_id), "annotation": annotation,
+            "vertices_obj": vertices,
+            "grasp_enabled": spec.get("grasp_enabled", True) is True,
+            "model_sha256": hashlib.sha256(mesh_path.read_bytes()).hexdigest(),
+            "mesh_scale_to_m": float(scale),
+            "table_dir": mesh_dir / "enabled"}
+
+
 def _models(raw: dict, model_root: Path) -> dict:
     configured = raw.get("models")
     if not isinstance(configured, dict) or not configured:
         raise ValueError("models must be a non-empty mapping")
-    specs = {**_uploaded_models(model_root, set(configured)), **configured}
+    configured_set = set(configured)
     models = {}
-    for object_id, spec in specs.items():
-        if not isinstance(spec, dict) or not isinstance(spec.get("mesh_dir"), str) or not isinstance(spec.get("mesh_file"), str):
-            raise ValueError(f"model {object_id} needs mesh_dir and mesh_file")
-        mesh_dir = model_root / spec["mesh_dir"]
-        mesh_path = mesh_dir / spec["mesh_file"]
-        if not mesh_path.is_file():
-            raise ValueError(f"mesh for {object_id} does not exist: {mesh_path}")
-        scale = spec.get("mesh_scale_to_m", 1.0)
-        if type(scale) not in (int, float) or not math.isfinite(scale) or scale <= 0:
-            raise ValueError(f"model {object_id} mesh_scale_to_m must be a positive number")
-        vertices = read_obj_vertices(mesh_path, float(scale))
-        annotation = None
-        if spec.get("annotation_file"):
-            annotation = json.loads((mesh_dir / spec["annotation_file"]).read_text(encoding="utf-8"))
-            if (annotation.get("object_id") != spec.get("annotation_object_id", object_id)
-                    or annotation.get("normal_convention") != "outward_surface"):
-                raise ValueError(f"grasp annotation identity or normal convention mismatch for {object_id}")
-            _check_annotation_on_mesh(object_id, annotation, vertices)
-        models[object_id] = {"label": spec.get("label", object_id), "annotation": annotation,
-                             "vertices_obj": vertices,
-                             "grasp_enabled": spec.get("grasp_enabled", True) is True,
-                             "model_sha256": hashlib.sha256(mesh_path.read_bytes()).hexdigest(),
-                             "table_dir": mesh_dir / "enabled"}
+    # Uploaded models (not in config): load best-effort — a single bad upload must not kill the node.
+    for object_id, spec in _uploaded_models(model_root, configured_set).items():
+        try:
+            models[object_id] = _load_one_model(object_id, spec, model_root)
+        except (OSError, ValueError) as error:
+            logging.getLogger(__name__).warning("skipping uploaded model %s: %s", object_id, error)
+    # Configured models: fail fast so a typo in the YAML is caught at startup.
+    for object_id, spec in configured.items():
+        models[object_id] = _load_one_model(object_id, spec, model_root)
     return models
 
 

@@ -108,6 +108,7 @@ export function mountModelsPanel(log: (message: string) => void) {
     event.preventDefault();
     const file = $<HTMLInputElement>("#model-file").files?.[0];
     if (!file) return;
+    if (!file.name.toLowerCase().endsWith(".obj")) { message.textContent = "请上传 .obj 文件"; return; }
     const query = new URLSearchParams({ object_id: $<HTMLInputElement>("#model-id").value.trim(), label: $<HTMLInputElement>("#model-label").value.trim(),
       unit: $<HTMLSelectElement>("#model-unit").value, replace: $<HTMLInputElement>("#model-replace").checked ? "1" : "0" });
     try {
@@ -157,7 +158,7 @@ export function mountModelsPanel(log: (message: string) => void) {
     preview.hidden = false;
     $("#preview-title").textContent = `${id} · ${which === "draft" ? "草稿" : "启用中"}`;
     const rejected = Object.entries(table.rejected_by).map(([key, count]) => `${REJECT_TEXT[key] ?? key} ${count}`).join("，");
-    $("#preview-stats").textContent = `显示 ${table.grasps.length} 个抓取（颜色越绿分数越高）。淘汰：${rejected || "无"}。`;
+    $("#preview-stats").textContent = `显示 ${table.grasps.length} 个抓取（颜色越绿分数越高）。生成时淘汰：${rejected || "无"}。`;
     draw(meshText, table);
   }
 

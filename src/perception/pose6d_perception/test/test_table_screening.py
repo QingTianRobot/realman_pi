@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 
 from pose6d_grasp_tables.fixtures import hand_built_table
 from pose6d_grasp_tables.table import read_table, write_table
@@ -145,3 +146,18 @@ def test_missing_base_transform(tmp_path):
         joint_limits_degrees=([-178.] * 6, [178.] * 6), selection_config=validate_grasp_selection_config({}),
         check_limit=20)
     assert rejected[0]["reason"] == "MISSING_BASE_CAMERA"
+
+
+def test_closing_axis_x_raises_value_error(tmp_path):
+    """screen_table_grasps must raise ValueError when gripper.closing_axis is not 'y'."""
+    from pose6d_perception.grasp_screening import validate_gripper_config
+    gripper_x = validate_gripper_config({"max_opening_m": .09, "finger_depth_m": .04,
+                                         "finger_thickness_m": .012, "clearance_m": .005,
+                                         "closing_axis": "x"})
+    grasp_table = table(tmp_path, [top()], widths=[.02], scores=[.9], entry=[.01])
+    with pytest.raises(ValueError, match="closing_axis"):
+        screen_table_grasps(
+            obs(), CAMERA_OBJECT, grasp_table, motion_config=MOTION, gripper=gripper_x,
+            collision_config=COLLISION, ik_port=CountingIk().port, T_flange_tcp=np.eye(4),
+            joint_reference_degrees=[0] * 6, joint_limits_degrees=([-178.] * 6, [178.] * 6),
+            selection_config=validate_grasp_selection_config({}), check_limit=20)

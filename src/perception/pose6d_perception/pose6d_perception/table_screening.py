@@ -30,6 +30,13 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
                         base_frame="base"):
     selection = validate_grasp_selection_config(selection_config)
     gripper = validate_gripper_config(gripper)
+    # Grasp tables assume +y is the closing axis.  Any other configuration means the table was generated
+    # for a different gripper and cannot be used safely.
+    if gripper.get("closing_axis") != "y":
+        raise ValueError(
+            f"grasp table path requires gripper.closing_axis = y; "
+            f"configured value is {gripper.get('closing_axis')!r}"
+        )
     stats = {"grasps_total": int(len(table)), "passed_cheap": 0, "rejected_by": {}, "checked": []}
     T_base_camera = obs.get("T_base_camera")
     if T_base_camera is None:

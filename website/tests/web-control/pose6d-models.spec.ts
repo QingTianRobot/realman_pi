@@ -92,3 +92,20 @@ test("models panel shows upload errors from the server", async ({ page }) => {
   await page.locator("#model-upload button[type=submit]").click();
   await expect(page.locator("#model-message")).toContainText("OBJ 解析失败");
 });
+
+test("XSS in label and job state renders as escaped text, not HTML", async ({ page }) => {
+  const xss = '<img src=x onerror="window.__xss=1">';
+  await page.route((url) => url.pathname === "/api/pose6d/models", (route) =>
+    route.fulfill({ json: { root: "/models", pose_server_models: null, models: [
+      summary({ label: xss, job: { state: xss, message: "ok" } }),
+    ] } }));
+  await page.goto("pose6d.html");
+  const rows = page.locator("#models tbody tr");
+  await expect(rows).toHaveCount(1);
+  // The raw XSS string must appear as text content in the row
+  await expect(rows.first()).toContainText(xss);
+  // No img element should have been injected by the XSS payload
+  await expect(page.locator("img[src=x]")).toHaveCount(0);
+  // The onerror handler must never have executed
+  expect(await page.evaluate(() => (window as any).__xss)).toBeUndefined();
+});

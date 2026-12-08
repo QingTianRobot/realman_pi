@@ -39,9 +39,10 @@ export const MODELS_PANEL_HTML = `
     </div>
   </section>`;
 
-const PAD_WIDTH = 0.023, PAD_LENGTH = 0.06, FINGER = 0.012, PALM_FACE = 0.123;
+const PAD_WIDTH = 0.023, PAD_LENGTH = 0.06, FINGER = 0.012, PALM_FACE = 0.123, CLEARANCE = 0.005;
 
-/** Line segments of the AG2F90-C in its grasp frame G (+y closing toward contact 0, +z approach), jaws at the contact width. */
+/** Line segments of the AG2F90-C in its grasp frame G (+y closing toward contact 0, +z approach).
+ *  Draws the pre-grasp open jaw: pad faces at ±(width/2 + CLEARANCE), finger outer edges at ±(width/2 + CLEARANCE + FINGER). */
 export function gripperSegments(width: number): number[][] {
   const segments: number[][] = [];
   const box = (lo: number[], hi: number[]) => {
@@ -50,10 +51,10 @@ export function gripperSegments(width: number): number[][] {
   };
   const half = width / 2, hx = PAD_WIDTH / 2;
   for (const sign of [1, -1]) {
-    const inner = sign * half, outer = sign * (half + FINGER);
+    const inner = sign * (half + CLEARANCE), outer = sign * (half + CLEARANCE + FINGER);
     box([-hx, Math.min(inner, outer), -PALM_FACE], [hx, Math.max(inner, outer), PAD_LENGTH / 2]);
   }
-  box([-hx, -(half + FINGER), -PALM_FACE - 0.012], [hx, half + FINGER, -PALM_FACE]);
+  box([-hx, -(half + CLEARANCE + FINGER), -PALM_FACE - 0.012], [hx, half + CLEARANCE + FINGER, -PALM_FACE]);
   segments.push([0, 0, -PALM_FACE - 0.012], [0, 0, -PALM_FACE - 0.06]);
   return segments;
 }
@@ -68,6 +69,9 @@ export function mountModelsPanel(log: (message: string) => void) {
   let pollTimer: number | undefined;
   let current: { id: string; which: string } | undefined;
   let renderer: THREE.WebGLRenderer | undefined;
+  let activeControls: OrbitControls | undefined;
+  let activeScene: THREE.Scene | undefined;
+  let meshCache: { id: string; text: string } | undefined;
 
   const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
   async function api(path: string, init?: RequestInit) {
@@ -83,7 +87,7 @@ export function mountModelsPanel(log: (message: string) => void) {
     body.innerHTML = list.models.length ? list.models.map((model) => {
       const wapr = list.pose_server_models === null ? `<span class="status">未知</span>`
         : list.pose_server_models.includes(model.object_id) ? `<span class="status ready">已注册</span>` : `<span class="status warn">未注册</span>`;
-      const job = model.job ? `${JOB_TEXT[model.job.state] ?? model.job.state}${model.job.state === "running" ? ` ${Math.round((model.job.progress ?? 0) * 100)}%` : ""}<br><small>${escape(model.job.message)}</small>` : "—";
+      const job = model.job ? `${JOB_TEXT[model.job.state] ?? escape(model.job.state)}${model.job.state === "running" ? ` ${Math.round((model.job.progress ?? 0) * 100)}%` : ""}<br><small>${escape(model.job.message)}</small>` : "—";
       const actions = [
         `<button class="button ghost" data-action="generate" ${running || !model.mesh_present ? "disabled" : ""}>生成抓取表</button>`,
         model.draft ? `<button class="button ghost" data-action="preview" data-which="draft">预览草稿</button>` : "",
@@ -141,10 +145,14 @@ export function mountModelsPanel(log: (message: string) => void) {
   async function showPreview() {
     if (!current) return;
     const { id, which } = current;
+    const meshPromise = meshCache?.id === id
+      ? Promise.resolve(meshCache.text)
+      : fetch(`/api/pose6d/models/${id}/mesh.obj`, { cache: "no-store" }).then((r) => r.text());
     const [meshText, table] = await Promise.all([
-      fetch(`/api/pose6d/models/${id}/mesh.obj`, { cache: "no-store" }).then((r) => r.text()),
+      meshPromise,
       api(`/api/pose6d/models/${id}/table?which=${which}&top=${topInput.value}`) as Promise<Preview>,
     ]);
+    if (meshCache?.id !== id) meshCache = { id, text: meshText };
     preview.hidden = false;
     $("#preview-title").textContent = `${id} · ${which === "draft" ? "草稿" : "启用中"}`;
     const rejected = Object.entries(table.rejected_by).map(([key, count]) => `${REJECT_TEXT[key] ?? key} ${count}`).join("，");
@@ -154,6 +162,20 @@ export function mountModelsPanel(log: (message: string) => void) {
 
   function draw(meshText: string, table: Preview) {
     const width = canvas.clientWidth || 640, height = 360;
+    // Dispose previous OrbitControls so old event listeners are removed.
+    if (activeControls) { activeControls.dispose(); activeControls = undefined; }
+    // Dispose previous scene geometries and materials to prevent memory growth.
+    if (activeScene) {
+      activeScene.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.geometry) mesh.geometry.dispose();
+        if (mesh.material) {
+          if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
+          else mesh.material.dispose();
+        }
+      });
+      activeScene = undefined;
+    }
     try {
       renderer ??= new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
     } catch {
@@ -188,6 +210,8 @@ export function mountModelsPanel(log: (message: string) => void) {
     const controls = new OrbitControls(camera, canvas);
     controls.target.copy(sphere.center);
     controls.update();
+    activeScene = scene;
+    activeControls = controls;
     const frame = () => renderer!.render(scene, camera);
     controls.addEventListener("change", frame);
     frame();

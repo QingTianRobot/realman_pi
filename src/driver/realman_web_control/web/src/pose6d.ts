@@ -327,6 +327,8 @@ const GRASP_REASON_TEXT: Record<string, string> = {
   DOWN_ANGLE_EXCEEDED: "下压角超限", PREPARE_WORKSPACE_INVALID: "准备位越界", GRASP_PATH_COLLISION: "接近通道碰撞",
   NO_ROLL_WITH_GRASP_AND_PREPARE_IK: "IK 不可达", GRASP_CHECK_UNAVAILABLE: "IK 检查失败", OBJECT_WIDER_THAN_GRIPPER: "物体过宽",
   JAW_AXIS_UNAVAILABLE: "夹爪方向不可用", INVALID_CONTACT_OR_PREPARE_POSE: "接触位无效", ANNOTATION_DEPRECATED: "标注已停用",
+  GRASP_IK_UNREACHABLE: "抓取位 IK 无解", PREPARE_IK_UNREACHABLE: "准备位 IK 无解",
+  WIDTH_EXCEEDS_GRIPPER: "宽度超夹爪开口", TABLE_FILTERED: "抓取表预筛选淘汰",
 };
 function graspVerdict(marker: Record<string, any>) {
   if (marker.status === "selected") return "选中";

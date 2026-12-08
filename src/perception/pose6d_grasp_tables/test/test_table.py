@@ -149,3 +149,49 @@ def test_fixture_meshes_parse(tmp_path):
     assert mesh.vertices.shape == (8, 3) and mesh.faces.shape == (12, 3)
     assert np.allclose(mesh.vertices.max(0) - mesh.vertices.min(0), [.04, .02, .01])
     assert len(mesh_sha256(path)) == 64
+
+
+def _write_nan_table(directory, field_name):
+    """Write a valid table then overwrite grasps.npz with NaN in one field, bypassing write_table validation."""
+    import json as _json
+    grasps, meta = hand_built_table([top_grasp()], widths=[.03], scores=[.5], mesh_sha256="a" * 64)
+    directory.mkdir(parents=True, exist_ok=True)
+    arrays = {k: np.asarray(v, dtype=float) if np.asarray(v).dtype.kind == "f" else np.asarray(v)
+              for k, v in grasps.items()}
+    arr = arrays[field_name].copy().astype(float)
+    arr.flat[0] = np.nan
+    arrays[field_name] = arr
+    np.savez_compressed(directory / "grasps.npz", **arrays)
+    (directory / "meta.json").write_text(_json.dumps(meta))
+
+
+def test_read_table_rejects_non_finite_values(tmp_path):
+    for field_name in ("T_O_G", "contact_width_m", "score", "entry_depth_m"):
+        d = tmp_path / f"nan_{field_name}"
+        _write_nan_table(d, field_name)
+        with pytest.raises(ValueError, match=field_name):
+            read_table(d)
+
+
+def test_table_cache_returns_problem_for_truncated_npz(tmp_path):
+    grasps, meta = hand_built_table([top_grasp()], widths=[.03], scores=[.5], mesh_sha256="a" * 64)
+    write_table(tmp_path / "enabled", grasps, meta)
+    data = (tmp_path / "enabled" / "grasps.npz").read_bytes()
+    (tmp_path / "enabled" / "grasps.npz").write_bytes(data[:len(data) // 2])
+    table, problem = TableCache().get(tmp_path / "enabled", "a" * 64)
+    assert table is None and problem
+
+
+def test_table_cache_returns_problem_for_enabled_as_file(tmp_path):
+    enabled = tmp_path / "enabled"
+    enabled.write_text("x")
+    table, problem = TableCache().get(enabled, "a" * 64)
+    assert table is None and problem
+
+
+def test_table_cache_returns_problem_for_missing_meta(tmp_path):
+    grasps, meta = hand_built_table([top_grasp()], widths=[.03], scores=[.5], mesh_sha256="a" * 64)
+    write_table(tmp_path / "enabled", grasps, meta)
+    (tmp_path / "enabled" / "meta.json").unlink()
+    table, problem = TableCache().get(tmp_path / "enabled", "a" * 64)
+    assert table is None and problem

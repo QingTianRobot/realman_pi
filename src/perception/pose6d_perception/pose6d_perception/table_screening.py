@@ -49,7 +49,7 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
     cheap = []
     for index in table.passing_order():
         width = float(grasps["contact_width_m"][index])
-        if width > max_width:
+        if not np.isfinite(width) or width <= 0 or width > max_width:
             _count(stats, "WIDTH_EXCEEDS_GRIPPER")
             continue
         camera_grasp = camera_object @ rigid(grasps["T_O_G"][index])

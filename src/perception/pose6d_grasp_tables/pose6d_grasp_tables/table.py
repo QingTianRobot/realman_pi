@@ -99,6 +99,10 @@ def read_table(directory) -> GraspTable:
     entry = grasps.get("entry_depth_m")
     if entry is None or entry.shape != grasps["score"].shape:
         raise ValueError(f"{directory}: grasps.npz lacks entry_depth_m (not made by pose6d_grasp_tables)")
+    for field_name in ("T_O_G", "contact_width_m", "score", "entry_depth_m"):
+        arr = grasps.get(field_name)
+        if arr is not None and not np.isfinite(arr).all():
+            raise ValueError(f"{directory}: {field_name!r} contains non-finite values")
     return GraspTable(grasps=grasps, meta=meta)
 
 
@@ -169,9 +173,16 @@ class TableCache:
         """Return (table, None), (None, problem) or (None, None) when there is no enabled table."""
         directory = Path(directory)
         try:
+            if not directory.is_dir():
+                if directory.exists():
+                    return None, f"enabled 路径不是目录：{directory.name}"
+                return None, None
+            missing = [name for name in TABLE_FILES if not (directory / name).exists()]
+            if missing:
+                return None, f"enabled 目录缺少文件：{', '.join(missing)}"
             stamp = (str(directory.resolve()),) + tuple((directory / name).stat().st_mtime_ns for name in TABLE_FILES)
-        except FileNotFoundError:
-            return None, None
+        except Exception as exc:
+            return None, f"{type(exc).__name__}: {exc}"
         key = (str(directory), expected_mesh_sha256)
         with self._lock:
             cached = self._entries.get(key)
@@ -181,7 +192,7 @@ class TableCache:
             table, problem = read_table(directory), None
             if table.meta.get("mesh_sha256") != expected_mesh_sha256:
                 table, problem = None, "网格已变更，需要重新生成并启用抓取表"
-        except (OSError, ValueError, KeyError) as error:
+        except Exception as error:
             table, problem = None, f"{type(error).__name__}: {error}"
         with self._lock:
             self._entries[key] = (stamp, table, problem)

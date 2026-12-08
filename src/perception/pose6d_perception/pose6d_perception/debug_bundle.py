@@ -107,6 +107,7 @@ def _instance_rows(trace: dict) -> list[dict]:
             "pose_camera_object": pose.get("pose_camera_object"),
             "selection_status": verdict.get("selection_status") or pose.get("selection_status"),
             "selection_reason": verdict.get("selection_reason") or pose.get("selection_reason"),
+            "grasp_block_reason": verdict.get("grasp_block_reason"),
             "candidate_count": len(candidates.get(instance_id, [])),
             "rejection_reasons": sorted({str(r.get("reason")) for r in rejections if r.get("reason")}),
             "selected": instance_id == selected_id,
@@ -151,8 +152,15 @@ def _grasp_markers(trace: dict, rows: list[dict], K) -> None:
         stats = tables.get(row["instance_id"])
         if stats is None:
             continue
+        if selected and str(selected[0].get("instance_id")) == row["instance_id"]:
+            b = selected[1]
+            best_info = {"grasp_id": b.get("grasp_id"), "table_score": b.get("table_score"),
+                         "joint_travel": b.get("joint_travel_score_deg")}
+        else:
+            best_info = None
         row["table"] = {"grasps_total": stats.get("grasps_total", 0), "passed_cheap": stats.get("passed_cheap", 0),
-                        "checked": len(stats.get("checked") or []), "rejected_by": dict(stats.get("rejected_by") or {})}
+                        "checked": len(stats.get("checked") or []), "rejected_by": dict(stats.get("rejected_by") or {}),
+                        "best": best_info}
         if K is not None:
             row["grasps"] = _table_markers(stats, row["instance_id"], chosen, K)
     annotation = trace.get("annotation") or {}
@@ -164,6 +172,8 @@ def _grasp_markers(trace: dict, rows: list[dict], K) -> None:
     for row in rows:
         if row["instance_id"] in tables:
             continue
+        if trace.get("uses_table") and row.get("pose_reliable") is not True:
+            continue  # table object with unreliable pose: don't emit disc annotation markers
         T = row.get("pose_camera_object")
         if T is None or row.get("pose_status") != "ok":
             continue
@@ -229,6 +239,7 @@ def build_report(run: dict, trace: dict, outcome: Any) -> dict:
         "outcome": outcome_fields,
         "instances": rows,
         "grasp": grasp,
+        "table_problem": trace.get("table_problem"),
         "image_size": list(frame["rgb"].shape[1::-1]) if frame else None,
         "camera_frame": frame.get("camera_frame") if frame else None,
         "T_base_camera": frame.get("T_base_camera") if frame else None,

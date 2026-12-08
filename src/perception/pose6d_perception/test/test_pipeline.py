@@ -169,7 +169,7 @@ def test_ik_service_down_is_ik_unavailable():
 
 def test_model_without_annotation_is_no_candidate_with_reason():
     outcome = detect(frame(), "plug", settings(annotation=None), FakeVision(), ik())
-    assert outcome.reason == "no_candidate" and "annotation" in outcome.message
+    assert outcome.reason == "no_candidate" and "抓取标注" in outcome.message
 
 
 def test_cancel_between_stages():
@@ -246,3 +246,53 @@ def test_table_without_a_reachable_grasp_explains_the_filters(tmp_path):
     outcome = detect(frame(), "plug", table_settings(tmp_path, annotation=None), FakeVision(),
                      ik((False, 1, [], "no solution")))
     assert outcome.reason == "no_candidate" and "抓取表" in outcome.message and "IK 无解" in outcome.message
+
+
+def test_nan_contact_width_counts_as_WIDTH_EXCEEDS_GRIPPER(tmp_path):
+    """NaN contact_width_m must be rejected as WIDTH_EXCEEDS_GRIPPER in the cheap filter."""
+    from pose6d_grasp_tables.table import GraspTable
+    from pose6d_perception.table_screening import screen_table_grasps
+    grasps, meta = hand_built_table([np.eye(4)], widths=[.02], scores=[.9], entry_depths=[.01])
+    grasps_arrays = {k: np.asarray(v) for k, v in grasps.items()}
+    grasps_arrays["contact_width_m"] = np.array([np.nan])
+    table = GraspTable(grasps=grasps_arrays, meta=meta)
+    s = settings()
+    obs = {"T_base_camera": np.eye(4), "joint_positions_rad": [0.0] * 6,
+           "rgb": None, "depth_m": None, "K": None}
+    _, _, stats = screen_table_grasps(
+        obs, np.eye(4), table,
+        motion_config={**s.raw["grasp_target"], "workspace_m": [[-2, -2, -2], [2, 2, 2]]},
+        gripper=s.gripper, collision_config=s.raw["grasp_collision"],
+        ik_port=ik(), T_flange_tcp=np.eye(4),
+        joint_reference_degrees=[0.0] * 6, joint_limits_degrees=s.joint_limits_degrees,
+        selection_config=s.selection, check_limit=20, base_frame="base")
+    assert stats["rejected_by"].get("WIDTH_EXCEEDS_GRIPPER", 0) == 1
+    assert stats["passed_cheap"] == 0
+
+
+def test_table_screening_error_falls_back_to_annotation(tmp_path, monkeypatch):
+    """A runtime exception in _screen_table_instance must fall back to annotation disc screening."""
+    import pose6d_perception.pipeline as pl
+
+    def raise_error(*a, **kw):
+        raise RuntimeError("forced screening error")
+
+    monkeypatch.setattr(pl, "_screen_table_instance", raise_error)
+    s = table_settings(tmp_path, annotation=ANNOTATION)
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "ok" and outcome.grasp_id == "top"
+    assert trace.get("table_problem") is not None
+
+
+def test_table_screening_error_without_annotation_becomes_unavailable(tmp_path, monkeypatch):
+    """A runtime exception in _screen_table_instance with no annotation → GRASP_TABLE_UNAVAILABLE."""
+    import pose6d_perception.pipeline as pl
+
+    def raise_error(*a, **kw):
+        raise RuntimeError("forced screening error")
+
+    monkeypatch.setattr(pl, "_screen_table_instance", raise_error)
+    s = table_settings(tmp_path, annotation=None)
+    outcome = detect(frame(), "plug", s, FakeVision(), ik())
+    assert outcome.reason == "no_candidate" and "抓取表不可用" in outcome.message

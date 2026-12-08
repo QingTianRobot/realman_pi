@@ -30,6 +30,19 @@ MESH_FILE = "mesh.obj"
 POSE_PROBE_TTL_SEC = 30.0
 
 
+UPLOAD_SOURCE = "upload"
+UPLOAD_ENTRIES = ("mesh.obj", "model.json", "job.json", "job.log", "draft", "tables", "enabled")
+
+
+def _remove_upload_entries(directory: Path) -> None:
+    """Remove what a web upload and its jobs created; anything else in the directory is left alone."""
+    for path in [directory / name for name in UPLOAD_ENTRIES] + list(directory.glob(".draft.*")):
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        elif path.is_dir():
+            shutil.rmtree(path)
+
+
 class ModelError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
@@ -84,6 +97,17 @@ class ModelStore:
     def _configured(self) -> dict:
         models = self._raw().get("models")
         return {str(k): v for k, v in models.items() if isinstance(v, dict)} if isinstance(models, dict) else {}
+
+    def _configured_strict(self) -> dict:
+        """Configured models for destructive actions: an unreadable config refuses instead of reading as empty."""
+        try:
+            raw = yaml.safe_load(self.config_file.read_text(encoding="utf-8")) if self.config_file else None
+        except (OSError, yaml.YAMLError) as error:
+            raise ModelError(503, "无法读取 pose6d_perception.yaml，暂不能上传") from error
+        models = raw.get("models") if isinstance(raw, dict) else None
+        if not isinstance(models, dict):
+            raise ModelError(503, "pose6d_perception.yaml 没有 models 段，暂不能上传")
+        return {str(k): v for k, v in models.items() if isinstance(v, dict)}
 
     @staticmethod
     def _check_id(object_id) -> str:
@@ -190,9 +214,10 @@ class ModelStore:
     # -- actions ---------------------------------------------------------------------------------------
     def create(self, object_id, label, unit, data: bytes, replace: bool) -> dict:
         object_id = self._check_id(object_id)
-        configured = self._configured()
-        # Refuse ids that equal any configured key OR any configured mesh_dir
-        configured_dirs = {str(v.get("mesh_dir")) for v in configured.values() if v.get("mesh_dir")}
+        configured = self._configured_strict()
+        # Refuse ids that equal any configured key OR the first component of any configured mesh_dir
+        configured_dirs = {Path(str(v["mesh_dir"])).parts[0] for v in configured.values()
+                           if v.get("mesh_dir") and Path(str(v["mesh_dir"])).parts}
         if object_id in configured:
             raise ModelError(409, "该物体在 pose6d_perception.yaml 中配置，网格不能在网页上替换")
         if object_id in configured_dirs:
@@ -232,20 +257,23 @@ class ModelStore:
                 if directory.exists() and not replace:
                     raise ModelError(409, '物体 ID 已存在；勾选"替换网格"可覆盖（会清除已生成和启用的抓取表）')
                 if directory.exists():
-                    # Only delete if it is a web-uploaded model (model.json with matching object_id)
+                    # Only a web upload (model.json marked source=upload, same id, our mesh name) may be replaced,
+                    # and only the entries the upload and its jobs created are removed -- never the whole dir.
                     try:
                         existing = read_model(directory)
                     except (OSError, ValueError):
-                        raise ModelError(409, f"目录 {object_id} 存在但不含有效 model.json，无法覆盖")
-                    if existing.get("object_id") != object_id:
-                        raise ModelError(409, f"目录 {object_id} 包含其他物体（{existing.get('object_id')}），无法覆盖")
-                    shutil.rmtree(directory)
-                directory.mkdir(parents=True)
+                        raise ModelError(409, f"目录 {object_id} 不是网页上传的模型，无法覆盖")
+                    if (existing.get("source") != UPLOAD_SOURCE or existing.get("object_id") != object_id
+                            or existing.get("mesh_file") != MESH_FILE):
+                        raise ModelError(409, f"目录 {object_id} 不是网页上传的模型，无法覆盖")
+                    _remove_upload_entries(directory)
+                directory.mkdir(parents=True, exist_ok=True)
                 os.replace(upload, directory / MESH_FILE)
                 write_json(directory / "model.json", {
                     "object_id": object_id, "label": (str(label).strip() or object_id)[:64],
                     "mesh_file": MESH_FILE, "mesh_scale_to_m": UNIT_SCALE[unit],
-                    "mesh_sha256": mesh_sha256(directory / MESH_FILE), "unit": unit, "created_at": _now()})
+                    "mesh_sha256": mesh_sha256(directory / MESH_FILE), "unit": unit, "source": UPLOAD_SOURCE,
+                    "created_at": _now()})
         finally:
             upload.unlink(missing_ok=True)
         return self.summary(object_id)
@@ -261,6 +289,7 @@ class ModelStore:
             mesh = directory / record["mesh_file"]
             if not mesh.is_file():
                 raise ModelError(404, f"找不到网格 {mesh.name}")
+            record = {key: value for key, value in record.items() if key != "source"}
             write_json(directory / "model.json", {**record, "mesh_sha256": mesh_sha256(mesh), "created_at": _now()})
             return
         # Uploaded model: write only if model.json is absent or sha is missing
@@ -281,8 +310,12 @@ class ModelStore:
         with self._lock:
             if self._process is not None and self._process.poll() is None:
                 raise ModelError(409, f"{self._process_id} 正在生成抓取表，请等待完成")
-            self._ensure_model_json(object_id, directory)
-            write_job(directory, state="queued", progress=0.0, message="等待启动", started_at=_now(), finished_at=None)
+            try:
+                self._ensure_model_json(object_id, directory)
+                write_job(directory, state="queued", progress=0.0, message="等待启动", started_at=_now(),
+                          finished_at=None)
+            except OSError as error:
+                raise ModelError(503, f"无法写入模型目录：{error.strerror or type(error).__name__}") from error
             try:
                 with (directory / "job.log").open("wb") as log:
                     self._process = subprocess.Popen(self.job_command(directory, self.config_file),

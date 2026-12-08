@@ -240,3 +240,37 @@ def test_default_job_command_shape(tmp_path):
     cmd = _default_job_command(directory, config_file)
     assert cmd == [sys.executable, "-m", "pose6d_grasp_tables.job", str(directory),
                    "--config", str(config_file)]
+
+
+OBJ = "v 0 0 0\nv 0.05 0 0\nv 0 0.05 0\nv 0 0 0.05\nf 1 2 3\nf 1 2 4\n"
+
+
+@pytest.mark.parametrize("later_config", [
+    "models:\n  eu_plug: [broken\n",                       # YAML error while the file is being edited
+    "models: {}\n",                                       # entry removed from the config
+    "models:\n  other:\n    label: y\n    mesh_dir: eu_plug/\n    mesh_file: vendor.obj\n",   # trailing slash
+])
+def test_replace_never_reaches_a_vendor_mesh_dir(tmp_path, later_config):
+    s = store(tmp_path, {"eu_plug": {"label": "x", "mesh_dir": "eu_plug", "mesh_file": "vendor.obj"}},
+              script="pass")
+    vendor = s.root / "eu_plug"
+    vendor.mkdir()
+    (vendor / "vendor.obj").write_text(OBJ)
+    (vendor / "vendor_grasps.json").write_text("{}")
+    s.start_job("eu_plug")
+    s._process.wait()
+    assert (vendor / "model.json").is_file()              # the configured rebuild wrote a model.json
+    s.config_file.write_text(later_config)
+    with pytest.raises(ModelError) as error:
+        s.create("eu_plug", "x", "m", OBJ.encode(), True)
+    assert error.value.status in (409, 503)
+    assert (vendor / "vendor.obj").read_text() == OBJ and (vendor / "vendor_grasps.json").exists()
+
+
+def test_replace_of_an_upload_keeps_files_it_did_not_create(tmp_path):
+    s = store(tmp_path)
+    s.create("cube", "方块", "mm", box_obj(40, 40, 40).encode(), False)
+    (s.root / "cube" / "notes.txt").write_text("keep")
+    s.create("cube", "方块", "mm", box_obj(30, 30, 30).encode(), True)
+    assert (s.root / "cube" / "notes.txt").read_text() == "keep"
+    assert read_json(s.root / "cube" / "model.json")["source"] == "upload"

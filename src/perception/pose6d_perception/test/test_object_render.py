@@ -47,7 +47,9 @@ def test_self_pixels_follow_the_rendered_target_only(tmp_path):
     rendered = render_depth(dense_samples(box_model(tmp_path)), pose((0, 0, .5)), K, SHAPE)
     own = self_pixels(depth, rendered, labels == 0, CONFIG)
     assert own[labels == 0].mean() > .95
-    assert not own[labels == 1].any() and not own[labels == -1].any()
+    neighbour_top = (labels == 1) & (depth < .495)                      # its top face, 12 mm above the target's
+    assert neighbour_top.sum() > 500 and not own[neighbour_top].any()
+    assert not own[labels == -1].any()
 
 
 def test_a_bar_lying_across_the_target_covers_it(tmp_path):

@@ -61,7 +61,9 @@ def render_depth(samples_O, T_camera_object, K, shape) -> np.ndarray:
     inside = (u >= 0) & (u < shape[1]) & (v >= 0) & (v < shape[0])
     depth = np.full(shape, np.inf, np.float32)
     np.minimum.at(depth, (v[inside], u[inside]), points[inside, 2].astype(np.float32))
-    return cv2.erode(depth, np.ones((3, 3), np.uint8))
+    depth = cv2.erode(depth, np.ones((3, 3), np.uint8))
+    depth[depth >= np.finfo(np.float32).max] = np.inf      # cv2.erode saturates inf to FLT_MAX
+    return depth
 
 
 def self_pixels(depth_m, rendered, mask, config) -> np.ndarray:

@@ -67,6 +67,15 @@ def test_a_touching_higher_neighbour_and_a_4_mm_pose_error_do_not_cover(tmp_path
     assert not covered_check(depth, rendered, labels == 0, CONFIG)["rejected"]
 
 
+def test_mask_beyond_the_rendered_object_is_not_covered(tmp_path):
+    import cv2
+    depth, labels = render([object_box(pose((0, 0, .5)), TARGET)], floor_m=.53)
+    rendered = render_depth(dense_samples(box_model(tmp_path)), pose((0, 0, .5)), K, SHAPE)
+    assert np.isinf(rendered[0, 0]) and np.isinf(rendered).sum() > 30000
+    wide = cv2.dilate((labels == 0).astype(np.uint8), np.ones((17, 17), np.uint8))   # SAM mask 8 px too wide
+    assert not covered_check(depth, rendered, wide, CONFIG)["rejected"]
+
+
 def test_object_top_is_the_highest_sample_in_base(tmp_path):
     samples = dense_samples(box_model(tmp_path))
     assert abs(object_top_z(samples, BASE_CAMERA @ pose((0, 0, .5))) - .5) < 1e-6

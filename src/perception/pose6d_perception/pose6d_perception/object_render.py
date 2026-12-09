@@ -86,12 +86,20 @@ def _hull(cv2, mask) -> np.ndarray:
 
 
 def covered_check(depth_m, rendered, mask, config) -> dict:
-    """Largest cluster of pixels inside the mask's convex hull that are clearly in front of the rendered target."""
+    """Largest cluster of pixels inside the mask's convex hull that are clearly in front of the rendered target.
+
+    The render is min-filtered over a (2 * self_mask_dilation_px + 1) square first, so a pixel only counts when it
+    is in front of the nearest rendered surface in its neighbourhood. On oblique views a few-mm pose error moves
+    the rendered side face onto the measured top; the neighbourhood minimum absorbs that shift.
+    """
     import cv2
 
+    size = 2 * int(config["self_mask_dilation_px"]) + 1
+    nearest = cv2.erode(np.asarray(rendered, np.float32), np.ones((size, size), np.uint8))
+    nearest[nearest >= np.finfo(np.float32).max] = np.inf      # cv2.erode saturates inf to FLT_MAX
     depth = np.asarray(depth_m, dtype=np.float64)
-    on_top = (_hull(cv2, mask) & np.isfinite(rendered) & (depth > 0.001)
-              & (depth < rendered - config["cover_tolerance_m"]))
+    on_top = (_hull(cv2, mask) & np.isfinite(nearest) & (depth > 0.001)
+              & (depth < nearest - config["cover_tolerance_m"]))
     pixels = 0
     if on_top.any():
         _, _, stats, _ = cv2.connectedComponentsWithStats(on_top.astype(np.uint8), connectivity=8)

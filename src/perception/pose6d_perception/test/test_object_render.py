@@ -79,3 +79,41 @@ def test_mask_beyond_the_rendered_object_is_not_covered(tmp_path):
 def test_object_top_is_the_highest_sample_in_base(tmp_path):
     samples = dense_samples(box_model(tmp_path))
     assert abs(object_top_z(samples, BASE_CAMERA @ pose((0, 0, .5))) - .5) < 1e-6
+
+
+@pytest.mark.parametrize("pitch", [20, 35])
+@pytest.mark.parametrize("error", [(.004, 0, 0), (-.004, 0, 0), (0, .004, 0), (0, -.004, 0)])
+def test_an_oblique_view_with_a_4_mm_pose_error_does_not_cover(tmp_path, pitch, error):
+    """Camera tilted from the approach: the rendered side face lands on the measured top when the pose is off."""
+    truth = pose((0, 0, .5), pitch_deg=pitch)
+    depth, labels = render([object_box(truth, TARGET)], floor_m=.53)
+    shifted = truth.copy()
+    shifted[:3, 3] = truth[:3, :3] @ np.asarray(error) + truth[:3, 3]
+    rendered = render_depth(dense_samples(box_model(tmp_path)), shifted, K, SHAPE)
+    result = covered_check(depth, rendered, labels == 0, CONFIG)
+    assert not result["rejected"], result
+
+
+@pytest.mark.parametrize("pitch", [20, 35])
+def test_an_oblique_view_with_a_6_mm_error_along_object_z_does_not_cover(tmp_path, pitch):
+    truth = pose((0, 0, .5), pitch_deg=pitch)
+    depth, labels = render([object_box(truth, TARGET)], floor_m=.53)
+    for dz in (.006, -.006):
+        shifted = truth.copy()
+        shifted[:3, 3] = truth[:3, :3] @ np.array([0, 0, dz]) + truth[:3, 3]
+        rendered = render_depth(dense_samples(box_model(tmp_path)), shifted, K, SHAPE)
+        assert not covered_check(depth, rendered, labels == 0, CONFIG)["rejected"], dz
+
+
+@pytest.mark.parametrize("pitch", [20, 35])
+def test_an_oblique_view_still_sees_a_bar_lying_on_the_target(tmp_path, pitch):
+    truth = pose((0, 0, .5), pitch_deg=pitch)
+    bar_pose = truth.copy()
+    bar_pose[:3, 3] = truth[:3, :3] @ np.array([0, 0, -.01]) + truth[:3, 3]       # 10 mm bar on the top face
+    depth, labels = render([object_box(truth, TARGET), object_box(bar_pose, (.06, .01, .01))], floor_m=.53)
+    for error in ((0, 0, 0), (.004, 0, 0), (0, .004, 0)):
+        shifted = truth.copy()
+        shifted[:3, 3] = truth[:3, :3] @ np.asarray(error) + truth[:3, 3]
+        rendered = render_depth(dense_samples(box_model(tmp_path)), shifted, K, SHAPE)
+        result = covered_check(depth, rendered, labels == 0, CONFIG)
+        assert result["rejected"] and result["pixels"] >= 30, (error, result)

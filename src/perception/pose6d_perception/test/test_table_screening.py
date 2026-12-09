@@ -206,3 +206,12 @@ def test_bin_wall_beside_the_jaws_rejects(tmp_path):
     centred = {**near_wall, "pose_base": {**near_wall["pose_base"], "x": 0.0}}
     (best,), _, _ = screen(grasp_table, CountingIk(), bin_config=centred)
     assert best["bin"]["status"] == "clear"
+
+
+def test_manual_grasps_are_checked_before_better_automatic_ones(tmp_path):
+    grasps, meta = hand_built_table([tilted(25), tilted(5)], widths=[.02] * 2, scores=[.5, .9],
+                                    entry_depths=[.01] * 2)
+    grasps["stage"] = np.array(["manual", "antipodal"], dtype="<U16")
+    write_table(tmp_path / "t", grasps, meta)
+    (best,), _, stats = screen(read_table(tmp_path / "t"), CountingIk())
+    assert best["grasp_id"] == "t0" and stats["checked"][0]["grasp_id"] == "t0"

@@ -6,10 +6,11 @@ import numpy as np
 
 from .frames import to_pose
 from .observation import ObservationStore
-from .grasp_screening import classify_wapr_results, screen_gripper_grasps
+from .grasp_screening import _discard, classify_wapr_results, screen_gripper_grasps
 from .selection import batch_rejection_summary, select_highest_grasp_candidate
 from .table_screening import screen_table_grasps, select_table_candidate
 from .vision import VisionError
+from .object_render import covered_check, dense_samples, object_top_z, render_depth, self_pixels, validate_clutter_config
 from pose6d_grasp_tables.table import TableCache
 
 TABLES = TableCache()
@@ -62,24 +63,60 @@ def _screen_instance(item, obs, model, settings, ik_port):
     return kept, rejected
 
 
-def _screen_table_instance(item, obs, table, settings, ik_port):
-    """Return (candidates, rejection rows, stats) for one reliable WAPR pose against the enabled table."""
+def _instance_mask(obs, instance_id, shape):
+    instances = obs.get("instances") or {}
+    item = instances.get(instance_id) or instances.get(str(instance_id)) or {}
+    mask = item.get("mask")
+    return np.zeros(shape, np.uint8) if mask is None else np.asarray(mask, np.uint8)
+
+
+def _screen_table_instance(item, obs, table, settings, ik_port, model):
+    """Return (candidates, rejection rows, stats) for one reliable WAPR pose against the enabled table.
+
+    The posed mesh is rendered first: an instance with something lying on it is rejected OBJECT_COVERED before
+    any grasp is checked, and the rendered surface marks the target's own depth pixels for the gripper sweep.
+    """
     raw = settings.raw
+    clutter = validate_clutter_config(raw["grasp_collision"])
+    camera_object = np.asarray(item["pose_camera_object"], dtype=np.float64)
+    base_camera = np.asarray(obs["T_base_camera"], dtype=np.float64)
+    if "mesh_path" not in model:
+        raise KeyError("mesh_path")
+    samples = dense_samples(model, raw.get("grasp_tables"))
+    depth = np.asarray(obs["depth_m"], dtype=np.float64)
+    rendered = render_depth(samples, camera_object, obs["K"], depth.shape)
+    empty = {"grasps_total": int(len(table)), "passed_cheap": 0, "rejected_by": {}, "checked": []}
+    if not np.isfinite(rendered).any():
+        return [], [_discard("*", "POSE_OUTSIDE_IMAGE")], {**empty, "covered": None}
+    mask = _instance_mask(obs, item.get("instance_id"), depth.shape)
+    covered = covered_check(depth, rendered, mask, clutter)
+    if covered["rejected"]:
+        return [], [_discard("*", "OBJECT_COVERED", pixels=covered["pixels"])], {**empty, "covered": covered}
     candidates, rejected, stats = screen_table_grasps(
-        obs, np.asarray(item["pose_camera_object"], dtype=np.float64), table,
+        obs, camera_object, table,
         motion_config={**raw["grasp_target"], "workspace_m": settings.profile["workspace_m"]},
-        gripper=settings.gripper, collision_config=raw["grasp_collision"], ik_port=ik_port,
+        gripper=settings.gripper, collision_config=clutter, ik_port=ik_port,
         T_flange_tcp=settings.T_flange_tcp, joint_reference_degrees=np.rad2deg(obs["joint_positions_rad"]).tolist(),
         joint_limits_degrees=settings.joint_limits_degrees, selection_config=settings.selection,
-        check_limit=settings.grasp_tables["table_check_limit"], base_frame=settings.profile["base_frame"])
-    base_camera = np.asarray(obs["T_base_camera"], dtype=np.float64)
+        check_limit=settings.grasp_tables["table_check_limit"], base_frame=settings.profile["base_frame"],
+        self_mask=self_pixels(depth, rendered, mask, clutter), bin_config=settings.profile.get("bin"))
+    stats["covered"] = covered
+    top = object_top_z(samples, base_camera @ camera_object)
     kept = []
     for grasp in candidates:
-        if grasp.get("grasp_collision", {}).get("status") not in ("clear", "unknown"):
+        if grasp.get("grasp_collision", {}).get("status") != "clear":
             continue
         grasp["contact_z_base_m"] = float((base_camera @ np.asarray(grasp["T_camera_contact"]))[2, 3])
+        grasp["object_top_z_base_m"] = top
         kept.append(grasp)
     return kept, rejected, stats
+
+
+def select_across_instances(eligible):
+    """Clear the pile top-down: highest object first (table candidates: object top z in base; contact-disc
+    candidates: contact z), then least joint travel."""
+    return min(eligible, key=lambda pair: (-float(pair[1].get("object_top_z_base_m", pair[1]["contact_z_base_m"])),
+                                           float(pair[1]["joint_travel_score_deg"]), str(pair[0]["instance_id"])))
 
 
 def _enabled_table(model):
@@ -111,6 +148,8 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
     table, table_problem = _enabled_table(model)
     trace["table_problem"] = table_problem
     trace["uses_table"] = table is not None
+    trace["bin"] = settings.profile.get("bin")
+    trace["gripper"] = settings.gripper
     if frame["T_base_camera"] is None:
         return DetectionOutcome("calibration_unavailable", frame["calibration_detail"])
     store = ObservationStore()
@@ -163,7 +202,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                     check_cancel()
                     if table is not None:
                         try:
-                            candidates, rejected, stats = _screen_table_instance(item, obs, table, settings, ik_port)
+                            candidates, rejected, stats = _screen_table_instance(item, obs, table, settings, ik_port, model)
                             trace.setdefault("table", {})[str(item.get("instance_id"))] = stats
                             best = select_table_candidate(candidates)
                         except (Canceled, TimeoutError):
@@ -214,8 +253,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
             else:
                 detail = batch_rejection_summary(rows)
             return DetectionOutcome("no_candidate", detail, observation_id=oid, instance_count=len(usable))
-        item, best = min(eligible, key=lambda pair: (-pair[1]["contact_z_base_m"],
-                                                     pair[1]["joint_travel_score_deg"], str(pair[0]["instance_id"])))
+        item, best = select_across_instances(eligible)
         trace["selected"] = (item, best)
         return _outcome(oid, item, best, obs, len(usable), len(eligible))
     except Canceled:

@@ -1,5 +1,9 @@
 """Pick the gripper target from screened WAPR batch results (no cooldown, no agitation)."""
 
+PART_TEXTS = {"finger": "手指", "palm": "掌部", "wrist": "腕部"}
+WALL_TEXTS = {"floor": "箱底", "wall_x_neg": "x− 箱壁", "wall_x_pos": "x+ 箱壁", "wall_y_neg": "y− 箱壁",
+              "wall_y_pos": "y+ 箱壁", "prepare_outside_bin": "准备位不在箱口内"}
+
 
 def batch_rejection_summary(results):
     """Explain why each WAPR instance or annotated grasp region was rejected."""
@@ -46,7 +50,20 @@ def batch_rejection_summary(results):
                 reason = f"准备位工作区未通过（{rejection.get('workspace_reason') or 'TCP 或夹爪本体越界'}）"
             elif reason_code == "GRASP_PATH_COLLISION":
                 collision = rejection.get("grasp_collision") or {}
-                reason = f"夹爪接近通道碰撞（{collision.get('reason') or '检测到障碍物'}）"
+                part = PART_TEXTS.get(rejection.get("part"))
+                if part:
+                    reason = f"夹爪{part}路径有障碍（{collision.get('pixels', '?')} 像素）"
+                else:
+                    reason = f"夹爪接近通道碰撞（{collision.get('reason') or '检测到障碍物'}）"
+            elif reason_code == "DEPTH_MISSING_OR_OCCLUDED":
+                reason = "夹爪路径深度缺失或被遮挡"
+            elif reason_code == "BIN_COLLISION":
+                wall = rejection.get("wall")
+                reason = f"与料箱碰撞（{WALL_TEXTS.get(wall, wall or '未知')}）"
+            elif reason_code == "OBJECT_COVERED":
+                reason = f"物体被压住（{rejection.get('pixels', '?')} 像素）"
+            elif reason_code == "POSE_OUTSIDE_IMAGE":
+                reason = "位姿投影不在图像内"
             elif reason_code == "GRASP_CHECK_UNAVAILABLE":
                 failures = rejection.get("check_failures") or []
                 details = []
@@ -82,8 +99,19 @@ def batch_rejection_summary(results):
                 reason = "准备位 IK 无解"
             elif reason_code == "TABLE_FILTERED":
                 texts = {"WIDTH_EXCEEDS_GRIPPER": "宽度超限", "DOWN_ANGLE_EXCEEDED": "下压角超限",
-                         "PREPARE_WORKSPACE_INVALID": "准备位越界"}
-                counts = "，".join(f"{texts.get(key, key)} {value}"
+                         "PREPARE_WORKSPACE_INVALID": "准备位越界", "DEPTH_MISSING_OR_OCCLUDED": "深度缺失",
+                         "GRASP_IK_UNREACHABLE": "抓取位 IK 无解", "PREPARE_IK_UNREACHABLE": "准备位 IK 无解",
+                         "GRASP_CHECK_UNAVAILABLE": "检查不可用"}
+
+                def text(key):
+                    code, _, detail = key.partition(":")
+                    if code == "GRASP_PATH_COLLISION":
+                        return f"夹爪{PART_TEXTS.get(detail, detail)}碰撞"
+                    if code == "BIN_COLLISION":
+                        return f"料箱碰撞（{WALL_TEXTS.get(detail, detail)}）"
+                    return texts.get(key, key)
+
+                counts = "，".join(f"{text(key)} {value}"
                                   for key, value in (rejection.get("rejected_by") or {}).items())
                 reason = (f"抓取表 {rejection.get('grasps_total', 0)} 个抓取：{counts or '无粗筛淘汰'}；"
                           f"逐个检查 {rejection.get('checked', 0)} 个均未通过")

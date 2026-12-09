@@ -331,6 +331,7 @@ const GRASP_REASON_TEXT: Record<string, string> = {
   JAW_AXIS_UNAVAILABLE: "夹爪方向不可用", INVALID_CONTACT_OR_PREPARE_POSE: "接触位无效", ANNOTATION_DEPRECATED: "标注已停用",
   GRASP_IK_UNREACHABLE: "抓取位 IK 无解", PREPARE_IK_UNREACHABLE: "准备位 IK 无解",
   WIDTH_EXCEEDS_GRIPPER: "宽度超夹爪开口", TABLE_FILTERED: "抓取表预筛选淘汰",
+  DEPTH_MISSING_OR_OCCLUDED: "深度缺失或遮挡", BIN_COLLISION: "料箱碰撞", OBJECT_COVERED: "物体被压住", POSE_OUTSIDE_IMAGE: "位姿不在图像内",
 };
 function graspVerdict(marker: Record<string, any>) {
   if (marker.status === "selected") return "选中";
@@ -338,6 +339,9 @@ function graspVerdict(marker: Record<string, any>) {
   if (marker.status === "unscreened") return "位姿不可靠，未筛选";
   if (marker.status !== "rejected") return "—";
   if (marker.reason === "DOWN_ANGLE_EXCEEDED") return `下压角 ${fmt(marker.down_angle_deg, 1)}° > ${fmt(marker.maximum_down_angle_deg, 0)}°`;
+  const PARTS: Record<string, string> = { finger: "手指", palm: "掌部", wrist: "腕部" };
+  if (marker.reason === "GRASP_PATH_COLLISION" && marker.part) return `夹爪${PARTS[marker.part] ?? marker.part}路径有障碍`;
+  if (marker.reason === "BIN_COLLISION" && marker.wall) return `料箱碰撞（${marker.wall}）`;
   return GRASP_REASON_TEXT[marker.reason] ?? String(marker.reason ?? "淘汰");
 }
 

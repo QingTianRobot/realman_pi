@@ -202,23 +202,42 @@ def test_object_wider_than_gripper_is_no_candidate_with_reason():
     assert outcome.reason == "no_candidate" and "最大开口" in outcome.message
 
 
-from pose6d_grasp_tables.fixtures import hand_built_table
+from pose6d_grasp_tables.fixtures import box_obj, hand_built_table
 from pose6d_grasp_tables.table import write_table
+from pose6d_perception.pipeline import select_across_instances
+from pose6d_perception.scene_fixtures import K as SCENE_K, SHAPE, object_box, pose, render
+
+OBJECT_POSE = pose((0, 0, .5))
 
 
-def table_settings(tmp_path, annotation=ANNOTATION, mesh_sha256="p" * 64, grasp_enabled=True):
-    pose = np.eye(4)
-    pose[2, 3] = .01                       # approach along object +z = base down; entry on the z = 0 face
-    grasps, meta = hand_built_table([pose], widths=[.02], scores=[.9], entry_depths=[.01], mesh_sha256=mesh_sha256)
+def table_settings(tmp_path, annotation=ANNOTATION, mesh_sha256="p" * 64, grasp_enabled=True,
+                   poses=None, scores=(.9,), offsets=None):
+    poses = poses or [np.eye(4)]
+    for grasp in poses:
+        grasp[2, 3] = grasp[2, 3] or .01   # approach along object +z = base down; entry on the z = 0 face
+    grasps, meta = hand_built_table(poses, widths=[.02] * len(poses), scores=list(scores),
+                                    entry_depths=[.01] * len(poses), mesh_sha256=mesh_sha256, pad_offsets=offsets)
     write_table(tmp_path / "enabled", grasps, meta)
+    mesh = tmp_path / "plug.obj"
+    mesh.write_text(box_obj(.06, .02, .03, center=(0, 0, .015)))       # VERTICES as a closed mesh
     value = settings(annotation)
-    value.models["plug"].update(table_dir=tmp_path / "enabled", grasp_enabled=grasp_enabled)
+    value.models["plug"].update(table_dir=tmp_path / "enabled", grasp_enabled=grasp_enabled, mesh_path=mesh)
     return value
+
+
+def scene_frame(*extra, floor=.6):
+    """A 200 x 200 scene (1 mm per pixel at 0.5 m) with the plug at OBJECT_POSE and its SAM mask."""
+    depth, labels = render([object_box(OBJECT_POSE, (.06, .02, .03)), *extra], floor_m=floor)
+    value = {"rgb": np.zeros((*SHAPE, 3), np.uint8), "depth_m": depth, "K": SCENE_K.copy(), "timestamp_ns": 1,
+             "camera_frame": "cam", "T_base_camera": BASE_CAMERA.copy(), "calibration_detail": "available",
+             "joint_positions_rad": (0.0,) * 6}
+    return value, FakeVision(instances={"o:0": {"status": "ok", "mask": (labels == 0).astype(np.uint8)}})
 
 
 def test_enabled_table_is_used_before_contact_discs(tmp_path):
     trace = {}
-    outcome = detect(frame(), "plug", table_settings(tmp_path), FakeVision(), ik(), trace=trace)
+    frame_, vision = scene_frame()
+    outcome = detect(frame_, "plug", table_settings(tmp_path), vision, ik(), trace=trace)
     assert outcome.reason == "ok" and outcome.grasp_id == "t0"
     stats = next(iter(trace["table"].values()))
     assert stats["grasps_total"] == 1 and stats["checked"][0]["status"] == "candidate"
@@ -243,7 +262,8 @@ def test_grasp_disabled_blocks_the_table_too(tmp_path):
 
 
 def test_table_without_a_reachable_grasp_explains_the_filters(tmp_path):
-    outcome = detect(frame(), "plug", table_settings(tmp_path, annotation=None), FakeVision(),
+    frame_, vision = scene_frame()
+    outcome = detect(frame_, "plug", table_settings(tmp_path, annotation=None), vision,
                      ik((False, 1, [], "no solution")))
     assert outcome.reason == "no_candidate" and "抓取表" in outcome.message and "IK 无解" in outcome.message
 
@@ -313,3 +333,42 @@ def test_table_scale_mismatch_falls_back_to_discs(tmp_path):
     # Must fall back to contact disc, not use the table
     assert outcome.reason == "ok" and outcome.grasp_id == "top"
     assert "网格单位" in trace["table_problem"]
+
+
+def test_covered_object_is_rejected_before_any_grasp(tmp_path):
+    bar = object_box(pose((0, 0, .49)), (.01, .06, .01))                # lying across the plug's top face
+    frame_, vision = scene_frame(bar)
+    trace = {}
+    outcome = detect(frame_, "plug", table_settings(tmp_path, annotation=None), vision, ik(), trace=trace)
+    assert outcome.reason == "no_candidate" and "物体被压住" in outcome.message
+    stats = next(iter(trace["table"].values()))
+    assert stats["covered"]["rejected"] and stats["checked"] == []
+
+
+def test_fingertips_on_the_floor_take_the_offset_row(tmp_path):
+    frame_, vision = scene_frame(floor=.53)                             # the plug rests on the floor
+    s = table_settings(tmp_path, annotation=None, poses=[np.eye(4), np.eye(4)], scores=(.9, .84), offsets=[0, .02])
+    outcome = detect(frame_, "plug", s, vision, ik())
+    assert outcome.reason == "ok" and outcome.grasp_id == "t1"
+
+
+def test_neighbour_in_the_finger_path_explains_the_part(tmp_path):
+    neighbour = object_box(pose((0, .03, .49)), (.06, .02, .04))
+    frame_, vision = scene_frame(neighbour)
+    outcome = detect(frame_, "plug", table_settings(tmp_path, annotation=None), vision, ik())
+    assert outcome.reason == "no_candidate" and "手指" in outcome.message
+
+
+def test_table_without_mesh_path_falls_back_to_discs(tmp_path):
+    s = table_settings(tmp_path)
+    del s.models["plug"]["mesh_path"]
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "ok" and outcome.grasp_id == "top" and "mesh_path" in trace["table_problem"]
+
+
+def test_highest_object_wins_then_travel():
+    low = ({"instance_id": "a"}, {"object_top_z_base_m": .40, "contact_z_base_m": .9, "joint_travel_score_deg": 1.0})
+    high = ({"instance_id": "b"}, {"object_top_z_base_m": .45, "contact_z_base_m": .1, "joint_travel_score_deg": 50.0})
+    disc = ({"instance_id": "c"}, {"contact_z_base_m": .44, "joint_travel_score_deg": 0.0})
+    assert select_across_instances([low, high, disc])[0]["instance_id"] == "b"

@@ -61,6 +61,20 @@ def test_fingertips_reach_the_floor_unless_the_pad_is_offset():
     assert check_sweep(depth, K, grasp(), boxes(.02), own)["status"] == "clear"   # tips at 0.52
 
 
+def test_the_robots_own_gripper_near_the_camera_is_not_an_obstacle():
+    # A wrist camera always sees the robot's own jaws and bracket a few cm away, in front of the palm sweep.
+    depth, own = scene(object_box(pose((.01, 0, .15)), (.006, .006, .006)))
+    assert check_sweep(depth, K, grasp(), boxes(), own)["status"] == "collision"
+    result = check_sweep(depth, K, grasp(), boxes(), own, {"self_view_max_depth_m": .25})
+    assert result["status"] == "clear" and result["observed_fraction"] > .8
+
+
+def test_a_real_obstacle_beyond_the_self_view_depth_still_collides():
+    depth, own = scene(object_box(pose((.01, 0, .3)), (.012, .012, .012)))
+    result = check_sweep(depth, K, grasp(), boxes(), own, {"self_view_max_depth_m": .25})
+    assert result["status"] == "collision" and result["part"] == "palm"
+
+
 def test_missing_depth_over_the_fingers_is_unobserved():
     depth, own = scene()
     depth[~own] = 0

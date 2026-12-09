@@ -20,8 +20,11 @@ def test_config_defaults_and_validation():
     assert CONFIG["self_mask_dilation_px"] == 5 and CONFIG["cover_minimum_pixels"] == 30
     assert CONFIG["self_tolerance_m"] == .004 and CONFIG["cover_tolerance_m"] == .006 and CONFIG["near_plane_m"] == .05
     assert validate_clutter_config({"depth_tolerance_m": .002})["depth_tolerance_m"] == .002
+    assert CONFIG["self_view_max_depth_m"] == 0.0             # off unless a camera sees the robot itself
+    assert validate_clutter_config({"self_view_max_depth_m": .25})["self_view_max_depth_m"] == .25
     for key, bad in (("self_mask_dilation_px", 0), ("cover_minimum_pixels", 1.5), ("self_tolerance_m", -1),
-                     ("cover_tolerance_m", float("nan")), ("near_plane_m", 0)):
+                     ("cover_tolerance_m", float("nan")), ("near_plane_m", 0),
+                     ("self_view_max_depth_m", -.1), ("self_view_max_depth_m", float("inf"))):
         with pytest.raises(ValueError, match=f"grasp_collision.{key}"):
             validate_clutter_config({key: bad})
 

@@ -16,7 +16,8 @@ from pose6d_grasp_tables.generator import GeneratorParams, prepare_mesh, sample_
 from pose6d_grasp_tables.posemarker.io import load_obj
 
 DEFAULTS = {"self_mask_dilation_px": 5, "self_tolerance_m": 0.004, "cover_tolerance_m": 0.006,
-            "cover_minimum_pixels": 30, "near_plane_m": 0.05}
+            "cover_minimum_pixels": 30, "near_plane_m": 0.05,
+            "self_view_max_depth_m": 0.0}
 _SAMPLES: dict = {}
 
 
@@ -31,6 +32,10 @@ def validate_clutter_config(section) -> dict:
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
             raise ValueError(f"grasp_collision.{key} must be a positive finite number")
         values[key] = float(value)
+    value = values["self_view_max_depth_m"]
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValueError("grasp_collision.self_view_max_depth_m must be a finite number >= 0 (0 = off)")
+    values["self_view_max_depth_m"] = float(value)
     return values
 
 

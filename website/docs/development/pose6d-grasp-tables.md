@@ -88,7 +88,7 @@ WAPR 列显示该 ID 是否已被 WAPR 位姿服务器识别（每 30 s 探测�
 | `approach_O` | (N, 3) | float64 | G 系在物体系中的 +z 轴方向（即接近方向在物体系的单位向量） |
 | `contact_width_m` | (N,) | float64 | 两接触点间距（m） |
 | `pregrasp_opening_m` | (N,) | float64 | 建议的预开口距离（m） |
-| `pad_offset_m` | (N,) | float64 | 指腹偏移量（m）；从指腹中心向指尖方向偏移，使 TCP 后退 `Tz(−pad_offset_m)`；取值来自 `grasp_tables.pad_offsets_m`（默认 `[0.0, 0.010, 0.020]`） |
+| `pad_offset_m` | (N,) | float64 | 指腹偏移量（m）；从指腹中心向指尖方向偏移，使 TCP 后退 `Tz(−pad_offset_m)`；取值来自 `grasp_tables.pad_offsets_m`（配置为 `[0.0, 0.010, 0.020, 0.025]`） |
 | `approach_angle_from_down_deg` | (N,) | float64 | 接近方向与 −z 的夹角（格式兼容；真实场景取自实时位姿） |
 | `antipodal_margin` | (N,) | float64 | 对掌裕量（摩擦锥余裕） |
 | `pad_edge_margin_m` | (N,) | float64 | 距指腹边缘的余量；本包等于 `pad_width_m / 2` |
@@ -103,7 +103,7 @@ WAPR 列显示该 ID 是否已被 WAPR 位姿服务器识别（每 30 s 探测�
 |------|------|------|------|
 | `entry_depth_m` | (N,) | float64 | 物体在夹爪柱内从抓取中心向掌部方向延伸的深度（m）；接近通道和准备位从此处往回退 |
 
-**`pad_offset_m` 在本包中已填充：** 该字段记录从指腹中心向指尖方向的接触距离（m），由 `grasp_tables.pad_offsets_m`（默认 `[0.0, 0.010, 0.020]`）驱动。每个通过 NMS 的姿态会为每个偏移量各生成一行；相应的 TCP 位姿为 `T_O_G · Tz(−pad_offset_m)`，即夹爪整体沿接近方向后退该偏移量，使指腹更深处接触物体。
+**`pad_offset_m` 在本包中已填充：** 该字段记录从指腹中心向指尖方向的接触距离（m），由 `grasp_tables.pad_offsets_m`（配置为 `[0.0, 0.010, 0.020, 0.025]`）驱动。25 mm 让接触点离指尖只剩 5 mm：传送带上平躺的插头（约 16 mm 高）需要它，较小的偏移会让指尖碰到带面。每个通过 NMS 的姿态会为每个偏移量各生成一行；相应的 TCP 位姿为 `T_O_G · Tz(−pad_offset_m)`，即夹爪整体沿接近方向后退该偏移量，使指腹更深处接触物体。
 
 ### G 系约定
 
@@ -328,7 +328,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 
 1. 把所有盒的角点投影到图像，取包围它们的 ROI（若有角点比 `near_plane_m` 更近或在相机后方，则 ROI 为整幅图）。ROI 超过 `maximum_roi_pixels` 时按步长抽稀像素，只为限制计算量。
 2. ROI 内每个像素的相机射线与每个盒做 slab 求交，得到进入/离开距离 `near`、`far`。只有 `far > max(near, near_plane_m)` 的射线算穿过该盒：盒在相机后方或离相机不到 `near_plane_m` 的部分被裁掉（看不见，类似腕部离开画面）。
-3. 穿过盒的像素若有有效深度 `d` 且 `d ≤ far + depth_tolerance_m`，即为命中：盒前方的任何东西都算，包括站在相机和盒之间、并不在接近通道里的物体。目标自身像素（见下节）永远不算命中。
+3. 穿过盒的像素若有有效深度 `d` 且 `d ≤ far + depth_tolerance_m`，即为命中：盒前方的任何东西都算，包括站在相机和盒之间、并不在接近通道里的物体。目标自身像素（见下节）永远不算命中；离相机不到 `self_view_max_depth_m` 的像素也不算：腕部相机总能在画面底部看到机器人自己的夹爪和支架（SJD 实测 7–21 cm），它们挡在腕部和掌部扫掠体前面，会让所有抓取都被判为碰撞。这些像素按目标自身像素处理，也计入可观测比例。
 4. 按部件（`finger` / `palm` / `wrist`）分别对命中像素做 8 连通聚类；最大簇 ≥ `minimum_cluster_pixels` 时判为碰撞，`part` 取最大簇所在的部件。
 5. 没有碰撞时检查可观测性：手指和掌部盒覆盖的像素中，有有效深度或属于目标自身的比例须 ≥ `minimum_observed_fraction`，否则拒绝为 `DEPTH_MISSING_OR_OCCLUDED`。腕部不参与这一比例。
 
@@ -336,6 +336,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 |--------|------|------|
 | `gripper.wrist_boxes` | `pose6d_perception.yaml` | TCP 系中覆盖腕部的盒列表（`name`, `center_m`, `size_m`） |
 | `grasp_collision.near_plane_m` | — | 盒在相机后方或离相机不到此距离的部分被裁掉，不参与检测（m） |
+| `grasp_collision.self_view_max_depth_m` | — | 离相机不到此距离的像素视为机器人自身（夹爪、支架），不算命中（m，0 = 关闭；配置 0.25，须明显小于拍照时到物体的距离） |
 | `grasp_collision.depth_tolerance_m` | — | 命中判定 `d ≤ far + depth_tolerance_m` 的容差（m） |
 | `grasp_collision.minimum_cluster_pixels` | — | 触发碰撞所需的 8 连通命中像素数 |
 | `grasp_collision.minimum_observed_fraction` | — | 有效观测覆盖率下限 |

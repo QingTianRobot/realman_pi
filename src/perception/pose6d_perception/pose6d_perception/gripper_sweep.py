@@ -5,7 +5,9 @@ pads). Each box is stretched back along -z by the approach distance, so one box 
 from the prepare pose to the grasp. Every pixel ray through a box is compared with the measured depth: a valid
 depth at or in front of the box's far side is a hit (something in the path, or standing above it), unless the
 pixel is the target's own surface. Box parts nearer than ``near_plane_m`` (or behind the camera) are not
-observable and are ignored, like the wrist when it leaves the image.
+observable and are ignored, like the wrist when it leaves the image. A wrist camera also sees the robot's own
+jaws and bracket a few centimetres away: pixels nearer than ``self_view_max_depth_m`` (0 = off) are treated
+like the target's own pixels, never a hit and counted as observed.
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ import math
 import numpy as np
 
 DEFAULTS = {"depth_tolerance_m": 0.002, "minimum_cluster_pixels": 3, "minimum_observed_fraction": 0.8,
-            "maximum_roi_pixels": 100000, "near_plane_m": 0.05}
+            "maximum_roi_pixels": 100000, "near_plane_m": 0.05, "self_view_max_depth_m": 0.0}
 OBSERVED_PARTS = ("finger", "palm")
 
 
@@ -86,7 +88,8 @@ def _largest_cluster(cv2, hit) -> int:
 def check_sweep(depth_m, K, T_camera_grasp, boxes, self_mask=None, config=None) -> dict:
     """Ray-test the swept ``boxes`` (from ``swept_boxes``) at grasp pose ``T_camera_grasp`` against ``depth_m``.
 
-    ``self_mask`` (H, W bool) marks the target's own pixels, which never count. Returns ``status`` clear,
+    ``self_mask`` (H, W bool) marks the target's own pixels, which never count; nor do pixels nearer than
+    ``self_view_max_depth_m`` (the robot itself in a wrist camera). Returns ``status`` clear,
     collision (``part`` = the part with the largest hit cluster, ``pixels`` its size) or unobserved (too little
     valid depth over the finger and palm silhouettes)."""
     import cv2
@@ -108,6 +111,9 @@ def check_sweep(depth_m, K, T_camera_grasp, boxes, self_mask=None, config=None) 
     d = depth[window]
     own = np.zeros(d.shape, bool) if self_mask is None else np.asarray(self_mask, bool)[window]
     valid = np.isfinite(d) & (d > 0.001)
+    self_view = float(cfg["self_view_max_depth_m"])
+    if self_view > 0:
+        own = own | (valid & (d < self_view))      # the robot's own gripper in a wrist camera's view
     R = T[:3, :3]
     origin = -R.T @ T[:3, 3]                    # camera centre in G
     directions = rays @ R                       # R^T r for every ray (row form)

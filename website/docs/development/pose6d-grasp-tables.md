@@ -302,7 +302,12 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 | 键示例 | 说明 |
 |--------|------|
 | `GRASP_PATH_COLLISION:finger` / `:palm` / `:wrist` | 夹爪扫掠碰撞，冒号后为碰撞部件名 |
-| `BIN_COLLISION:front` / `:back` / `:left` / `:right` / `:floor` | 料箱墙壁碰撞，冒号后为墙面名 |
+| `BIN_COLLISION:wall_x_neg` | 料箱 x− 侧壁碰撞 |
+| `BIN_COLLISION:wall_x_pos` | 料箱 x+ 侧壁碰撞 |
+| `BIN_COLLISION:wall_y_neg` | 料箱 y− 侧壁碰撞 |
+| `BIN_COLLISION:wall_y_pos` | 料箱 y+ 侧壁碰撞 |
+| `BIN_COLLISION:floor` | 料箱底面碰撞 |
+| `BIN_COLLISION:prepare_outside_bin` | 准备位不在料箱口内或不在料箱口上方 |
 
 ## 堆叠场景
 
@@ -347,15 +352,17 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 
 在 `config/ros/pose6d_perception.yaml` 对应 profile 的 `bin:` 节填写：
 
-| 键 | 说明 |
-|-----|------|
-| `pose_base` | 料箱内底中心在 `base_link` 中的位置（`x`, `y`, `z`, `yaw_deg`） |
-| `inner_size_m` | 内腔尺寸 `[长 x, 宽 y, 深（底到口）]` |
-| `wall_thickness_m` | 箱壁厚度 |
-| `margin_m` | 四面墙的碰撞余量 |
-| `floor_margin_m` | 底面碰撞余量 |
+| 键 | 默认值 | 说明 |
+|-----|--------|------|
+| `pose_base` | — | 料箱内底中心在 `base_link` 中的位置（`x`, `y`, `z`, `yaw_deg`） |
+| `inner_size_m` | — | 内腔尺寸 `[长 x, 宽 y, 深（底到口）]` |
+| `wall_thickness_m` | — | 箱壁厚度 |
+| `margin_m` | 0.010 | 四面墙的碰撞余量（m） |
+| `floor_margin_m` | 0.003 | 底面碰撞余量（m） |
 
-五个面（前/后/左/右/底）均会检查。准备位 TCP 须在料箱口内（`prepare_outside_bin: false` 时准备位也不得触壁）。拒绝原因格式为 `BIN_COLLISION:wall`，其中 `wall` 为 `front`、`back`、`left`、`right` 或 `floor`。
+五面均会检查（`wall_x_neg` / `wall_x_pos` / `wall_y_neg` / `wall_y_pos` / `floor`）。箱系坐标轴由 `pose_base.yaw_deg` 确定：`x−` 为 −x 侧，`x+` 为 +x 侧，`y−` 为 −y 侧，`y+` 为 +y 侧（均在箱系 xy 平面内）。
+
+此外，当配置了 `bin:` 节时，**准备位检查始终执行**：准备 TCP 若不在料箱口内侧（内底投影缩减 `margin_m`）或不在料箱口上方，则返回拒绝原因 `BIN_COLLISION:prepare_outside_bin`，无额外配置开关。
 
 测量方法：在 RViz 中开启 `base_link` 坐标系，用标尺量取料箱四角和底部到 `base_link` 原点的距离，填入 `pose_base` 和 `inner_size_m`。
 

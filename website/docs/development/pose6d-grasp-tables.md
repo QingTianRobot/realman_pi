@@ -220,7 +220,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 
 通过廉价过滤的候选先按 **10° 仰角分档**（`tilt_bin = floor(tilt_deg / 10)`）升序排列，同档内按得分降序，取前 `table_check_limit`（默认 20）个进行完整检查。对每个候选依次执行：
 
-1. **夹爪扫掠**：指/掌体素盒沿接近通道扫过深度图，对照料箱壁（见 `## 堆叠场景`）
+1. **夹爪扫掠**：指/掌/腕盒沿接近通道拉长后对深度图做射线检测（见 `## 堆叠场景`）
 2. **料箱墙壁碰撞**（若在配置中启用了 `bin:` 节）
 3. **抓取位 IK**（`/<arm>/solve_ik`）
 4. **准备位 IK**
@@ -229,7 +229,9 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 
 ### 实例最优选择
 
-**物体最高点（base z）优先，然后关节行程最小。** 对通过所有检查的候选，先按 BASE 系物体最高点 z 降序排列，同值时取加权关节行程最小者（`select_table_candidate`）。跨实例比较沿用同一规则。
+**实例内：首个通过的抓取胜出。** 同一实例内不再比较多个可行抓取：候选按上面的顺序（10° 倾角分档升序，同档内得分降序）逐个检查，第一个通过全部检查的抓取就是该实例的结果（`select_table_candidate` 只是取出这一个）。
+
+**跨实例：物体最高点（base z）优先，然后关节行程最小。** 各实例的结果之间按 BASE 系物体最高点 z 降序排列，同值时取加权关节行程最小者（`select_across_instances`），即从料堆顶层往下清。没有抓取表、走接触圆盘的实例用接触点 z 代替物体最高点。
 
 ### 坐标系与位置
 
@@ -248,7 +250,8 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 | 任意浮点字段含非有限值 | 同上 |
 | `meta.mesh_sha256` ≠ `model["model_sha256"]` | 同上（提示"网格已变更，需要重新生成并启用"） |
 | `meta.mesh_scale_to_m` ≠ `model["mesh_scale_to_m"]` | 同上（提示"抓取表的网格单位与当前配置不一致，请重新生成"）|
-| 筛选过程抛出异常 | 同上 |
+| 筛选过程抛出异常，profile **没有** `bin:` | 该实例的原因记入 `table_problem`（见下文诊断信息）；有标注则回落到圆盘，无则 `GRASP_TABLE_UNAVAILABLE` |
+| 筛选过程抛出异常，profile **配置了** `bin:` | **不回落**：接触圆盘不检查料箱壁、扫掠和被压住，回落等于绕过料箱检查。该实例记为 `unavailable` / `GRASP_TABLE_FAILED`，`grasp_block_reason` 与 `table_problem` 给出异常 |
 | 有标注但抓取表通过了载入，只是全部抓取被过滤掉 | `no_candidate`（不再回落到圆盘） |
 
 ### 诊断信息（debug bundle）
@@ -257,7 +260,9 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 
 | 字段 | 位置 | 说明 |
 |------|------|------|
-| `table_problem` | 顶层 | 抓取表无法使用时的原因字符串 |
+| `table_problem` | 顶层 | 抓取表无法使用时的原因字符串；若是逐实例筛选抛出异常，则为所有失败实例的 `实例 ID: 原因` 用 `; ` 连接 |
+| `table_problems` | 顶层 | 逐实例筛选异常：`{实例 ID: 原因}`，每个实例各自保留，不会被后一个实例覆盖 |
+| `instances[].table_problem` | 每个实例 | 该实例筛选抓取表时抛出的异常 |
 | `instances[].table` | 每个实例 | `{grasps_total, passed_cheap, checked, rejected_by, best, covered}` |
 | `instances[].table.best` | 嵌套 | 被选中的最优抓取的 `{grasp_id, table_score, ...}` |
 | `instances[].table.covered` | 嵌套 | 被压住检查结果 `{pixels, rejected}`，`null` 表示未执行 |
@@ -286,6 +291,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 | 值 | 触发 | 中文描述 |
 |----|------|---------|
 | `GRASP_TABLE_UNAVAILABLE` | 抓取表无法加载且没有标注可回落 | 抓取表不可用：`<原因>` |
+| `GRASP_TABLE_FAILED` | 配置了 `bin:` 时筛选抓取表抛出异常（不回落到圆盘） | 抓取表筛选出错（`<原因>`），已配置料箱，不回退到接触圆盘 |
 | `TABLE_FILTERED` | 表载入正常但全部抓取被廉价过滤或 IK 淘汰 | （含各拒绝计数） |
 | `WIDTH_EXCEEDS_GRIPPER` | 廉价过滤：宽度超出夹爪 | — |
 | `DOWN_ANGLE_EXCEEDED` | 廉价过滤：下压角超限 | — |
@@ -317,16 +323,23 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 
 ### 夹爪扫掠检查
 
-扫掠用的几何来自 `gripper.wrist_boxes`（TCP 系下的腕部盒）和 `GripperModel` 的指/掌盒，沿接近通道（长度 = `entry_depth_m + prepare_distance_m`）逐步移动。逐步移动采用深度图 ROI 步进（`maximum_roi_pixels` 控制 ROI 大小），对每个体素盒做射线检测：像素深度在盒的投影内且深度值小于前平面（`near_plane_m`）的点被跳过（相机盲区）；剩余像素中与深度图差值小于 `depth_tolerance_m` 的为观测到的遮挡，累计超过 `minimum_cluster_pixels` 个时标记为碰撞，整个扫掠的观测覆盖率须达到 `minimum_observed_fraction`。
+扫掠用的几何来自 `GripperModel` 的手指/掌部盒（按该抓取的张口和 `pad_offset_m` 摆放）和 `gripper.wrist_boxes`（TCP 系下的腕部盒）。没有逐步移动或采样：每个盒沿抓取系 −z 拉长 `entry_depth_m + prepare_distance_m`，一个盒就覆盖了从准备位到抓取位的整段直线接近（`gripper_sweep.py`）。
+
+1. 把所有盒的角点投影到图像，取包围它们的 ROI（若有角点比 `near_plane_m` 更近或在相机后方，则 ROI 为整幅图）。ROI 超过 `maximum_roi_pixels` 时按步长抽稀像素，只为限制计算量。
+2. ROI 内每个像素的相机射线与每个盒做 slab 求交，得到进入/离开距离 `near`、`far`。只有 `far > max(near, near_plane_m)` 的射线算穿过该盒：盒在相机后方或离相机不到 `near_plane_m` 的部分被裁掉（看不见，类似腕部离开画面）。
+3. 穿过盒的像素若有有效深度 `d` 且 `d ≤ far + depth_tolerance_m`，即为命中：盒前方的任何东西都算，包括站在相机和盒之间、并不在接近通道里的物体。目标自身像素（见下节）永远不算命中。
+4. 按部件（`finger` / `palm` / `wrist`）分别对命中像素做 8 连通聚类；最大簇 ≥ `minimum_cluster_pixels` 时判为碰撞，`part` 取最大簇所在的部件。
+5. 没有碰撞时检查可观测性：手指和掌部盒覆盖的像素中，有有效深度或属于目标自身的比例须 ≥ `minimum_observed_fraction`，否则拒绝为 `DEPTH_MISSING_OR_OCCLUDED`。腕部不参与这一比例。
 
 | 配置键 | 位置 | 说明 |
 |--------|------|------|
 | `gripper.wrist_boxes` | `pose6d_perception.yaml` | TCP 系中覆盖腕部的盒列表（`name`, `center_m`, `size_m`） |
-| `grasp_collision.near_plane_m` | — | 距相机小于此距离的像素跳过（盲区） |
-| `grasp_collision.minimum_cluster_pixels` | — | 触发碰撞所需的连续遮挡像素数 |
+| `grasp_collision.near_plane_m` | — | 盒在相机后方或离相机不到此距离的部分被裁掉，不参与检测（m） |
+| `grasp_collision.depth_tolerance_m` | — | 命中判定 `d ≤ far + depth_tolerance_m` 的容差（m） |
+| `grasp_collision.minimum_cluster_pixels` | — | 触发碰撞所需的 8 连通命中像素数 |
 | `grasp_collision.minimum_observed_fraction` | — | 有效观测覆盖率下限 |
 
-拒绝原因格式为 `GRASP_PATH_COLLISION:part`，其中 `part` 为 `finger`、`palm` 或腕部盒名称（如 `wrist`）。
+拒绝原因格式为 `GRASP_PATH_COLLISION:part`，其中 `part` 固定为 `finger`、`palm` 或 `wrist` 三者之一（所有腕部盒都归为 `wrist`，不使用 `wrist_boxes` 里的 `name`）。
 
 ### 目标自身像素
 
@@ -334,12 +347,14 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 
 | 配置键 | 说明 |
 |--------|------|
-| `grasp_collision.self_mask_dilation_px` | SAM 掩码膨胀量（像素） |
+| `grasp_collision.self_mask_dilation_px` | SAM 掩码膨胀量（像素）；被压住检查的渲染最小值滤波也用它作半径 |
 | `grasp_collision.self_tolerance_m` | 渲染深度匹配容差（m） |
 
 ### 被压住（OBJECT_COVERED）
 
-若另一物体压在目标上方，抓取即使几何可行也会失败。系统取 SAM 掩码的凸包范围，在该区域内统计深度值比目标渲染面更近（差值超过 `cover_tolerance_m`）的像素数；超过 `cover_minimum_pixels` 时拒绝，reason 为 `OBJECT_COVERED`。
+若另一物体压在目标上方，抓取即使几何可行也会失败。系统先对目标渲染深度做 `(2·self_mask_dilation_px+1)` 见方的最小值滤波，得到每个像素邻域内最近的渲染表面；再取 SAM 掩码的凸包范围，在该区域内统计实测深度比这个最近渲染面还近 `cover_tolerance_m` 以上的像素，最大 8 连通簇 ≥ `cover_minimum_pixels` 时拒绝，reason 为 `OBJECT_COVERED`。
+
+最小值滤波是为了斜视：相机与物体接近方向成 20–35° 时，几毫米的位姿误差会把渲染出的侧面挪到实测顶面的位置，逐像素比较会把一个没被压住的孤立物体判成 `OBJECT_COVERED`（数百像素）。和邻域最近渲染面比较后，4 mm 横向误差或 6 mm 沿物体 z 的误差不再触发，而真正压在上面的物体（如横放在顶面的 10 mm 杆）比邻域最近面还近，仍会被拒绝。
 
 | 配置键 | 说明 |
 |--------|------|
@@ -363,6 +378,10 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 五面均会检查（`wall_x_neg` / `wall_x_pos` / `wall_y_neg` / `wall_y_pos` / `floor`）。箱系坐标轴由 `pose_base.yaw_deg` 确定：`x−` 为 −x 侧，`x+` 为 +x 侧，`y−` 为 −y 侧，`y+` 为 +y 侧（均在箱系 xy 平面内）。
 
 此外，当配置了 `bin:` 节时，**准备位检查始终执行**：准备 TCP 若不在料箱口内侧（内底投影缩减 `margin_m`）或不在料箱口上方，则返回拒绝原因 `BIN_COLLISION:prepare_outside_bin`，无额外配置开关。
+
+::: warning 深料箱和窄料箱
+准备 TCP 必须在箱口范围内并高于箱沿，但它只在抓取位上方约 `entry_depth_m + prepare_distance_m`（默认 0.10 m）+ `pad_offset_m` 处。料箱深于约 0.12–0.14 m 时，底层物体的抓取会全部被拒绝为 `BIN_COLLISION:prepare_outside_bin`，除非加大 `grasp_target.prepare_distance_m`。宽度方向同样吃紧：掌部宽 75 mm，再加每侧 `margin_m`，在 0.20 m 宽的料箱里，低处物体的抓取中心在 y 方向只有约 ±52 mm 的可用范围。准备位的计算方式没有因料箱而改变。
+:::
 
 测量方法：在 RViz 中开启 `base_link` 坐标系，用标尺量取料箱四角和底部到 `base_link` 原点的距离，填入 `pose_base` 和 `inner_size_m`。
 

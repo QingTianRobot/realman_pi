@@ -96,10 +96,16 @@ grasp_selection:
   maximum_down_angle_deg: 40.0
   joint_travel_weights: [0.001, 0.001, 0.001, 0.001, 0.001, 1.0]
 
-# Depth corridor along the outward normal, checked on the frozen frame only (no arm links). Its diameter
-# is the open gripper span (max_opening_m + 2 x finger_thickness_m). The fingers' path beside the object,
-# below the contact surface, is not checked (contact-disc path only; the table path uses a full gripper
-# box sweep instead).
+# Collision checks on the frozen depth frame only (no arm links).
+# Grasp-table objects: the finger, palm and wrist boxes, each stretched back along the approach to the
+# prepare pose, are ray-tested against the depth pixels they cover; a pixel with valid depth at or in front
+# of a box's far side (+ depth_tolerance_m) is a hit, 8-connected clusters >= minimum_cluster_pixels reject
+# the grasp, and less than minimum_observed_fraction valid depth over the finger + palm is
+# DEPTH_MISSING_OR_OCCLUDED. The target's own pixels never count (self_* keys below), and an object lying on
+# the target rejects it OBJECT_COVERED before any grasp is checked (cover_* keys below).
+# Contact-disc objects only: a corridor along the outward normal from start_distance_m to end_distance_m,
+# as wide as the open gripper span (max_opening_m + 2 x finger_thickness_m); the fingers' path beside the
+# object, below the contact surface, is not checked there.
 grasp_collision:
   start_distance_m: 0.01
   end_distance_m: 0.100
@@ -109,8 +115,9 @@ grasp_collision:
   maximum_roi_pixels: 100000
   # Table path (clutter): the target's own pixels are those near its SAM mask whose depth matches the posed
   # mesh render within self_tolerance_m; an instance with >= cover_minimum_pixels pixels more than
-  # cover_tolerance_m in front of its rendered surface (inside the mask's convex hull) is OBJECT_COVERED.
-  # Gripper box parts nearer than near_plane_m to the camera are not observable and are ignored.
+  # cover_tolerance_m in front of the nearest rendered surface within self_mask_dilation_px (inside the
+  # mask's convex hull) is OBJECT_COVERED. Gripper box parts nearer than near_plane_m to the camera (or behind
+  # it) are not observable and are ignored.
   self_mask_dilation_px: 5
   self_tolerance_m: 0.004
   cover_tolerance_m: 0.006

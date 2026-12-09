@@ -245,13 +245,14 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 | 情形 | 行为 |
 |------|------|
 | 物体没有启用的抓取表 | 使用接触圆盘标注（若有）|
-| `enabled` 软链接目标不存在（悬空链接）| 记为 `table_problem`；有标注则回落，无则 `GRASP_TABLE_UNAVAILABLE` |
+| `enabled` 软链接目标不存在（悬空链接）| 记为 `table_problem`；有标注则回落，无则 `GRASP_TABLE_UNAVAILABLE`（profile 配置了 `bin:` 时见本表最后一行） |
 | `grasps.npz` / `meta.json` 不可读或 schema 不合法 | 同上 |
 | 任意浮点字段含非有限值 | 同上 |
 | `meta.mesh_sha256` ≠ `model["model_sha256"]` | 同上（提示"网格已变更，需要重新生成并启用"） |
 | `meta.mesh_scale_to_m` ≠ `model["mesh_scale_to_m"]` | 同上（提示"抓取表的网格单位与当前配置不一致，请重新生成"）|
 | 筛选过程抛出异常，profile **没有** `bin:` | 该实例的原因记入 `table_problem`（见下文诊断信息）；有标注则回落到圆盘，无则 `GRASP_TABLE_UNAVAILABLE` |
 | 筛选过程抛出异常，profile **配置了** `bin:` | **不回落**：接触圆盘不检查料箱壁、扫掠和被压住，回落等于绕过料箱检查。该实例记为 `unavailable` / `GRASP_TABLE_FAILED`，`grasp_block_reason` 与 `table_problem` 给出异常 |
+| 物体配置了抓取表但表无法载入（上面任一载入问题），profile **配置了** `bin:` | 同样**不回落**：每个实例记为 `unavailable` / `GRASP_TABLE_FAILED`，原因写入该实例的 `table_problem` 和顶层 `table_problems`（顶层 `table_problem` 仍是载入问题本身）。完全没有配置抓取表的纯接触圆盘物体不受影响，在料箱里照常走圆盘 |
 | 有标注但抓取表通过了载入，只是全部抓取被过滤掉 | `no_candidate`（不再回落到圆盘） |
 
 ### 诊断信息（debug bundle）
@@ -261,8 +262,8 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 | 字段 | 位置 | 说明 |
 |------|------|------|
 | `table_problem` | 顶层 | 抓取表无法使用时的原因字符串；若是逐实例筛选抛出异常，则为所有失败实例的 `实例 ID: 原因` 用 `; ` 连接 |
-| `table_problems` | 顶层 | 逐实例筛选异常：`{实例 ID: 原因}`，每个实例各自保留，不会被后一个实例覆盖 |
-| `instances[].table_problem` | 每个实例 | 该实例筛选抓取表时抛出的异常 |
+| `table_problems` | 顶层 | 逐实例的抓取表问题：`{实例 ID: 原因}`（筛选异常；配置了 `bin:` 时也包括表无法载入），每个实例各自保留，不会被后一个实例覆盖 |
+| `instances[].table_problem` | 每个实例 | 该实例的抓取表问题（同上） |
 | `instances[].table` | 每个实例 | `{grasps_total, passed_cheap, checked, rejected_by, best, covered}` |
 | `instances[].table.best` | 嵌套 | 被选中的最优抓取的 `{grasp_id, table_score, ...}` |
 | `instances[].table.covered` | 嵌套 | 被压住检查结果 `{pixels, rejected}`，`null` 表示未执行 |
@@ -291,7 +292,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 | 值 | 触发 | 中文描述 |
 |----|------|---------|
 | `GRASP_TABLE_UNAVAILABLE` | 抓取表无法加载且没有标注可回落 | 抓取表不可用：`<原因>` |
-| `GRASP_TABLE_FAILED` | 配置了 `bin:` 时筛选抓取表抛出异常（不回落到圆盘） | 抓取表筛选出错（`<原因>`），已配置料箱，不回退到接触圆盘 |
+| `GRASP_TABLE_FAILED` | 配置了 `bin:` 时抓取表无法载入或筛选时抛出异常（不回落到圆盘） | 抓取表不可用或筛选出错（`<原因>`），已配置料箱，不回退到接触圆盘 |
 | `TABLE_FILTERED` | 表载入正常但全部抓取被廉价过滤或 IK 淘汰 | （含各拒绝计数） |
 | `WIDTH_EXCEEDS_GRIPPER` | 廉价过滤：宽度超出夹爪 | — |
 | `DOWN_ANGLE_EXCEEDED` | 廉价过滤：下压角超限 | — |

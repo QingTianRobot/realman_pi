@@ -343,7 +343,7 @@ const BIN_WALL_TEXT: Record<string, string> = {
 // Instance-level selection_reason codes that need words (the others are shown as their code).
 const SELECTION_REASON_TEXT: Record<string, string> = {
   GRASP_TABLE_UNAVAILABLE: "抓取表不可用",
-  GRASP_TABLE_FAILED: "抓取表筛选出错，已配置料箱，不回退到接触圆盘",
+  GRASP_TABLE_FAILED: "抓取表不可用或筛选出错，已配置料箱，不回退到接触圆盘",
 };
 function graspVerdict(marker: Record<string, any>) {
   if (marker.status === "selected") return "选中";

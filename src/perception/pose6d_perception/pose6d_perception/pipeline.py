@@ -136,7 +136,9 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
     instance against the table raised, every instance's failure joined into one line; ``table_problems`` maps
     each such instance id to its failure (also in that row's ``table_problem``). A table failure falls back to
     contact discs only when the profile has no ``bin``: discs ignore the bin walls and the clutter checks, so in a
-    bin the instance becomes ``unavailable`` / ``GRASP_TABLE_FAILED``.
+    bin the instance becomes ``unavailable`` / ``GRASP_TABLE_FAILED``. The same holds for a table-enabled object
+    whose table cannot be loaded (that problem is then also recorded per instance in ``table_problems``);
+    objects with no grasp table at all keep the disc path.
 
     ``tool_problem`` returns why the controller's active tool cannot be used (or None). It is checked after
     the poses, right before grasp IK screening, so a wrong tool still yields YOLO/SAM/pose results.
@@ -202,6 +204,11 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
             if item.get("status") == "ok" and item.get("pose_reliable") is True:
                 if not model["grasp_enabled"]:
                     row.update(selection_status="unavailable", selection_reason="GRASP_DISABLED_FOR_MODEL")
+                elif table is None and table_problem and settings.profile.get("bin"):
+                    # Table-enabled object whose table cannot be loaded: discs ignore the bin, so no fallback.
+                    trace.setdefault("table_problems", {})[str(item.get("instance_id"))] = table_problem
+                    row.update(selection_status="unavailable", selection_reason="GRASP_TABLE_FAILED",
+                               grasp_block_reason=table_problem, table_problem=table_problem)
                 elif table is not None or model["annotation"] is not None:
                     check_cancel()
                     if table is not None:
@@ -261,7 +268,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                 errors = sorted({e for r in unavailable for e in r.get("check_errors", [])})
                 return DetectionOutcome("ik_unavailable", "grasp IK checks could not run: " + "; ".join(errors),
                                         observation_id=oid, instance_count=len(usable))
-            if model["annotation"] is None and table is None:
+            if model["annotation"] is None and table is None and not (table_problem and settings.profile.get("bin")):
                 detail = (f"抓取表不可用：{table_problem}" if table_problem
                           else "模型没有抓取标注，也没有启用的抓取表")
             else:

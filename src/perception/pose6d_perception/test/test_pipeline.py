@@ -378,12 +378,45 @@ def test_table_screening_error_in_a_bin_does_not_fall_back_to_discs(tmp_path, mo
     trace = {}
     outcome = detect(frame(), "plug", s, FakeVision(), ik(), trace=trace)
     assert outcome.reason == "no_candidate"
-    assert "抓取表筛选出错" in outcome.message and "料箱" in outcome.message
+    assert "不回退到接触圆盘" in outcome.message and "料箱" in outcome.message
     assert "forced screening error" in outcome.message
     assert "candidates" not in trace
     row = trace["rows"][0]
     assert row["selection_status"] == "unavailable" and row["selection_reason"] == "GRASP_TABLE_FAILED"
     assert "forced screening error" in row["table_problem"]
+
+
+@pytest.mark.parametrize("annotation", [ANNOTATION, None])
+def test_unloadable_table_in_a_bin_does_not_fall_back_to_discs(tmp_path, annotation):
+    """A table-enabled object whose table cannot be loaded gets no disc candidate inside a bin."""
+    s = table_settings(tmp_path, annotation=annotation, mesh_sha256="q" * 64)     # table for another mesh
+    s.profile["bin"] = dict(BIN)
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "no_candidate"
+    assert "不回退到接触圆盘" in outcome.message and "网格" in outcome.message
+    assert "candidates" not in trace
+    row = trace["rows"][0]
+    instance_id = str(row["instance_id"])
+    assert row["selection_status"] == "unavailable" and row["selection_reason"] == "GRASP_TABLE_FAILED"
+    assert "网格" in row["table_problem"] and trace["table_problems"] == {instance_id: row["table_problem"]}
+    assert "网格" in trace["table_problem"]
+
+
+def test_unloadable_table_without_a_bin_still_falls_back_to_discs(tmp_path):
+    trace = {}
+    outcome = detect(frame(), "plug", table_settings(tmp_path, mesh_sha256="q" * 64), FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "ok" and outcome.grasp_id == "top"
+    assert "网格" in trace["table_problem"] and "table_problems" not in trace
+
+
+def test_disc_only_object_in_a_bin_keeps_the_disc_path():
+    s = settings(ANNOTATION)
+    s.profile["bin"] = dict(BIN)
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "ok" and outcome.grasp_id == "top"
+    assert trace["table_problem"] is None and "table_problems" not in trace
 
 
 def test_table_scale_mismatch_falls_back_to_discs(tmp_path):

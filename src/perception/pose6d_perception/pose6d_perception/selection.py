@@ -35,7 +35,7 @@ def batch_rejection_summary(results):
             elif reason_code == "GRASP_TABLE_UNAVAILABLE":
                 reason = f"抓取表不可用（{item.get('grasp_block_reason') or '原因未知'}）"
             elif reason_code == "GRASP_TABLE_FAILED":
-                reason = (f"抓取表筛选出错（{item.get('grasp_block_reason') or '原因未知'}），"
+                reason = (f"抓取表不可用或筛选出错（{item.get('grasp_block_reason') or '原因未知'}），"
                           "已配置料箱，不回退到接触圆盘")
             else:
                 reason = f"抓取检查不可用（{item.get('grasp_block_reason') or reason_code or '原因未知'}）"

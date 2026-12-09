@@ -359,6 +359,13 @@ class WebControlServer:
         app.router.add_get("/api/pose6d/models/{object_id}/table", self._pose6d_model_table)
         app.router.add_post("/api/pose6d/models/{object_id}/generate", self._pose6d_model_generate)
         app.router.add_post("/api/pose6d/models/{object_id}/enable", self._pose6d_model_enable)
+        app.router.add_get("/api/pose6d/models/{object_id}/manual", self._pose6d_manual_list)
+        app.router.add_post("/api/pose6d/models/{object_id}/manual", self._pose6d_manual_add)
+        app.router.add_post("/api/pose6d/models/{object_id}/manual/preview", self._pose6d_manual_preview)
+        app.router.add_delete("/api/pose6d/models/{object_id}/manual/{item_id}", self._pose6d_manual_delete)
+        app.router.add_get("/api/pose6d/models/{object_id}/excluded", self._pose6d_excluded_list)
+        app.router.add_post("/api/pose6d/models/{object_id}/excluded", self._pose6d_exclude)
+        app.router.add_delete("/api/pose6d/models/{object_id}/excluded/{item_id}", self._pose6d_restore)
         app.router.add_get("/ws", self._websocket)
         app.router.add_get("/models/{path:.*}", self._model_asset)
         app.router.add_get("/{path:.*}", self._static_asset)
@@ -1005,7 +1012,54 @@ class WebControlServer:
             top = int(request.query.get("top", "50"))
         except ValueError:
             top = 50
-        return await self._pose6d_models_json(lambda store: store.table_preview(object_id, which, top))
+        include_excluded = request.query.get("include_excluded") == "1"
+        return await self._pose6d_models_json(
+            lambda store: store.table_preview(object_id, which, top, include_excluded))
+
+    @staticmethod
+    async def _pose6d_json_body(request: Any) -> Any:
+        """The request's JSON object, or None (the store answers 400 for a missing or non-object body)."""
+        try:
+            body = await request.json()
+        except Exception:
+            return None
+        return body if isinstance(body, dict) else None
+
+    async def _pose6d_manual_list(self, request: Any) -> Any:
+        object_id = request.match_info["object_id"]
+        return await self._pose6d_models_json(lambda store: store.manual_list(object_id))
+
+    async def _pose6d_manual_preview(self, request: Any) -> Any:
+        self._pose6d_write_allowed(request)
+        object_id = request.match_info["object_id"]
+        body = await self._pose6d_json_body(request)
+        return await self._pose6d_models_json(lambda store: store.manual_preview(object_id, body))
+
+    async def _pose6d_manual_add(self, request: Any) -> Any:
+        self._pose6d_write_allowed(request)
+        object_id = request.match_info["object_id"]
+        body = await self._pose6d_json_body(request)
+        return await self._pose6d_models_json(lambda store: store.manual_add(object_id, body))
+
+    async def _pose6d_manual_delete(self, request: Any) -> Any:
+        self._pose6d_write_allowed(request)
+        object_id, item_id = request.match_info["object_id"], request.match_info["item_id"]
+        return await self._pose6d_models_json(lambda store: store.manual_delete(object_id, item_id))
+
+    async def _pose6d_excluded_list(self, request: Any) -> Any:
+        object_id = request.match_info["object_id"]
+        return await self._pose6d_models_json(lambda store: store.excluded_list(object_id))
+
+    async def _pose6d_exclude(self, request: Any) -> Any:
+        self._pose6d_write_allowed(request)
+        object_id = request.match_info["object_id"]
+        body = await self._pose6d_json_body(request)
+        return await self._pose6d_models_json(lambda store: store.exclude(object_id, body))
+
+    async def _pose6d_restore(self, request: Any) -> Any:
+        self._pose6d_write_allowed(request)
+        object_id, item_id = request.match_info["object_id"], request.match_info["item_id"]
+        return await self._pose6d_models_json(lambda store: store.restore(object_id, item_id))
 
     async def _pose6d_model_mesh(self, request: Any) -> Any:
         from aiohttp import web

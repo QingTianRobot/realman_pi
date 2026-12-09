@@ -106,7 +106,7 @@ def batch_rejection_summary(results):
                          "GRASP_IK_UNREACHABLE": "抓取位 IK 无解", "PREPARE_IK_UNREACHABLE": "准备位 IK 无解",
                          "GRASP_CHECK_UNAVAILABLE": "检查不可用"}
 
-                def text(key):
+                def text(key, texts=texts):
                     code, _, detail = key.partition(":")
                     if code == "GRASP_PATH_COLLISION":
                         return f"夹爪{PART_TEXTS.get(detail, detail)}碰撞"

@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 
 from pose6d_grasp_tables.fixtures import box_obj
-from pose6d_perception.object_render import (DEFAULTS, covered_check, dense_samples, object_top_z, render_depth,
+from pose6d_perception.object_render import (covered_check, dense_samples, object_top_z, render_depth,
                                              self_pixels, validate_clutter_config)
 from pose6d_perception.scene_fixtures import BASE_CAMERA, K, SHAPE, object_box, pose, render
 

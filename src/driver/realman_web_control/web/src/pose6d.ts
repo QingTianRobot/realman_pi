@@ -285,6 +285,10 @@ function renderGrasp(report: Report) {
       <div><dt>夹爪朝向 roll</dt><dd>${fmt(chosen.roll_degrees, 1)}°</dd></div>
       <div><dt>物体宽度 (夹爪间)</dt><dd>${fmt((chosen.object_width_m ?? NaN) * 1000, 1)} mm</dd></div>
       <div><dt>接触点高度 (base z)</dt><dd>${fmt((chosen.contact_z_base_m ?? NaN) * 1000, 1)} mm</dd></div>
+      <div class="wide"><dt>路径检查</dt><dd>${outcome.motion_checked
+        ? `采集位 → 过渡位 → 预备点 → 直线到抓取点，与其他臂最小间隙 ${fmt((outcome.arm_clearance_m ?? NaN) * 1000, 0)} mm`
+        : "未检查（不要运动）"}</dd></div>
+      <div class="wide"><dt>过渡位关节 (°)</dt><dd>${outcome.motion_checked ? list(outcome.transit_joint_degrees, 2) : "—"}</dd></div>
       <div class="wide"><dt>预备点 position (mm, ${escapeHtml(report.arm_id)}/base_link)</dt><dd>${mm(outcome.prepare_position_m)}</dd></div>
       <div class="wide"><dt>预备点 quaternion (w, x, y, z)</dt><dd>${list(outcome.prepare_quaternion_wxyz, 4)}</dd></div>
       <div class="wide"><dt>预备点关节 (°)</dt><dd>${list(outcome.prepare_joint_degrees, 2)}</dd></div>
@@ -334,6 +338,9 @@ const GRASP_REASON_TEXT: Record<string, string> = {
   GRASP_IK_UNREACHABLE: "抓取位 IK 无解", PREPARE_IK_UNREACHABLE: "准备位 IK 无解",
   WIDTH_EXCEEDS_GRIPPER: "宽度超夹爪开口", TABLE_FILTERED: "抓取表预筛选淘汰",
   DEPTH_MISSING_OR_OCCLUDED: "深度缺失或遮挡", BIN_COLLISION: "料箱碰撞", OBJECT_COVERED: "物体被压住", POSE_OUTSIDE_IMAGE: "位姿不在图像内",
+  // motion_plan (pose6d_perception/motion_plan.py); texts as MOTION_TEXTS in selection.py.
+  ARM_PATH_COLLISION: "路径碰到其他机械臂", APPROACH_IK_UNREACHABLE: "直线接近路径 IK 无解",
+  APPROACH_BRANCH_JUMP: "直线接近时 IK 换解", APPROACH_NOT_LINEAR: "无法直线接近", TRANSIT_IK_UNREACHABLE: "过渡位 IK 无解",
 };
 // Same texts as WALL_TEXTS in pose6d_perception/selection.py.
 const BIN_WALL_TEXT: Record<string, string> = {

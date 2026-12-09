@@ -1,0 +1,244 @@
+"""Whole-arm clearance along joint paths: capsules for this arm's links, wrist camera and gripper against the
+other arms (live joint states), unknown arms (a conservative column) and the shared pedestal.
+
+Everything is pure numpy in the planning arm's BASE frame (metres, joint angles in degrees). Kinematics is the
+controller's modified DH (``rm_get_DH_data``), so flange poses match the driver's forward kinematics. The body
+model is deliberately coarse (capsules a few centimetres fat); ``minimum_clearance_m`` is the margin on top.
+
+The 2026-12-09 SJD collision is the reference case: a MoveJ from the capture pose to a prepare pose swung arm l's
+wrist camera into arm r's parked gripper. Neither pose screening nor the depth sweep looks at other arms.
+"""
+
+import math
+
+import numpy as np
+
+LINK_PARTS = ("base", "upper", "fore", "wrist")
+PEDESTAL_PARTS = ("fore", "wrist", "gripper", "camera")   # base/upper sit on the pedestal by design
+
+
+def _positive(section, key, name):
+    value = section.get(key)
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+        raise ValueError(f"motion_plan.{name} must be a positive finite number")
+    return float(value)
+
+
+def validate_motion_plan_config(raw) -> dict:
+    """Validated copy of the ``motion_plan`` section (pose6d_perception.yaml)."""
+    if not isinstance(raw, dict):
+        raise ValueError("motion_plan must be a mapping")
+    value = dict(raw)
+    if type(value.get("enabled")) is not bool:
+        raise ValueError("motion_plan.enabled must be true or false")
+    for key in ("transit_lift_m", "approach_max_joint_step_deg", "path_step_deg", "maximum_arm_state_age_sec"):
+        value[key] = _positive(value, key, key)
+    if type(value.get("approach_steps")) is not int or not 2 <= value["approach_steps"] <= 50:
+        raise ValueError("motion_plan.approach_steps must be an integer from 2 through 50")
+    if type(value.get("check_pedestal")) is not bool:
+        raise ValueError("motion_plan.check_pedestal must be true or false")
+    clearance = value.get("minimum_clearance_m")
+    if type(clearance) not in (int, float) or not math.isfinite(clearance) or clearance < 0:
+        raise ValueError("motion_plan.minimum_clearance_m must be finite and non-negative")
+    if not isinstance(value.get("layout_file"), str) or not value["layout_file"]:
+        raise ValueError("motion_plan.layout_file is required")
+    column = value.get("unknown_arm_column") or {}
+    value["unknown_arm_column"] = {key: _positive(column, key, f"unknown_arm_column.{key}")
+                                   for key in ("radius_m", "height_m")}
+    dh = value.get("dh") or {}
+    try:
+        parsed = {key: np.asarray(dh[key], dtype=np.float64) for key in ("a_m", "alpha_deg", "d_m", "offset_deg")}
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"motion_plan.dh needs a_m, alpha_deg, d_m, offset_deg: {error}") from error
+    if any(array.shape != (6,) or not np.isfinite(array).all() for array in parsed.values()):
+        raise ValueError("motion_plan.dh entries must be six finite numbers each")
+    value["dh"] = {key: array.tolist() for key, array in parsed.items()}
+    radii = value.get("link_radii_m") or {}
+    value["link_radii_m"] = {part: _positive(radii, part, f"link_radii_m.{part}") for part in LINK_PARTS}
+    gripper = value.get("gripper") or {}
+    value["gripper"] = {key: _positive(gripper, key, f"gripper.{key}") for key in ("length_m", "radius_m")}
+    camera = value.get("camera") or {}
+    xyz = np.asarray(camera.get("flange_xyz_m"), dtype=np.float64)
+    if xyz.shape != (3,) or not np.isfinite(xyz).all():
+        raise ValueError("motion_plan.camera.flange_xyz_m must be three finite numbers")
+    value["camera"] = {"flange_xyz_m": xyz.tolist(), "radius_m": _positive(camera, "radius_m", "camera.radius_m")}
+    return value
+
+
+def flange_frames(joint_degrees, dh) -> list:
+    """[T_base_frame0 .. T_base_flange]: seven 4x4 frames of the modified-DH chain."""
+    q = np.radians(np.asarray(joint_degrees, dtype=np.float64)) + np.radians(dh["offset_deg"])
+    alpha = np.radians(dh["alpha_deg"])
+    T = np.eye(4)
+    frames = [T.copy()]
+    for i in range(6):
+        ca, sa, ct, st = math.cos(alpha[i]), math.sin(alpha[i]), math.cos(q[i]), math.sin(q[i])
+        T = T @ np.array([[ct, -st, 0, dh["a_m"][i]],
+                          [st * ca, ct * ca, -sa, -sa * dh["d_m"][i]],
+                          [st * sa, ct * sa, ca, ca * dh["d_m"][i]],
+                          [0, 0, 0, 1]])
+        frames.append(T.copy())
+    return frames
+
+
+def tcp_position(joint_degrees, tool_length_m, dh) -> np.ndarray:
+    flange = flange_frames(joint_degrees, dh)[-1]
+    return flange[:3, 3] + float(tool_length_m) * flange[:3, 2]
+
+
+def arm_capsules(joint_degrees, T_frame_base, config) -> list:
+    """[(part, p0, p1, radius)] for one arm, in the frame T_frame_base maps that arm's base into."""
+    frames = [T_frame_base @ frame for frame in flange_frames(joint_degrees, config["dh"])]
+    point = lambda index: frames[index][:3, 3]   # noqa: E731
+    flange = frames[6]
+    at = lambda xyz: flange[:3, :3] @ np.asarray(xyz, dtype=np.float64) + flange[:3, 3]   # noqa: E731
+    radii = config["link_radii_m"]
+    camera = at(config["camera"]["flange_xyz_m"])
+    return [("base", point(0), point(1), radii["base"]),
+            ("upper", point(2), point(3), radii["upper"]),
+            ("fore", point(3), point(5), radii["fore"]),
+            ("wrist", point(5), point(6), radii["wrist"]),
+            ("gripper", point(6), at([0.0, 0.0, config["gripper"]["length_m"]]), config["gripper"]["radius_m"]),
+            ("camera", camera, camera, config["camera"]["radius_m"])]
+
+
+def segment_distance(p0, p1, q0, q1) -> float:
+    """Closest distance between segments p0-p1 and q0-q1 (either may be a point)."""
+    p0, p1, q0, q1 = (np.asarray(v, dtype=np.float64) for v in (p0, p1, q0, q1))
+    d1, d2, r = p1 - p0, q1 - q0, p0 - q0
+    a, e, f = d1 @ d1, d2 @ d2, d2 @ r
+    eps = 1e-12
+    if a <= eps and e <= eps:
+        return float(np.linalg.norm(r))
+    if a <= eps:
+        s, t = 0.0, min(max(f / e, 0.0), 1.0)
+    else:
+        c = d1 @ r
+        if e <= eps:
+            s, t = min(max(-c / a, 0.0), 1.0), 0.0
+        else:
+            b = d1 @ d2
+            denom = a * e - b * b
+            s = min(max((b * f - c * e) / denom, 0.0), 1.0) if denom > eps else 0.0
+            t = (b * s + f) / e
+            if t < 0.0:
+                s, t = min(max(-c / a, 0.0), 1.0), 0.0
+            elif t > 1.0:
+                s, t = min(max((b - c) / a, 0.0), 1.0), 1.0
+    return float(np.linalg.norm(p0 + d1 * s - (q0 + d2 * t)))
+
+
+def _box_distance(p0, p1, lo, hi, samples=9) -> float:
+    """Distance from segment p0-p1 to an axis-aligned box (sampled along the segment)."""
+    best = math.inf
+    for t in np.linspace(0.0, 1.0, samples):
+        p = p0 + (p1 - p0) * t
+        best = min(best, float(np.linalg.norm(np.maximum(np.maximum(lo - p, 0.0), p - hi))))
+    return best
+
+
+def _pose_matrix(entry) -> np.ndarray:
+    roll, pitch, yaw = (float(entry.get(key, 0.0)) for key in ("roll", "pitch", "yaw"))
+    cr, sr, cp, sp, cy, sy = math.cos(roll), math.sin(roll), math.cos(pitch), math.sin(pitch), math.cos(yaw), math.sin(yaw)
+    T = np.eye(4)
+    T[:3, :3] = np.array([[cy, -sy, 0], [sy, cy, 0], [0, 0, 1]]) @ np.array([[cp, 0, sp], [0, 1, 0], [-sp, 0, cp]]) \
+        @ np.array([[1, 0, 0], [0, cr, -sr], [0, sr, cr]])
+    T[:3, 3] = [float(entry.get(key, 0.0)) for key in ("x", "y", "z")]
+    return T
+
+
+class ArmScene:
+    """Obstacles around one planning arm, in that arm's base frame."""
+
+    def __init__(self, obstacles, pedestal):
+        self.obstacles = obstacles       # [(name, p0, p1, radius)]
+        self.pedestal = pedestal         # (lo, hi) box or None
+
+    @classmethod
+    def from_layout(cls, layout, arm, arm_states, config):
+        """layout: three_robots.yaml; arm_states: {arm: {"joint_degrees", "age_sec"} or None} for the others."""
+        robots = layout.get("robots") or {}
+        if arm not in robots:
+            raise ValueError(f"arm {arm} is not in the layout")
+        T_base_world = np.linalg.inv(_pose_matrix(robots[arm]))
+        column = config["unknown_arm_column"]
+        obstacles = []
+        for other, entry in robots.items():
+            if other == arm:
+                continue
+            T_base_other = T_base_world @ _pose_matrix(entry)
+            state = (arm_states or {}).get(other)
+            fresh = (state is not None and state.get("joint_degrees") is not None
+                     and len(state["joint_degrees"]) == 6 and float(state.get("age_sec", math.inf))
+                     <= config["maximum_arm_state_age_sec"])
+            if fresh:
+                obstacles += [(f"{other}.{part}", p0, p1, radius)
+                              for part, p0, p1, radius in arm_capsules(state["joint_degrees"], T_base_other, config)]
+            else:
+                foot = T_base_other[:3, 3]
+                obstacles.append((f"{other}.column", foot, foot + T_base_other[:3, 2] * column["height_m"],
+                                  column["radius_m"]))
+        pedestal = None
+        block = layout.get("pedestal") if config["check_pedestal"] else None
+        if block:
+            cx, cy = block["center_xy"]
+            sx, sy = block["size_xy"]
+            corners = np.array([[cx + dx * sx / 2, cy + dy * sy / 2, z, 1.0]
+                                for dx in (-1, 1) for dy in (-1, 1) for z in (block["bottom_z"], block["top_z"])])
+            local = (T_base_world @ corners.T).T[:, :3]
+            pedestal = (local.min(axis=0), local.max(axis=0))
+        return cls(obstacles, pedestal)
+
+    def pose_clearance(self, joint_degrees, config):
+        """(clearance_m, own_part, obstacle) for one pose of the planning arm."""
+        best = (math.inf, None, None)
+        for part, p0, p1, radius in arm_capsules(joint_degrees, np.eye(4), config):
+            for name, q0, q1, other_radius in self.obstacles:
+                if part == "base" and name.endswith(".column"):
+                    continue
+                gap = segment_distance(p0, p1, q0, q1) - radius - other_radius
+                if gap < best[0]:
+                    best = (gap, part, name)
+            if self.pedestal is not None and part in PEDESTAL_PARTS:
+                gap = _box_distance(p0, p1, *self.pedestal) - radius
+                if gap < best[0]:
+                    best = (gap, part, "pedestal")
+        return best
+
+
+def interpolate(waypoints, step_deg) -> list:
+    """Joint poses along consecutive MoveJ segments, at most step_deg apart in any joint."""
+    poses = [np.asarray(waypoints[0], dtype=np.float64)]
+    for start, end in zip(waypoints[:-1], waypoints[1:]):
+        start, end = np.asarray(start, dtype=np.float64), np.asarray(end, dtype=np.float64)
+        count = max(1, int(math.ceil(float(np.max(np.abs(end - start))) / step_deg)))
+        poses += [start + (end - start) * k / count for k in range(1, count + 1)]
+    return poses
+
+
+def path_clearance(scene, waypoints, config) -> dict:
+    """Smallest clearance over the MoveJ path through ``waypoints`` (joint degrees)."""
+    best = {"clearance_m": math.inf, "own_part": None, "obstacle": None, "segment": None, "joint_degrees": None,
+            "checked_poses": 0}
+    segment_of = []
+    for index, (start, end) in enumerate(zip(waypoints[:-1], waypoints[1:])):
+        count = max(1, int(math.ceil(float(np.max(np.abs(np.subtract(end, start)))) / config["path_step_deg"])))
+        segment_of += [index] * count
+    for number, pose in enumerate(interpolate(waypoints, config["path_step_deg"])):
+        gap, part, obstacle = scene.pose_clearance(pose, config)
+        best["checked_poses"] += 1
+        if gap < best["clearance_m"]:
+            best.update(clearance_m=gap, own_part=part, obstacle=obstacle, joint_degrees=pose.tolist(),
+                        segment=segment_of[number - 1] if number else 0)
+    return best
+
+
+def straight_line_deviation(start_degrees, end_degrees, tool_length_m, dh, samples=24) -> float:
+    """Largest TCP distance from the straight start->end TCP line along the MoveJ between two joint poses."""
+    start, end = np.asarray(start_degrees, dtype=np.float64), np.asarray(end_degrees, dtype=np.float64)
+    a, b = tcp_position(start, tool_length_m, dh), tcp_position(end, tool_length_m, dh)
+    worst = 0.0
+    for t in np.linspace(0.0, 1.0, samples + 1):
+        p = tcp_position(start + (end - start) * t, tool_length_m, dh)
+        worst = max(worst, segment_distance(p, p, a, b))
+    return worst

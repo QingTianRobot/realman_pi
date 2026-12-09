@@ -4,7 +4,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .arm_clearance import ArmScene
 from .frames import to_pose
+from .motion_plan import MotionPlanner
 from .observation import ObservationStore
 from .grasp_screening import _discard, classify_wapr_results, screen_gripper_grasps
 from .selection import batch_rejection_summary, select_highest_grasp_candidate
@@ -42,9 +44,43 @@ class DetectionOutcome:
     object_width_m: float = 0.0
     candidate_count: int = 0
     instance_count: int = 0
+    # The checked path capture -> transit -> prepare -> grasp (motion_plan); zeros when the check did not run.
+    transit_position_m: list = field(default_factory=lambda: [0.0] * 3)
+    transit_quaternion_wxyz: list = field(default_factory=lambda: [1.0, 0.0, 0.0, 0.0])
+    transit_joint_degrees: list = field(default_factory=lambda: [0.0] * 6)
+    arm_clearance_m: float = 0.0
+    motion_checked: bool = False
 
 
-def _screen_instance(item, obs, model, settings, ik_port):
+def _motion_planner(frame, settings, ik_port, obs):
+    """The arm-clearance planner for this capture, or None when motion_plan is off or the frame has no arm states
+    (replayed bundles)."""
+    config = getattr(settings, "motion_plan", None)
+    if config is None or not config["enabled"] or frame.get("arm_states") is None:
+        return None
+    scene = ArmScene.from_layout(config["layout"], settings.profile["arm"], frame["arm_states"], config)
+    return MotionPlanner(config, scene, ik_port, obs["T_base_camera"], settings.T_flange_tcp,
+                         np.rad2deg(obs["joint_positions_rad"]).tolist(), settings.joint_limits_degrees)
+
+
+def _plan_candidates(candidates, rejected, planner):
+    """Contact-disc candidates: keep those whose transit/approach/clearance plan passes."""
+    if planner is None:
+        return candidates
+    kept = []
+    for grasp in candidates:
+        plan, reason, details = planner.plan(grasp["T_camera_prepare_tcp"], grasp["T_camera_grasp_tcp"],
+                                             grasp["pregrasp_ik"]["joint_solution_degrees"])
+        if plan is None:
+            rejected.append(_discard(grasp["grasp_id"], reason, roll_degrees=grasp.get("roll_degrees"), **details))
+            continue
+        grasp["grasp_ik"] = {**grasp["grasp_ik"], "joint_solution_degrees": plan["grasp_joint_degrees"]}
+        grasp["motion_plan"] = plan
+        kept.append(grasp)
+    return kept
+
+
+def _screen_instance(item, obs, model, settings, ik_port, planner=None):
     """Return (screened candidates, rejection rows) for one reliable WAPR pose."""
     raw = settings.raw
     candidates, rejected = screen_gripper_grasps(
@@ -61,7 +97,7 @@ def _screen_instance(item, obs, model, settings, ik_port):
             continue
         grasp["contact_z_base_m"] = float((base_camera @ np.asarray(grasp["T_camera_contact"]))[2, 3])
         kept.append(grasp)
-    return kept, rejected
+    return _plan_candidates(kept, rejected, planner), rejected
 
 
 def _instance_mask(obs, instance_id, shape):
@@ -80,7 +116,7 @@ def _other_instances(obs, instance_id, shape):
     return others
 
 
-def _screen_table_instance(item, obs, table, settings, ik_port, model):
+def _screen_table_instance(item, obs, table, settings, ik_port, model, planner=None):
     """Return (candidates, rejection rows, stats) for one reliable WAPR pose against the enabled table.
 
     The posed mesh is rendered first: an instance with something lying on it is rejected OBJECT_COVERED before
@@ -121,7 +157,7 @@ def _screen_table_instance(item, obs, table, settings, ik_port, model):
         check_limit=settings.grasp_tables["table_check_limit"], base_frame=settings.profile["base_frame"],
         self_mask=self_pixels(depth, rendered, mask, clutter, K=obs["K"], support_plane=plane, others=others),
         bin_config=settings.profile.get("bin"),
-        support_plane=plane if clutter["support_clearance_m"] > 0 else None)
+        support_plane=plane if clutter["support_clearance_m"] > 0 else None, motion_planner=planner)
     stats["covered"] = covered
     stats["support_plane"] = plane
     top = object_top_z(samples, base_camera @ camera_object)
@@ -218,6 +254,8 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
         if problem:
             return DetectionOutcome("tool_mismatch", problem, observation_id=oid, instance_count=len(usable))
         obs = store.get(oid)
+        planner = _motion_planner(frame, settings, ik_port, obs)
+        trace["motion_plan_checked"] = planner is not None
         eligible, unavailable, rows = [], [], []
         for item in classified:
             row = {"instance_id": item.get("instance_id"), "status": item.get("status"),
@@ -236,7 +274,8 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                     check_cancel()
                     if table is not None:
                         try:
-                            candidates, rejected, stats = _screen_table_instance(item, obs, table, settings, ik_port, model)
+                            candidates, rejected, stats = _screen_table_instance(item, obs, table, settings, ik_port, model,
+                                                                               planner)
                             trace.setdefault("table", {})[str(item.get("instance_id"))] = stats
                             best = select_table_candidate(candidates)
                         except (Canceled, TimeoutError):
@@ -255,7 +294,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                                 rows.append(row)
                                 continue
                             if model["annotation"] is not None:
-                                candidates, rejected = _screen_instance(item, obs, model, settings, ik_port)
+                                candidates, rejected = _screen_instance(item, obs, model, settings, ik_port, planner)
                                 best = select_highest_grasp_candidate(candidates)
                             else:
                                 row.update(selection_status="unavailable",
@@ -264,7 +303,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                                 rows.append(row)
                                 continue
                     else:
-                        candidates, rejected = _screen_instance(item, obs, model, settings, ik_port)
+                        candidates, rejected = _screen_instance(item, obs, model, settings, ik_port, planner)
                         best = select_highest_grasp_candidate(candidates)
                     trace.setdefault("candidates", {})[str(item.get("instance_id"))] = candidates
                     if best is not None:
@@ -315,7 +354,9 @@ def _outcome(oid, item, best, obs, instance_count, candidate_count) -> Detection
     base_object = base_camera @ np.asarray(item["pose_camera_object"], dtype=np.float64)
     return DetectionOutcome(
         "ok", f"instance {item['instance_id']} grasp {best['grasp_id']} roll {best['roll_degrees']} deg, "
-              f"width {best['object_width_m'] * 1000:.1f} mm, contact z {best['contact_z_base_m'] * 1000:.1f} mm in base",
+              f"width {best['object_width_m'] * 1000:.1f} mm, contact z {best['contact_z_base_m'] * 1000:.1f} mm in base"
+        + (f", arm clearance {best['motion_plan']['arm_clearance_m'] * 1000:.0f} mm via transit"
+           if best.get("motion_plan") else ", arm path NOT checked"),
         observation_id=oid, instance_id=str(item["instance_id"]), grasp_id=str(best["grasp_id"]),
         score=float(item.get("score", 0.0)), t_base_object=base_object.reshape(-1).tolist(),
         prepare_position_m=_floats(prepare_position), prepare_quaternion_wxyz=_floats(prepare_quaternion),
@@ -323,4 +364,13 @@ def _outcome(oid, item, best, obs, instance_count, candidate_count) -> Detection
         grasp_position_m=_floats(grasp_position), grasp_quaternion_wxyz=_floats(grasp_quaternion),
         grasp_joint_degrees=_floats(best["grasp_ik"]["joint_solution_degrees"]),
         object_width_m=float(best["object_width_m"]),
-        candidate_count=candidate_count, instance_count=instance_count)
+        candidate_count=candidate_count, instance_count=instance_count, **_motion_fields(best.get("motion_plan")))
+
+
+def _motion_fields(plan) -> dict:
+    if not plan:
+        return {}
+    return {"transit_position_m": _floats(plan["transit_position_m"]),
+            "transit_quaternion_wxyz": _floats(plan["transit_quaternion_wxyz"]),
+            "transit_joint_degrees": _floats(plan["transit_joint_degrees"]),
+            "arm_clearance_m": float(plan["arm_clearance_m"]), "motion_checked": True}

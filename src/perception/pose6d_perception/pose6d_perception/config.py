@@ -14,6 +14,7 @@ import yaml
 from .bin_check import validate_bin_config
 from .frames import from_pose, transform
 from .grasp_screening import validate_gripper_config, validate_grasp_selection_config
+from .arm_clearance import validate_motion_plan_config
 from .object_render import validate_clutter_config
 from pose6d_grasp_tables.generator import GeneratorParams
 from pose6d_grasp_tables.table import read_model
@@ -67,6 +68,8 @@ class Settings:
     gripper: dict
     joint_limits_degrees: tuple
     grasp_tables: dict
+    # Validated ``motion_plan`` section plus its parsed ``layout`` (three_robots.yaml); None when not configured.
+    motion_plan: dict | None = None
 
 
 def _positive(section: dict, key: str, name: str) -> float:
@@ -275,7 +278,19 @@ def _profile_settings(root: Path, raw: dict, profile: dict, models: dict, limits
                     selection=validate_grasp_selection_config(raw.get("grasp_selection", {})),
                     gripper=validate_gripper_config(raw.get("gripper")),
                     joint_limits_degrees=(limits[0].tolist(), limits[1].tolist()),
-                    grasp_tables=validate_grasp_tables_config(raw.get("grasp_tables")))
+                    grasp_tables=validate_grasp_tables_config(raw.get("grasp_tables")),
+                    motion_plan=_motion_plan(root, raw.get("motion_plan"), profile["arm"]))
+
+
+def _motion_plan(root: Path, section, arm: str):
+    if section is None:
+        return None
+    value = validate_motion_plan_config(section)
+    layout = read_yaml(root / value["layout_file"])
+    if arm not in (layout.get("robots") or {}):
+        raise ValueError(f"motion_plan.layout_file {value['layout_file']} has no arm {arm}")
+    value["layout"] = layout
+    return value
 
 
 def _load(root: Path, model_root: Path | None, names) -> dict:

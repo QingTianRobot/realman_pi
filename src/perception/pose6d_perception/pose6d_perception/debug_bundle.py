@@ -299,6 +299,9 @@ def build_report(run: dict, trace: dict, outcome: Any) -> dict:
         "image_size": list(frame["rgb"].shape[1::-1]) if frame else None,
         "camera_frame": frame.get("camera_frame") if frame else None,
         "T_base_camera": frame.get("T_base_camera") if frame else None,
+        # Other arms' joints at capture (motion_plan clearance check); absent in replayed frames.
+        "arm_states": frame.get("arm_states") if frame else None,
+        "motion_plan_checked": trace.get("motion_plan_checked"),
         "images": [],
     }
     return _finite(report)

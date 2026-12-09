@@ -42,6 +42,11 @@ bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
       bt_core::InputPort<std::string>("object_id", "", "Model id; empty uses default_object_id"),
       bt_core::InputPort<bool>("dry_run", "true", "Validate ports only; send no goal"),
       bt_core::InputPort<double>("timeout_sec", "60", "Whole detection budget in seconds"),
+      bt_core::InputPort<bool>("require_motion_check", "true",
+                               "Fail (motion_unchecked) unless pose6d checked transit, approach and arm clearance"),
+      bt_core::OutputPort<std::string>("transit_pose", "Transit TCP pose above the prepare pose, x,y,z,qw,qx,qy,qz in base (m)"),
+      bt_core::OutputPort<std::string>("transit_joint_degrees", "Transit joints a,b,c,d,e,f (deg): MoveJ here first"),
+      bt_core::OutputPort<std::string>("arm_clearance_m", "Smallest gap to the other arms along the checked path (m)"),
       bt_core::OutputPort<std::string>("prepare_pose", "Prepare TCP pose x,y,z,qw,qx,qy,qz in base (m)"),
       bt_core::OutputPort<std::string>("prepare_joint_degrees", "Prepare joints a,b,c,d,e,f (deg), MoveJ format"),
       bt_core::OutputPort<std::string>("grasp_pose", "Grasp TCP pose x,y,z,qw,qx,qy,qz in base (m), tool tcpgrip"),
@@ -52,7 +57,11 @@ bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
 
 void DetectPose6dTargetNode::writeOutputs(const std::string& prepare_pose, const std::string& prepare_joints,
                                           const std::string& grasp_pose, const std::string& grasp_joints,
-                                          const std::string& grasp_width) {
+                                          const std::string& grasp_width, const std::string& transit_pose,
+                                          const std::string& transit_joints, const std::string& arm_clearance) {
+  setOutput<std::string>("transit_pose", transit_pose);
+  setOutput<std::string>("transit_joint_degrees", transit_joints);
+  setOutput<std::string>("arm_clearance_m", arm_clearance);
   setOutput<std::string>("prepare_pose", prepare_pose);
   setOutput<std::string>("prepare_joint_degrees", prepare_joints);
   setOutput<std::string>("grasp_pose", grasp_pose);
@@ -84,6 +93,11 @@ bt_core::NodeStatus DetectPose6dTargetNode::start() {
   if (dry_literal != config().port_values.end() && !isBoolLiteral(dry_literal->second)) {
     return fail("dry_run must be true or false");
   }
+  const auto check_literal = config().port_values.find("require_motion_check");
+  if (check_literal != config().port_values.end() && !isBoolLiteral(check_literal->second)) {
+    return fail("require_motion_check must be true or false");
+  }
+  require_motion_check_ = getInput<bool>("require_motion_check").value_or(true);
   const auto arm = getInput<std::string>("arm_id").value_or("r");
   if (arm != "l" && arm != "m" && arm != "r") return fail("arm_id must be l, m or r");
   const auto timeout = getInput<double>("timeout_sec");
@@ -126,11 +140,19 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
     }
     const auto& result = *wrapped.result;
     if (wrapped.code == rclcpp_action::ResultCode::SUCCEEDED && result.reason == "ok") {
+      if (!result.motion_checked && require_motion_check_) {
+        setOutput<std::string>("reason", "motion_unchecked");
+        return fail("motion_unchecked: pose6d returned " + result.instance_id + " / " + result.grasp_id +
+                    " without the transit/arm-clearance check (motion_plan disabled?)");
+      }
       setOutput<std::string>("reason", result.reason);
       writeOutputs(formatPose(result.prepare_position_m, result.prepare_quaternion_wxyz),
                    formatJoints(result.prepare_joint_degrees),
                    formatPose(result.grasp_position_m, result.grasp_quaternion_wxyz),
-                   formatJoints(result.grasp_joint_degrees), join(std::array<double, 1>{result.object_width_m}));
+                   formatJoints(result.grasp_joint_degrees), join(std::array<double, 1>{result.object_width_m}),
+                   result.motion_checked ? formatPose(result.transit_position_m, result.transit_quaternion_wxyz) : "",
+                   result.motion_checked ? formatJoints(result.transit_joint_degrees) : "",
+                   result.motion_checked ? join(std::array<double, 1>{result.arm_clearance_m}) : "");
       const std::string detail = "target " + result.instance_id + " / " + result.grasp_id + ": " + result.message;
       recordPolicyEvent(blackboard(), "INFO", name(), "detect", detail);
       RCLCPP_INFO(ros_node_->get_logger(), "[%s] %s", name().c_str(), detail.c_str());

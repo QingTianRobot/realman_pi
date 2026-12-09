@@ -22,7 +22,10 @@ std::string formatJoints(const std::array<double, 6>& joints);
 // Runs one 6D pose detection through /pose6d_perception/detect_grasp_target and writes the
 // selected gripper grasp target to the blackboard. Nothing moves.
 //
-// SUCCESS: reason=ok; all pose/joint outputs are written.
+// SUCCESS: reason=ok; all pose/joint outputs are written. The intended motion is MoveJ transit_joint_degrees,
+//   MoveJ prepare_joint_degrees, MoveL grasp_pose: pose6d checked that path against the other arms.
+// FAILURE with reason motion_unchecked: the server returned a target without that check (motion_plan off)
+//   and require_motion_check is true (default); no outputs are written.
 // FAILURE with reason no_object / no_candidate: the scene has nothing to pick (normal end of a loop).
 // FAILURE otherwise: server missing/timeout, vision, calibration, tool or IK problems; the reason and
 //   message also go to policy_failure_reason.
@@ -51,13 +54,15 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
   bt_core::NodeStatus fail(const std::string& reason);
   void writeOutputs(const std::string& prepare_pose, const std::string& prepare_joints,
                     const std::string& grasp_pose, const std::string& grasp_joints,
-                    const std::string& grasp_width);
+                    const std::string& grasp_width, const std::string& transit_pose = "",
+                    const std::string& transit_joints = "", const std::string& arm_clearance = "");
   void cancelGoal();
   void reset();
 
   rclcpp::Node* ros_node_{nullptr};
   Client::SharedPtr client_;
   Action::Goal goal_;
+  bool require_motion_check_{true};
   double timeout_sec_{0.0};  // timeout_sec port value of the current run
   bool started_{false};
   bool sent_{false};

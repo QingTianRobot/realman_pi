@@ -42,7 +42,7 @@ def _solve(ik_port, T_base_camera, T_camera_tcp, T_flange_tcp, q_ref, minimum, m
 
 def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, collision_config, ik_port,
                         T_flange_tcp, joint_reference_degrees, joint_limits_degrees, selection_config, check_limit,
-                        base_frame="base", self_mask=None, bin_config=None, support_plane=None):
+                        base_frame="base", self_mask=None, bin_config=None, support_plane=None, motion_planner=None):
     selection = validate_grasp_selection_config(selection_config)
     gripper = validate_gripper_config(gripper)
     # Grasp tables assume +y is the closing axis.  Any other configuration means the table was generated
@@ -166,6 +166,17 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
         except (KeyError, TypeError, ValueError):
             reject(item, "GRASP_CHECK_UNAVAILABLE", check_errors=["INVALID_IK_JOINT_SOLUTION"], check_failures=[])
             continue
+        plan = None
+        if motion_planner is not None:
+            plan, reason, details = motion_planner.plan(item["prepare_tcp"], grasp_target,
+                                                        prepare_ik["joint_solution_degrees"])
+            if plan is None:
+                key = reason
+                if reason == "ARM_PATH_COLLISION":
+                    key = f"ARM_PATH_COLLISION:{details.get('own_part')}~{details.get('obstacle')}"
+                reject(item, reason, key, **details)
+                continue
+            grasp_ik = {**grasp_ik, "joint_solution_degrees": plan["grasp_joint_degrees"]}
         stats["checked"].append(checked_row(item, "candidate", None))
         candidates.append({
             "grasp_id": item["grasp_id"], "status": "candidate", "source": "table", "table_index": item["index"],
@@ -182,7 +193,7 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
             "T_camera_prepare_contact": item["prepare_contact"].tolist(),
             "T_camera_prepare_tcp": item["prepare_tcp"].tolist(),
             "vertical_down_angle_deg": item["down_angle"], "workspace_valid": True, "workspace_reason": None,
-            "roll_degrees": 0, "joint_travel_score_deg": travel,
+            "roll_degrees": 0, "joint_travel_score_deg": travel, "motion_plan": plan,
         })
         break
     if not candidates:

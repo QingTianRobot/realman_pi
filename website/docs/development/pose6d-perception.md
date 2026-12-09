@@ -144,10 +144,15 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `prepare_joint_degrees` | `float64[6]` | 准备位关节角（`/solve_ik` 解，种子为采集时关节角） |
 | `grasp_position_m` | `float64[3]` | 抓取位 TCP 位置（接触面以下 `grasp_depth_m`，即两指之间的抓取中心） |
 | `grasp_quaternion_wxyz` | `float64[4]` | 抓取位 TCP 姿态，WXYZ 顺序；TCP +Z 为接近方向，`gripper.closing_axis` 轴为夹爪闭合方向 |
-| `grasp_joint_degrees` | `float64[6]` | 抓取位关节角 |
+| `grasp_joint_degrees` | `float64[6]` | 抓取位关节角；`motion_checked` 时为准备位→抓取位直线上逐点种子链 IK 的终点，与准备位同一 IK 分支 |
 | `object_width_m` | `float64` | 两指之间的物体宽度（网格在指深范围内沿闭合方向的跨度）；夹爪开口须大于它 |
 | `candidate_count` | `int32` | 通过全部筛选的候选数 |
 | `instance_count` | `int32` | 有效分割实例数 |
+| `motion_checked` | `bool` | 是否已做过渡位、直线接近和机械臂间隙检查（见 [运动路径检查](#运动路径检查-motion-plan)）；为 false 时不得运动 |
+| `transit_position_m` | `float64[3]` | 过渡位 TCP：准备位沿 BASE +z 抬高 `transit_lift_m` |
+| `transit_quaternion_wxyz` | `float64[4]` | 过渡位 TCP 姿态（同准备位） |
+| `transit_joint_degrees` | `float64[6]` | 过渡位关节角（`/solve_ik`，种子为准备位解） |
+| `arm_clearance_m` | `float64` | 整条路径上本臂与其他机械臂之间的最小间隙（胶囊体表面距离，m） |
 
 ### Feedback 字段
 
@@ -182,6 +187,10 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `object_id` | in | `string` | 空 | 模型 ID；空字符串使用配置的 `default_object_id` |
 | `dry_run` | in | `bool` | `true` | 只校验端口，不发 goal；返回 SUCCESS，输出端口全写空串 |
 | `timeout_sec` | in | `double` | `60` | 整个识别的时限（秒）；超时后取消 goal |
+| `require_motion_check` | in | `bool` | `true` | 服务端返回的目标没做路径检查（`motion_checked=false`，即 `motion_plan` 关闭）时以 `motion_unchecked` 失败 |
+| `transit_pose` | out | `string` | | 过渡位 TCP，同 `prepare_pose` 格式；未检查时为空 |
+| `transit_joint_degrees` | out | `string` | | 过渡位关节角，先 `MoveJ` 到这里；未检查时为空 |
+| `arm_clearance_m` | out | `string` | | 检查过的路径与其他臂的最小间隙（m）；未检查时为空 |
 | `prepare_pose` | out | `string` | | `x,y,z,qw,qx,qy,qz`（m，BASE 系） |
 | `prepare_joint_degrees` | out | `string` | | `a,b,c,d,e,f`（度），可直接接 `MoveJ joint_degrees` |
 | `grasp_pose` | out | `string` | | 抓取位 TCP，同 `prepare_pose` 格式 |
@@ -192,6 +201,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 ### 返回状态
 
 - **SUCCESS**：`reason=ok`，所有输出端口已写入。
+- **FAILURE**（`motion_unchecked`）：识别成功但服务端没做路径检查，且 `require_motion_check=true`；不写任何位姿输出。
 - **FAILURE**（`no_object` / `no_candidate`）：场景里没有可抓的目标——正常结束循环，不写 `policy_failure_reason`。
 - **FAILURE**（其他 reason）：服务端给出的标定、采集、工具、IK 等原因原样写到 `reason` 端口；action server 不可用、超时或 goal 未以 SUCCEEDED 结束时 `reason` 为 `vision_failed`。这些失败都同时写 `policy_failure_reason`。
 - **RUNNING**：等待识别结果，最长 `timeout_sec + 2 s`（2 s 为服务端自行超时后交付结果的宽限期）。
@@ -201,21 +211,24 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 ### XML 示例
 
-> **警告：抓取位尚未在真机上验证，不要直接送去运动。** 驱动的 `SolveIk` 走 SDK 算法库（`rm_algo_*`），使用控制器当前工具 `tcpgrip`；TCP 长度（`l` 已按 URDF 改为 0.212 m，`m`/`r` 仍是 0.25 m）、夹爪几何（`gripper` 节）和闭合轴都还没有在真机上核对。核对之前（切到 `tcpgrip` 后用 `get_current_pose` 与算法库正解对比，量实际开口/指深，确认夹爪闭合方向是 TCP Y），`prepare_joint_degrees` / `grasp_joint_degrees` 不得接到会运动的 `MoveJ`；下面的示例只说明端口如何连接。
+> **警告：只有 `l` 臂在真机上抓成功过一次（2026-12-09 SJD，手动按过渡位 → 准备位 → 直线下到抓取位执行）。** `m`/`r` 的 TCP 长度（仍是 0.25 m）和夹爪几何还没核对；行为树里还没有 MoveL 叶子，下面的示例只说明端口如何连接，不要直接用于运动。
 >
 > 另外，示例在 `dry_run=true` 下会失败：`DetectPose6dTarget` 演练时只把输出写成空串，`MoveJ` 无法解析空的 `joint_degrees`，于是返回 FAILURE。演练只能单独运行识别叶子。
 
 ```xml
 <Sequence name="pose6d_pick_prepare">
-  <DetectPose6dTarget arm_id="r" dry_run="{dry_run}" timeout_sec="60"
+  <DetectPose6dTarget arm_id="l" dry_run="{dry_run}" timeout_sec="60"
+                      transit_joint_degrees="{grasp_transit_joints}"
                       prepare_joint_degrees="{grasp_prepare_joints}"
                       grasp_pose="{grasp_pose}" grasp_width_m="{grasp_width}"/>
-  <MoveJ arm_id="r" dry_run="{dry_run}" joint_degrees="{grasp_prepare_joints}"
+  <MoveJ arm_id="l" dry_run="{dry_run}" joint_degrees="{grasp_transit_joints}"
+         velocity_percent="10" timeout_sec="30"/>
+  <MoveJ arm_id="l" dry_run="{dry_run}" joint_degrees="{grasp_prepare_joints}"
          velocity_percent="10" timeout_sec="30"/>
 </Sequence>
 ```
 
-`MoveJ` 到准备位走的是关节空间，路径不保证是直线；从准备位沿接近方向直线下到抓取位需要以后的 MoveL 叶子，本次不提供。
+必须先到过渡位再到准备位：服务端只检查了「采集位 → 过渡位 → 准备位 → 抓取位」这一条路径，直接 `MoveJ` 到准备位的路径没检查过（2026-12-09 的碰撞就是这样发生的）。从准备位到抓取位应走直线（MoveL，TCP 为 `tcpgrip`）；关节空间插值会偏离直线约 2–3 cm。行为树还没有 MoveL 叶子，本次不提供。
 
 ## 配置
 
@@ -228,6 +241,24 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 **`profiles`**：腕部相机 profile。每个 profile 包含 RGB/深度话题名称、坐标系名称、关节话题、`flange_frame`（法兰坐标系）、`calibration`（`camera_extrinsics.yaml` 中的 calibration key）和 `workspace_m`。
 
 `workspace_m` 是该臂的工作区 AABB，`[[xmin,ymin,zmin],[xmax,ymax,zmax]]`，在该 profile 的 `base_frame` 下，单位 m，必填。准备位 TCP 和张开的夹爪本体（半径 = `max_opening_m / 2 + finger_thickness_m`，再加 `collision_margin_m`）都必须在盒内，否则该抓取位以 `PREPARE_WORKSPACE_INVALID` 淘汰。左右臂的传送带在各自基座系的两侧（右臂在 −y，左臂在 +y），所以每臂一个盒子：右臂向 −y 放宽到 −0.33，左臂向 +y 放宽到 +0.35，两臂 z 下界都是 −0.21（插头中心约在 z −0.18 至 −0.19）。这些值由 2026-12-08 SJD 实测识别结果推出，尚未用 TCP 实际点测传送带四角，现场改动前应先点测。旧的全局 `grasp_target.workspace_m` 已删除；配置（包括 `pose6d_perception.local.yaml`）里仍有它时节点拒绝启动，以免它被静默忽略。
+
+### 运动路径检查 (motion_plan)
+
+**`motion_plan`**：识别返回的不只是准备位和抓取位，而是一条检查过的路径：
+
+```text
+采集位 --MoveJ--> 过渡位 --MoveJ--> 准备位 --MoveL--> 抓取位
+```
+
+2026-12-09 SJD 上 `l` 臂从采集位直接 `MoveJ` 到准备位，腕部相机撞上了停着的 `r` 臂夹爪：之前的筛选只看深度图里的夹爪通道，不看其他机械臂和整条摆动路径。现在每个候选在接受前都要通过下面三步，不通过就淘汰并继续检查下一个候选：
+
+1. **直线接近**：在准备位到抓取位的直线上取 `approach_steps` 个点，逐点 `/solve_ik`，每点的种子是上一点的解。相邻两解任一关节变化超过 `approach_max_joint_step_deg` 视为换了 IK 分支（`APPROACH_BRANCH_JUMP`）；无解为 `APPROACH_IK_UNREACHABLE`；准备位与抓取位姿态不同为 `APPROACH_NOT_LINEAR`。链的终点作为返回的 `grasp_joint_degrees`，所以抓取位与准备位在同一分支上。
+2. **过渡位**：准备位 TCP 沿 BASE +z 抬高 `transit_lift_m`（0.15 m），种子为准备位解；无解为 `TRANSIT_IK_UNREACHABLE`。从采集位到过渡位的大幅摆动因此发生在工作面上方。
+3. **机械臂间隙**：沿「采集位 → 过渡位 → 准备位 → 接近链」的关节插值（每个关节每步不超过 `path_step_deg`），用 `dh` 正解出本臂的胶囊体（底座、大臂、小臂、腕部、夹爪到指尖 0.242 m、腕部相机球），与其他臂的胶囊体求最小距离。其他臂用节点订阅的 `/<arm>/joint_states`（不超过 `maximum_arm_state_age_sec`）；没有关节状态的臂（如断电的 `m`）当作基座上的立柱（`unknown_arm_column`）。间隙小于 `minimum_clearance_m` 淘汰为 `ARM_PATH_COLLISION`，消息写明哪个部件碰到哪只臂的哪个部件，例如「路径上腕部相机碰到 r 臂夹爪」。
+
+臂的基座位姿取 `layout_file`（`three_robots.yaml`）。该文件的 `pedestal` 底座块是绘图用的近似值，SJD 上成功的那次抓取里腕部相机在它里面，所以默认 `check_pedestal: false`。从调试包重放的识别没有其他臂的关节状态，不做这项检查，结果里 `motion_checked=false`，`message` 结尾写 `arm path NOT checked`。
+
+胶囊半径刻意偏粗（几厘米），`minimum_clearance_m` 是额外余量。这项检查只针对机械臂之间；带面、料箱和物体仍由夹爪通道和指尖检查负责。
 
 **`capture`**：采集帧准入条件：RGB-D 时间差（`maximum_pair_skew_sec`）、帧龄（`maximum_capture_age_sec`）、关节静止时间（`settle_sec`）、关节速度上限（`maximum_joint_velocity_rad_sec`）。
 

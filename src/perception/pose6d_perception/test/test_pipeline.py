@@ -495,3 +495,50 @@ def test_highest_object_wins_then_travel():
     high = ({"instance_id": "b"}, {"object_top_z_base_m": .45, "contact_z_base_m": .1, "joint_travel_score_deg": 50.0})
     disc = ({"instance_id": "c"}, {"contact_z_base_m": .44, "joint_travel_score_deg": 0.0})
     assert select_across_instances([low, high, disc])[0]["instance_id"] == "b"
+
+
+def motion_settings(value=None, **overrides):
+    from test_arm_clearance import LAYOUT, config as motion_config
+    value = value or settings()
+    value.motion_plan = {**motion_config(**overrides), "layout": LAYOUT}
+    value.profile["arm"] = "l"
+    return value
+
+
+def motion_frame():
+    from test_arm_clearance import R_PARKED
+    value = frame()
+    value["arm_states"] = {"r": {"joint_degrees": R_PARKED, "age_sec": .1}}
+    return value
+
+
+def test_detect_returns_the_checked_transit_pose_and_clearance():
+    outcome = detect(motion_frame(), "plug", motion_settings(), FakeVision(), ik())
+    assert outcome.reason == "ok", outcome.message
+    assert outcome.motion_checked is True and outcome.arm_clearance_m > .02
+    assert np.isclose(outcome.transit_position_m[2], outcome.prepare_position_m[2] + .15)
+    assert outcome.transit_joint_degrees == [1, 2, 3, 4, 5, 6] and "via transit" in outcome.message
+
+
+def test_a_path_too_close_to_another_arm_rejects_the_candidate():
+    outcome = detect(motion_frame(), "plug", motion_settings(minimum_clearance_m=5.0), FakeVision(), ik())
+    assert outcome.reason == "no_candidate"
+    assert "路径上" in outcome.message and "碰到" in outcome.message
+
+
+def test_a_frame_without_arm_states_is_not_checked_and_says_so():
+    outcome = detect(frame(), "plug", motion_settings(), FakeVision(), ik())
+    assert outcome.reason == "ok" and outcome.motion_checked is False
+    assert outcome.transit_joint_degrees == [0.0] * 6 and "NOT checked" in outcome.message
+
+
+def test_table_screening_moves_past_a_grasp_whose_arm_path_collides(tmp_path):
+    trace = {}
+    frame_, vision = scene_frame()
+    frame_["arm_states"] = {}
+    value = motion_settings(table_settings(tmp_path), minimum_clearance_m=5.0)
+    outcome = detect(frame_, "plug", value, vision, ik(), trace=trace)
+    assert outcome.reason == "no_candidate"
+    stats = next(iter(trace["table"].values()))
+    assert any(key.startswith("ARM_PATH_COLLISION:") for key in stats["rejected_by"])
+    assert "碰到" in outcome.message

@@ -179,7 +179,7 @@ grasp_tables:
 # Target geometry handed to the screening functions (their motion_config).
 grasp_target:
   # Must be the controller's active tool for /solve_ik. tcpgrip is every arm's default tool: flange +Z
-  # 0.25 m, identity rotation (config/ros/realman_coordinates.yaml).
+  # (0.212 m on l, 0.25 m on m/r), identity rotation (config/ros/realman_coordinates.yaml).
   tool_name: tcpgrip
   T_grasp_tcp:
     xyz_m: [0, 0, 0]                   # the controller TCP is the grasp centre between the pads
@@ -189,6 +189,36 @@ grasp_target:
   collision_margin_m: 0.003
   cartesian_sample_step_m: 0.005
   angular_sample_step_rad: 0.05
+
+# The motion a detection returns: capture pose --MoveJ--> transit --MoveJ--> prepare --MoveL--> grasp. A
+# candidate is only accepted when this whole path clears the other arms. Added after the 2026-12-09 SJD collision,
+# where a MoveJ straight from the capture pose to a prepare pose swung arm l's wrist camera into arm r's parked
+# gripper (nothing looked at other arms). Needs every arm's /<arm>/joint_states; detections replayed from debug
+# bundles skip it (no arm states recorded).
+motion_plan:
+  enabled: true
+  transit_lift_m: 0.15               # transit = prepare TCP raised this far along BASE +z (IK seeded from prepare)
+  approach_steps: 8                  # IK solutions along the straight prepare -> grasp line, each seeded from the last
+  approach_max_joint_step_deg: 20.0  # larger joint change between two of them = IK branch switch, reject
+  minimum_clearance_m: 0.02          # between body capsules (on top of their radii)
+  path_step_deg: 2.0                 # checked poses along each MoveJ are at most this far apart in any joint
+  layout_file: ros/three_robots.yaml # arm base poses in world (relative to the config root)
+  check_pedestal: false              # that file's pedestal is a drawing approximation from realman_ts; on SJD the
+                                     # live 2026-12-09 grasp puts the wrist camera inside it
+  maximum_arm_state_age_sec: 1.0     # an arm with older or no joint states (powered off m) is an unknown column
+  unknown_arm_column: {radius_m: 0.10, height_m: 0.50}
+  # RM65 modified DH as the controllers report it (rm_get_DH_data); matches /<arm>/forward_kinematics.
+  dh:
+    a_m: [0.0, 0.0, 0.256, 0.0, 0.0, 0.0]
+    alpha_deg: [0, 90, 0, 90, -90, 90]
+    d_m: [0.2405, 0.0, 0.0, 0.21, 0.0, 0.144]
+    offset_deg: [0, 90, 90, 0, 0, 0]
+  # Body capsules (radius around the segment), coarse on purpose. base: joint 1 column, upper: shoulder-elbow,
+  # fore: elbow-wrist centre, wrist: wrist centre-flange.
+  link_radii_m: {base: 0.065, upper: 0.055, fore: 0.05, wrist: 0.045}
+  gripper: {length_m: 0.242, radius_m: 0.05}   # flange to fingertips (AG2F90-C URDF + 14 mm mount), open jaws
+  # Wrist camera: SJD left_wrist calibration puts the colour optical centre 98 mm off the flange axis.
+  camera: {flange_xyz_m: [0.098, -0.008, 0.028], radius_m: 0.05}
 
 ik:
   service_timeout_sec: 2.0

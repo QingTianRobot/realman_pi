@@ -1,8 +1,11 @@
 # One 6D pose detection for a parallel gripper: capture one wrist RGB-D frame, segment, estimate object
 # poses, turn the annotated contact regions into gripper grasps (jaws across the object's narrowest side
 # near the contact) and pick the highest reachable one. Nothing moves.
-# Poses are the gripper TCP (tool tcpgrip, flange +Z 0.25 m) in <arm>/base_link, metres, quaternion
-# order w,x,y,z (same as ExecuteMotion).
+# Poses are the gripper TCP (tool tcpgrip: the pad centre, flange +Z 0.212 m on l, 0.25 m on m/r) in
+# <arm>/base_link, metres, quaternion order w,x,y,z (same as ExecuteMotion).
+# When motion_checked is true the result is a checked path: MoveJ capture pose -> transit_joint_degrees ->
+# prepare_joint_degrees, then MoveL to the grasp pose (grasp_joint_degrees is the end of a seeded IK chain along
+# that line). Every pose on it keeps arm_clearance_m from the other arms (pose6d_perception.yaml motion_plan).
 string arm_id            # l, m or r; must match the configured camera profile's arm
 string object_id         # empty = default_object_id in config/ros/pose6d_perception.yaml
 float64 timeout_sec      # whole detection budget, > 0
@@ -21,9 +24,14 @@ float64[4] prepare_quaternion_wxyz
 float64[6] prepare_joint_degrees     # /solve_ik solution seeded from the capture-time joints
 float64[3] grasp_position_m          # gripper TCP at the grasp, grasp_depth_m below the contact surface
 float64[4] grasp_quaternion_wxyz
-float64[6] grasp_joint_degrees
+float64[6] grasp_joint_degrees       # same IK branch as prepare when motion_checked (approach is a MoveL)
 float64 object_width_m               # mesh width between the jaws within finger depth (opening needed)
 int32 candidate_count                # instances with a screened, reachable grasp candidate
 int32 instance_count                 # segmented instances with enough valid depth
+bool motion_checked                  # transit + approach + arm clearance were checked (false: do not move)
+float64[3] transit_position_m        # prepare TCP raised transit_lift_m along base +z
+float64[4] transit_quaternion_wxyz
+float64[6] transit_joint_degrees     # /solve_ik seeded from the prepare solution
+float64 arm_clearance_m              # smallest body-capsule gap to the other arms along the whole path
 ---
 string stage             # capture | segment | pose | screen | select

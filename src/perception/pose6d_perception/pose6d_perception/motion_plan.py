@@ -1,0 +1,104 @@
+"""The motion a detection hands back, checked before a candidate is accepted.
+
+Execution order (all in the arm's BASE frame, tool tcpgrip):
+  capture pose --MoveJ--> transit --MoveJ--> prepare --MoveL--> grasp
+
+* transit: the prepare TCP raised ``transit_lift_m`` along BASE +z, IK seeded from the prepare solution, so the
+  long swing from the capture pose happens high above the work surface;
+* approach: ``approach_steps`` IK solutions along the straight prepare -> grasp line, each seeded from the
+  previous one. The chain proves a MoveL stays on one IK branch (no joint jumps over
+  ``approach_max_joint_step_deg``) and its last solution becomes the returned grasp joints;
+* clearance: ``arm_clearance.path_clearance`` over the whole joint path against the other arms.
+
+A candidate that fails any step is rejected with a reason and screening moves on to the next one.
+"""
+
+import math
+
+import numpy as np
+
+from .arm_clearance import path_clearance, straight_line_deviation
+from .frames import to_pose
+from .geometry import rigid
+
+
+def _rotation_angle_deg(Ra, Rb) -> float:
+    cosine = (np.trace(Ra.T @ Rb) - 1.0) / 2.0
+    return math.degrees(math.acos(min(1.0, max(-1.0, cosine))))
+
+
+class MotionPlanner:
+    def __init__(self, config, scene, ik_port, T_base_camera, T_flange_tcp, start_joint_degrees, joint_limits_degrees):
+        self.config = config
+        self.scene = scene
+        self.ik_port = ik_port
+        self.T_base_camera = rigid(T_base_camera)
+        self.T_flange_tcp = rigid(T_flange_tcp)
+        self.tool_length_m = float(self.T_flange_tcp[2, 3])
+        self.start = [float(v) for v in start_joint_degrees]
+        self.minimum, self.maximum = ([float(v) for v in limits] for limits in joint_limits_degrees)
+
+    def _solve(self, T_base_tcp, seed):
+        T_camera_tcp = np.linalg.inv(self.T_base_camera) @ T_base_tcp
+        return self.ik_port.solve_preferred(self.T_base_camera, T_camera_tcp, self.T_flange_tcp, list(seed),
+                                            self.minimum, self.maximum, [1.0] * 6)
+
+    @staticmethod
+    def _failure(result):
+        """None when solved; otherwise (reason, details) for an unchecked or unreachable solution."""
+        if result.get("checked") is not True or type(result.get("reachable")) is not bool:
+            return "GRASP_CHECK_UNAVAILABLE", {"check_errors": [result.get("reason") or "IK_UNAVAILABLE"]}
+        if result["reachable"] is not True:
+            return None, {"ik_reason": result.get("reason")}
+        return False
+
+    def plan(self, T_camera_prepare_tcp, T_camera_grasp_tcp, prepare_joint_degrees):
+        """(plan, None, {}) or (None, reason, details)."""
+        config = self.config
+        prepare = rigid(self.T_base_camera @ rigid(T_camera_prepare_tcp))
+        grasp = rigid(self.T_base_camera @ rigid(T_camera_grasp_tcp))
+        if _rotation_angle_deg(prepare[:3, :3], grasp[:3, :3]) > 1.0:
+            return None, "APPROACH_NOT_LINEAR", {}
+
+        chain = [[float(v) for v in prepare_joint_degrees]]
+        for k in range(1, config["approach_steps"] + 1):
+            target = grasp.copy()
+            target[:3, 3] = prepare[:3, 3] + (grasp[:3, 3] - prepare[:3, 3]) * k / config["approach_steps"]
+            result = self._solve(target, chain[-1])
+            failure = self._failure(result)
+            if failure is not False:
+                reason, details = failure
+                return None, reason or "APPROACH_IK_UNREACHABLE", {**details, "approach_step": k}
+            joints = [float(v) for v in result["joint_solution_degrees"]]
+            jump = float(np.max(np.abs(np.subtract(joints, chain[-1]))))
+            if jump > config["approach_max_joint_step_deg"]:
+                return None, "APPROACH_BRANCH_JUMP", {"approach_step": k, "joint_jump_deg": jump}
+            chain.append(joints)
+
+        transit_pose = prepare.copy()
+        transit_pose[2, 3] += config["transit_lift_m"]
+        result = self._solve(transit_pose, chain[0])
+        failure = self._failure(result)
+        if failure is not False:
+            reason, details = failure
+            return None, reason or "TRANSIT_IK_UNREACHABLE", details
+        transit = [float(v) for v in result["joint_solution_degrees"]]
+
+        clearance = path_clearance(self.scene, [self.start, transit] + chain, config)
+        details = {"arm_clearance_m": clearance["clearance_m"], "own_part": clearance["own_part"],
+                   "obstacle": clearance["obstacle"], "segment": clearance["segment"],
+                   "at_joint_degrees": clearance["joint_degrees"]}
+        if not clearance["clearance_m"] >= config["minimum_clearance_m"]:
+            return None, "ARM_PATH_COLLISION", details
+        position, quaternion = to_pose(transit_pose)
+        return {
+            "transit_joint_degrees": transit,
+            "transit_position_m": [float(v) for v in position],
+            "transit_quaternion_wxyz": [float(v) for v in quaternion],
+            "approach_joint_degrees": chain,
+            "grasp_joint_degrees": chain[-1],
+            "movej_approach_deviation_m": straight_line_deviation(chain[0], chain[-1], self.tool_length_m,
+                                                                  config["dh"]),
+            "checked_poses": clearance["checked_poses"],
+            **details,
+        }, None, {}

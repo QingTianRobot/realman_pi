@@ -29,7 +29,7 @@ def write_models(root: Path):
 def config_tree(tmp_path, *, calibration=None, mutate=None):
     root = tmp_path / "config"
     (root / "ros").mkdir(parents=True)
-    for name in ("pose6d_perception.yaml", "realman_coordinates.yaml"):
+    for name in ("pose6d_perception.yaml", "realman_coordinates.yaml", "three_robots.yaml"):
         (root / "ros" / name).write_text((REPO_CONFIG / "ros" / name).read_text())
     extrinsics = yaml.safe_load((REPO_CONFIG / "ros/camera_extrinsics.yaml").read_text())
     # A robot host keeps its real calibration in this file; start every test from none.

@@ -1,6 +1,23 @@
 """Pick the gripper target from screened WAPR batch results (no cooldown, no agitation)."""
 
 PART_TEXTS = {"finger": "手指", "palm": "掌部", "wrist": "腕部", "support": "指尖"}
+ARM_PART_TEXTS = {"base": "底座", "upper": "大臂", "fore": "小臂", "wrist": "腕部", "gripper": "夹爪", "camera": "腕部相机",
+                  "column": "立柱（无关节状态）"}
+MOTION_TEXTS = {"APPROACH_IK_UNREACHABLE": "直线接近路径 IK 无解", "APPROACH_BRANCH_JUMP": "直线接近时 IK 换解（关节跳变）",
+                "APPROACH_NOT_LINEAR": "准备位与抓取位姿态不同，无法直线接近", "TRANSIT_IK_UNREACHABLE": "过渡位 IK 无解"}
+
+
+def arm_collision_text(own_part, obstacle, clearance=None):
+    """'腕部相机碰到 r 臂夹爪（-23 mm）' for an ARM_PATH_COLLISION."""
+    arm, _, part = (obstacle or "").partition(".")
+    if arm == "pedestal" or obstacle == "pedestal":
+        target = "底座台面"
+    else:
+        target = f"{arm} 臂{ARM_PART_TEXTS.get(part, part)}"
+    gap = f"（间隙 {clearance * 1000:.0f} mm）" if type(clearance) in (int, float) else ""
+    return f"路径上{ARM_PART_TEXTS.get(own_part, own_part or '?')}碰到{target}{gap}"
+
+
 WALL_TEXTS = {"floor": "箱底", "wall_x_neg": "x− 箱壁", "wall_x_pos": "x+ 箱壁", "wall_y_neg": "y− 箱壁",
               "wall_y_pos": "y+ 箱壁", "prepare_outside_bin": "准备位不在箱口内"}
 
@@ -64,6 +81,11 @@ def batch_rejection_summary(results):
                     reason = f"夹爪接近通道碰撞（{collision.get('reason') or '检测到障碍物'}）"
             elif reason_code == "DEPTH_MISSING_OR_OCCLUDED":
                 reason = "夹爪路径深度缺失或被遮挡"
+            elif reason_code == "ARM_PATH_COLLISION":
+                reason = arm_collision_text(rejection.get("own_part"), rejection.get("obstacle"),
+                                            rejection.get("arm_clearance_m"))
+            elif reason_code in MOTION_TEXTS:
+                reason = MOTION_TEXTS[reason_code]
             elif reason_code == "BIN_COLLISION":
                 wall = rejection.get("wall")
                 reason = f"与料箱碰撞（{WALL_TEXTS.get(wall, wall or '未知')}）"
@@ -118,6 +140,11 @@ def batch_rejection_summary(results):
                         return f"夹爪{PART_TEXTS.get(detail, detail)}碰撞"
                     if code == "BIN_COLLISION":
                         return f"料箱碰撞（{WALL_TEXTS.get(detail, detail)}）"
+                    if code == "ARM_PATH_COLLISION":
+                        own, _, obstacle = detail.partition("~")
+                        return arm_collision_text(own, obstacle)
+                    if code in MOTION_TEXTS:
+                        return MOTION_TEXTS[code]
                     return texts.get(key, key)
 
                 counts = "，".join(f"{text(key)} {value}"

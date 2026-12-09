@@ -32,7 +32,9 @@ struct Fixture {
                           {"timeout_sec", timeout}};
     result.port_remap = {{"prepare_pose", "prepare_pose"}, {"prepare_joint_degrees", "prepare_joints"},
                          {"grasp_pose", "grasp_pose"}, {"grasp_joint_degrees", "grasp_joints"},
-                         {"grasp_width_m", "grasp_width"}, {"reason", "detect_reason"}};
+                         {"grasp_width_m", "grasp_width"}, {"reason", "detect_reason"},
+                         {"transit_pose", "transit_pose"}, {"transit_joint_degrees", "transit_joints"},
+                         {"arm_clearance_m", "arm_clearance"}};
     return result;
   }
   std::string read(const std::string& key) { return blackboard->get<std::string>(key).value_or("<unset>"); }
@@ -188,6 +190,14 @@ int main(int argc, char** argv) {
             result->grasp_quaternion_wxyz = {0, 1, 0, 0};
             result->grasp_joint_degrees = {6, 5, 4, 3, 2, 1};
             result->object_width_m = 0.031;
+            // mode 5: a target pose6d did not check (motion_plan disabled).
+            result->motion_checked = state.mode != 5;
+            if (result->motion_checked) {
+              result->transit_position_m = {0.1, 0.2, 0.45};
+              result->transit_quaternion_wxyz = {1, 0, 0, 0};
+              result->transit_joint_degrees = {1, 1, 1, 1, 1, 1};
+              result->arm_clearance_m = 0.05;
+            }
           }
           state.busy = false;
           handle->succeed(result);
@@ -205,7 +215,44 @@ int main(int argc, char** argv) {
     assert(f.read("grasp_pose") == "0.1,0.2,0.25,0,1,0,0");
     assert(f.read("grasp_joints") == "6,5,4,3,2,1");
     assert(f.read("grasp_width") == "0.031");
+    assert(f.read("transit_pose") == "0.1,0.2,0.45,1,0,0,0");
+    assert(f.read("transit_joints") == "1,1,1,1,1,1");
+    assert(f.read("arm_clearance") == "0.05");
     assert(f.read("detect_reason") == "ok");
+  }
+
+  // ok without the arm-clearance check: FAILURE motion_unchecked by default, nothing written.
+  {
+    Fixture f;
+    state.mode = 5;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    Node node("unchecked", f.config(ros_node.get(), false));
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(f.read("detect_reason") == "motion_unchecked");
+    assert(f.read("grasp_joints").empty() && f.read("transit_joints").empty());
+    assert(f.read(realman_bt::kPolicyFailureReasonKey).find("motion_unchecked") != std::string::npos);
+  }
+
+  // require_motion_check=false accepts it, with empty transit outputs.
+  {
+    Fixture f;
+    state.mode = 5;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    auto config = f.config(ros_node.get(), false);
+    config.port_values["require_motion_check"] = "false";
+    Node node("unchecked_allowed", config);
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::SUCCESS);
+    assert(f.read("grasp_joints") == "6,5,4,3,2,1" && f.read("transit_joints").empty());
+  }
+
+  // A non-boolean require_motion_check is a port error.
+  {
+    Fixture f;
+    auto config = f.config(ros_node.get(), true);
+    config.port_values["require_motion_check"] = "maybe";
+    Node node("bad_check", config);
+    assert(node.executeTick() == bt_core::NodeStatus::FAILURE);
+    assert(node.failureReason().find("require_motion_check") != std::string::npos);
   }
 
   // no_candidate: FAILURE, outputs cleared even though a previous run had filled them.

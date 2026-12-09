@@ -270,12 +270,12 @@ export const nodeDocs: Record<string, NodeDoc> = {
   },
   DetectPose6dTarget: {
     category: "action",
-    summary: "调用 6D 位姿识别（/pose6d_perception/detect_grasp_target）：采集一帧腕部 RGB-D，YOLO+SAM2 分割，WAPR 估计位姿，把标注接触区变成二指夹爪抓取位（闭合方向取物体窄边、开口检查、下压角、工作区、夹爪接近通道碰撞、IK），选 BASE 系接触点最高的目标。TCP 为 tcpgrip（法兰 +Z 0.25 m）。不运动。",
-    success: "reason=ok，把准备位/抓取位的位姿、关节角和物体宽度写到黑板",
-    failure: "no_object / no_candidate：场景里没有可抓的目标（正常结束循环，不写 policy_failure_reason）；服务端以其他 reason 成功返回（tool_mismatch、capture_failed、calibration_unavailable、ik_unavailable 等）时 reason 端口照写该 reason；服务不在、超时或 goal 未以 SUCCEEDED 结束时 reason 为 vision_failed；这些失败都会写 policy_failure_reason",
+    summary: "调用 6D 位姿识别（/pose6d_perception/detect_grasp_target）：采集一帧腕部 RGB-D，YOLO+SAM2 分割，WAPR 估计位姿，把标注接触区变成二指夹爪抓取位（闭合方向取物体窄边、开口检查、下压角、工作区、夹爪接近通道碰撞、IK），选 BASE 系接触点最高的目标，并检查「采集位 → 过渡位 → 准备位 → 直线抓取位」整条路径与其他机械臂的间隙。TCP 为 tcpgrip（两指中心；l 臂法兰 +Z 0.212 m，m/r 0.25 m）。不运动。",
+    success: "reason=ok，把过渡位/准备位/抓取位的位姿、关节角、物体宽度和机械臂间隙写到黑板",
+    failure: "motion_unchecked：服务端没做路径检查且 require_motion_check=true；no_object / no_candidate：场景里没有可抓的目标（正常结束循环，不写 policy_failure_reason）；服务端以其他 reason 成功返回（tool_mismatch、capture_failed、calibration_unavailable、ik_unavailable 等）时 reason 端口照写该 reason；服务不在、超时或 goal 未以 SUCCEEDED 结束时 reason 为 vision_failed；这些失败都会写 policy_failure_reason",
     running: "等待识别结果（不超过 timeout_sec + 2 s）",
     halt: "取消识别 goal，不等结果",
-    blackboard: "prepare_pose / grasp_pose 为 x,y,z,qw,qx,qy,qz；prepare_joint_degrees / grasp_joint_degrees 可直接接 MoveJ joint_degrees；grasp_width_m 为两指间物体宽度（m）；每次运行开头先清空",
+    blackboard: "transit_pose / prepare_pose / grasp_pose 为 x,y,z,qw,qx,qy,qz；transit_joint_degrees / prepare_joint_degrees / grasp_joint_degrees 可直接接 MoveJ joint_degrees（先过渡位再准备位）；arm_clearance_m 为路径上与其他臂的最小间隙（m）；grasp_width_m 为两指间物体宽度（m）；每次运行开头先清空",
     page: "./pose6d-perception#行为树叶子-detectpose6dtarget",
   },
   WhileGraspHeld: {

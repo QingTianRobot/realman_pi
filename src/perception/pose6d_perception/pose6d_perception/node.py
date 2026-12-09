@@ -2,6 +2,7 @@
 
 from collections import deque
 import json
+import math
 import os
 from pathlib import Path
 import threading
@@ -76,6 +77,14 @@ class Pose6dPerceptionNode(Node):
                                      lambda message, channel=channel: self._coordinates(channel, message), latched,
                                      callback_group=sensors)
             channel.ik_client = self.create_client(SolveIk, f"/{channel.arm}/solve_ik", callback_group=self.service_group)
+        # Every layout arm's joints, for the motion_plan clearance check against the other arms.
+        self.arm_joints = {}               # arm -> (JointState, time.monotonic() at receipt)
+        self.arm_joints_lock = threading.Lock()
+        plan = self.settings.motion_plan
+        for arm in sorted((plan or {}).get("layout", {}).get("robots", {})) if plan and plan["enabled"] else ():
+            self.create_subscription(JointState, f"/{arm}/joint_states",
+                                     lambda message, arm=arm: self._arm_joints(arm, message),
+                                     qos_profile_sensor_data, callback_group=sensors)
         self._goal_channel = None         # the ArmChannel of the executing goal
         # Per-goal state: set in _run, cleared in _run's finally, used by _solve.
         # Only valid while a goal is executing (self.busy is held).
@@ -105,6 +114,23 @@ class Pose6dPerceptionNode(Node):
     def _receive(self, channel, name, message):
         with channel.inputs_lock:
             channel.inputs[name].append(message)
+
+    def _arm_joints(self, arm, message):
+        with self.arm_joints_lock:
+            self.arm_joints[arm] = (message, time.monotonic())
+
+    def _arm_states(self, own_arm):
+        """{arm: {"joint_degrees", "age_sec"}} of the other arms; an arm never heard from is left out."""
+        now = time.monotonic()
+        with self.arm_joints_lock:
+            latest = dict(self.arm_joints)
+        states = {}
+        for arm, (message, received) in latest.items():
+            positions = list(message.position)[:6]
+            if arm == own_arm or len(positions) != 6 or not all(math.isfinite(v) for v in positions):
+                continue
+            states[arm] = {"joint_degrees": [math.degrees(v) for v in positions], "age_sec": now - received}
+        return states
 
     def _coordinates(self, channel, message):
         try:
@@ -286,6 +312,9 @@ class Pose6dPerceptionNode(Node):
                                           check_cancel)
                 except TimeoutError as error:
                     return DetectionOutcome("capture_failed", f"capture failed: {error}")
+                plan = channel.settings.motion_plan
+                if plan is not None and plan["enabled"]:
+                    frame["arm_states"] = self._arm_states(channel.arm)
                 return detect(frame, goal.object_id, channel.settings, self.vision, DriverIkPort(self._solve),
                               on_stage=stage, check_cancel=check_cancel, deadline=deadline, trace=trace,
                               tool_problem=self._tool_problem)

@@ -1,5 +1,6 @@
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -338,8 +339,6 @@ def test_a_draft_generated_at_another_scale_is_stale_and_cannot_be_enabled(tmp_p
     with pytest.raises(ModelError) as error:
         s.enable("cube")
     assert error.value.status == 409 and "单位" in error.value.message
-
-from pathlib import Path
 
 REPO_YAML = Path(__file__).resolve().parents[4] / "config/ros/pose6d_perception.yaml"
 TOP = {"p": [.02, 0, 0], "q": [-.02, 0, 0], "approach": [0, 0, -1]}

@@ -122,3 +122,106 @@ test("pose6d.html links to the object models page instead of embedding it", asyn
   await expect(page.locator("#models-panel")).toBeVisible();
   await expect(page.locator('.topbar a[href="/pose6d.html"]')).toBeVisible();
 });
+
+const MANUAL_ROW = { index: 0, T_O_G: IDENTITY, width_m: 0.04, score: 1, entry_depth_m: 0, pad_offset_m: 0, stage: "manual", excluded: false, source_id: "m-0000abcd" };
+const AUTO_ROW = { index: 0, T_O_G: IDENTITY, width_m: 0.04, score: 0.9, entry_depth_m: 0, pad_offset_m: 0, stage: "antipodal", excluded: false, source_id: "" };
+
+async function cubeWithDraft(page: any, tableRows: () => any[], edits: { annotations: () => any[]; excluded: () => any[] }) {
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models", (route: any) => route.fulfill({ json: {
+    root: "/models", pose_server_models: ["cube"], models: [summary({ mesh_scale_to_m: 1, draft: { passing: 1, rejected: 0, stale: false }, manual: edits.annotations().length, excluded: edits.excluded().length })] } }));
+  await page.route("**/api/pose6d/models/cube/mesh.obj", (route: any) => route.fulfill({ body: CUBE_OBJ, contentType: "text/plain" }));
+  await page.route("**/api/pose6d/models/cube/table?**", (route: any) => route.fulfill({ json: {
+    which: "draft", mesh_scale_to_m: 1, rejected_by: {}, meta: {}, grasps: tableRows() } }));
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/manual" , async (route: any) => route.request().method() === "GET"
+    ? route.fulfill({ json: { annotations: edits.annotations(), stale: false } }) : route.fallback());
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/excluded", async (route: any) => route.request().method() === "GET"
+    ? route.fulfill({ json: { excluded: edits.excluded() } }) : route.fallback());
+}
+
+async function clickCanvas(page: any, dx = 0, dy = 0) {
+  const box = (await page.locator("#preview-canvas").boundingBox())!;
+  await page.mouse.click(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy);
+}
+
+test("clicking two surface points previews a manual grasp and saves it", async ({ page }) => {
+  const annotations: any[] = [];
+  let previewBody: any;
+  let saved = false;
+  await cubeWithDraft(page, () => saved ? [MANUAL_ROW, { ...AUTO_ROW, index: 1 }] : [AUTO_ROW], { annotations: () => annotations, excluded: () => [] });
+  await page.route("**/api/pose6d/models/cube/manual/preview", (route) => {
+    previewBody = route.request().postDataJSON();
+    return route.fulfill({ json: { feasible: true, reason: "", reason_text: "",
+      primary: { T_O_G: IDENTITY, width_m: 0.04, pad_offset_m: 0, feasible: true, reason: "", reason_text: "" }, neighbours: [] } });
+  });
+  await page.route((url) => url.pathname === "/api/pose6d/models/cube/manual", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    saved = true;
+    annotations.push({ id: "m-0000abcd", created_at: "2026-12-09T00:00:00+00:00", rows: 2 });
+    return route.fulfill({ json: { annotation: annotations[0], annotations, stale: false, counts: { manual: 2 } } });
+  });
+
+  await page.goto("pose6d-models.html");
+  await page.locator("#models tbody tr").first().getByRole("button", { name: "人工标注" }).click();
+  await expect(page.locator("#annotate-bar")).toBeVisible();
+  await expect(page.locator("#annotate-step")).toContainText("第一个");
+  await clickCanvas(page);
+  await expect(page.locator("#annotate-step")).toContainText("第二个");
+  await clickCanvas(page, 20, 12);
+  await expect(page.locator("#annotate-result")).toContainText("可行");
+  const { p, q, approach } = previewBody;
+  const axis = p.map((v: number, i: number) => v - q[i]);
+  const dot = axis.reduce((sum: number, v: number, i: number) => sum + v * approach[i], 0);
+  expect(Math.abs(dot)).toBeLessThan(1e-6);
+  expect(Math.hypot(...approach)).toBeCloseTo(1, 6);
+
+  await page.locator("#annotate-angle").fill("30");
+  await expect.poll(() => previewBody.approach).not.toEqual(approach);
+
+  await page.locator("#annotate-save").click();
+  await expect.poll(() => saved).toBe(true);
+  await expect(page.locator("#edit-summary")).toContainText("人工标注 1");
+  await expect(page.locator("#annotate-step")).toContainText("第一个");
+});
+
+test("selecting a grasp deletes it, undo restores it, and a manual row offers deleting its annotation", async ({ page }) => {
+  const excluded: any[] = [];
+  const deletes: string[] = [];
+  let excludeBody: any;
+  await cubeWithDraft(page, () => excluded.length ? [{ ...MANUAL_ROW, excluded: true }] : [MANUAL_ROW], { annotations: () => [{ id: "m-0000abcd" }], excluded: () => excluded });
+  await page.route((url) => url.pathname === "/api/pose6d/models/cube/excluded", (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    excludeBody = route.request().postDataJSON();
+    excluded.push({ id: "x-0000abcd", stage: "manual" });
+    return route.fulfill({ json: { added: ["x-0000abcd"], excluded, counts: {} } });
+  });
+  await page.route("**/api/pose6d/models/cube/excluded/x-0000abcd", (route) => {
+    deletes.push(route.request().method());
+    excluded.length = 0;
+    return route.fulfill({ json: { excluded: [], counts: {} } });
+  });
+
+  await page.goto("pose6d-models.html");
+  await page.locator("#models tbody tr").first().getByRole("button", { name: "预览草稿" }).click();
+  await expect(page.locator("#model-preview")).toBeVisible();
+  await clickCanvas(page);
+  await expect(page.locator("#selection-info")).toContainText("#0");
+  await expect(page.locator("#selection-info")).toContainText("人工");
+  await expect(page.locator("#annotation-delete")).toBeVisible();
+  await page.locator("#exclude-selected").click();
+  await expect.poll(() => excludeBody).toEqual({ grasp_indices: [0] });
+  await expect(page.locator("#edit-summary")).toContainText("已删除 1");
+  await page.locator("#exclude-undo").click();
+  await expect.poll(() => deletes).toEqual(["DELETE"]);
+  await expect(page.locator("#edit-summary")).toContainText("已删除 0");
+});
+
+test("the enabled table preview has no editing controls", async ({ page }) => {
+  await cubeWithDraft(page, () => [AUTO_ROW], { annotations: () => [], excluded: () => [] });
+  await page.route((url) => url.pathname === "/api/pose6d/models", (route) => route.fulfill({ json: {
+    root: "/models", pose_server_models: null, models: [summary({ mesh_scale_to_m: 1, enabled: { passing: 1, rejected: 0, stale: false } })] } }));
+  await page.goto("pose6d-models.html");
+  await page.locator("#models tbody tr").first().getByRole("button", { name: "预览启用" }).click();
+  await expect(page.locator("#model-preview")).toBeVisible();
+  await expect(page.locator("#edit-bar")).toBeHidden();
+  await expect(page.locator("#edit-lists")).toBeHidden();
+});

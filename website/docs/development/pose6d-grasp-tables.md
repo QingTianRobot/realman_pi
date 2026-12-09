@@ -107,7 +107,7 @@ WAPR 列显示该 ID 是否已被 WAPR 位姿服务器识别（每 30 s 探测�
 
 ### G 系约定
 
-抓取系 G：**+y** 为闭合方向（指向接触点 0）、**+z** 为接近方向（指尖朝 +z）、原点在两指腹接触中点。`tcpgrip` 的 TCP 位于法兰 +Z 轴 0.25 m 处，`T_grasp_tcp` 恒等（参见 `config/ros/pose6d_perception.yaml`），因此 `T_B_TCP = T_B_C · T_C_O · T_O_G`。
+抓取系 G：**+y** 为闭合方向（指向接触点 0）、**+z** 为接近方向（指尖朝 +z）、原点在两指腹接触中点。`tcpgrip` 的 TCP 应位于指垫中心（`l` 臂为法兰 +Z 0.212 m，见 `config/ros/realman_coordinates.yaml`），`T_grasp_tcp` 恒等（参见 `config/ros/pose6d_perception.yaml`），因此 `T_B_TCP = T_B_C · T_C_O · T_O_G`。
 
 ### 加载器与更新方式
 

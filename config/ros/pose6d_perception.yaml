@@ -150,7 +150,7 @@ gripper:
   finger_thickness_m: 0.012
   clearance_m: 0.005                   # per side, added to the object width before comparing
   closing_axis: y                      # TCP axis the jaws close along: x or y
-  # Parts behind the flange in the TCP frame (tcpgrip is 0.25 m in front of the flange). Conservative
+  # Parts behind the flange in the TCP frame (tcpgrip: 0.212 m in front of the flange on l, 0.25 m on m/r). Conservative
   # estimate covering RM65 link 6 and the wrist camera bracket on either side; re-measure on the robot.
   wrist_boxes:
     - {name: wrist, center_m: [0.0, 0.0, -0.28], size_m: [0.17, 0.17, 0.08]}

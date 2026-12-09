@@ -22,8 +22,10 @@ robots:
         ros_frame_id: l/tool/tcpgrip
         pose:
           # Tool origin in metres; Euler angles are intentionally not authoritative.
-          # Gripper grasp centre: flange (RealMan end pose) +Z 0.25 m. Every grasp task uses this TCP.
-          xyz_m: [0.0, 0.0, 0.250]
+          # Gripper pad centre: flange (RealMan end pose) +Z 0.212 m = 14 mm mount + 198 mm pad centre in the
+          # AG2F90-C URDF (pads 168-228 mm, fingertips at flange +0.242 m). 0.25 m sat past the fingertips, so the
+          # first real pose6d grasp (2026-12-09) closed ~38 mm above the plug. m and r still use 0.25 m.
+          xyz_m: [0.0, 0.0, 0.212]
           # Unit quaternion in w, x, y, z order; loader normalizes valid input.
           quaternion_wxyz: [1.0, 0.0, 0.0, 0.0]
         # Payload mass in kilograms and centre of mass in metres from tool origin.

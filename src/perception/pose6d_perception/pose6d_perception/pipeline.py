@@ -132,7 +132,11 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
     ``trace`` (a dict, optional) receives the intermediate results for the debug bundle:
     ``frame``, ``instances`` (YOLO box/class/confidence + SAM mask), ``poses`` (WAPR results),
     ``rows`` (per-instance screening verdicts), ``annotation`` (the model's grasp regions), ``eligible`` and
-    ``selected``.
+    ``selected``. ``table_problem`` is why the grasp table is not usable for this model, or, when screening an
+    instance against the table raised, every instance's failure joined into one line; ``table_problems`` maps
+    each such instance id to its failure (also in that row's ``table_problem``). A table failure falls back to
+    contact discs only when the profile has no ``bin``: discs ignore the bin walls and the clutter checks, so in a
+    bin the instance becomes ``unavailable`` / ``GRASP_TABLE_FAILED``.
 
     ``tool_problem`` returns why the controller's active tool cannot be used (or None). It is checked after
     the poses, right before grasp IK screening, so a wrong tool still yields YOLO/SAM/pose results.
@@ -208,8 +212,18 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                         except (Canceled, TimeoutError):
                             raise
                         except Exception as exc:
+                            # Recorded per instance: a later instance must not overwrite an earlier failure.
                             screening_problem = f"{type(exc).__name__}: {exc}"
-                            trace["table_problem"] = screening_problem
+                            failures = trace.setdefault("table_problems", {})
+                            failures[str(item.get("instance_id"))] = screening_problem
+                            trace["table_problem"] = "; ".join(f"{iid}: {text}" for iid, text in failures.items())
+                            row["table_problem"] = screening_problem
+                            if settings.profile.get("bin"):
+                                # Contact discs ignore the bin walls and the clutter checks: no fallback in a bin.
+                                row.update(selection_status="unavailable", selection_reason="GRASP_TABLE_FAILED",
+                                           grasp_block_reason=screening_problem)
+                                rows.append(row)
+                                continue
                             if model["annotation"] is not None:
                                 candidates, rejected = _screen_instance(item, obs, model, settings, ik_port)
                                 best = select_highest_grasp_candidate(candidates)

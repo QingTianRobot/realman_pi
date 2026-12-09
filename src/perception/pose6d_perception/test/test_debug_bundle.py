@@ -139,3 +139,20 @@ def test_unreliable_pose_on_table_object_emits_no_disc_markers():
     row = report["instances"][0]
     # Unreliable pose on a table object: no disc annotation markers emitted
     assert not row.get("grasps")
+
+
+def test_table_failure_is_reported_per_instance():
+    from pose6d_perception.debug_bundle import build_report
+
+    trace = {"instances": {"o:0": {"status": "ok"}, "o:1": {"status": "ok"}},
+             "poses": [{"instance_id": "o:0", "status": "ok"}, {"instance_id": "o:1", "status": "ok"}],
+             "rows": [{"instance_id": "o:0", "selection_status": "unavailable", "selection_reason": "GRASP_TABLE_FAILED",
+                       "table_problem": "RuntimeError: a"},
+                      {"instance_id": "o:1", "selection_status": "unavailable", "selection_reason": "GRASP_TABLE_FAILED",
+                       "table_problem": "RuntimeError: b"}],
+             "table_problem": "o:0: RuntimeError: a; o:1: RuntimeError: b",
+             "table_problems": {"o:0": "RuntimeError: a", "o:1": "RuntimeError: b"}}
+    report = build_report({"run_id": "x"}, trace, None)
+    assert [row["table_problem"] for row in report["instances"]] == ["RuntimeError: a", "RuntimeError: b"]
+    assert report["table_problems"] == {"o:0": "RuntimeError: a", "o:1": "RuntimeError: b"}
+    assert report["table_problem"] == "o:0: RuntimeError: a; o:1: RuntimeError: b"

@@ -318,6 +318,74 @@ def test_table_screening_error_without_annotation_becomes_unavailable(tmp_path, 
     assert outcome.reason == "no_candidate" and "抓取表不可用" in outcome.message
 
 
+BIN = {"pose_base": {"x": 0, "y": 0, "z": .3, "yaw_deg": 0}, "inner_size_m": [.3, .2, .15],
+       "wall_thickness_m": .01, "margin_m": .01}
+
+
+def test_table_screening_error_records_the_problem_per_instance(tmp_path, monkeypatch):
+    """Without a bin the disc fallback stays, and the instance keeps its own table failure."""
+    import pose6d_perception.pipeline as pl
+
+    def raise_error(item, *a, **kw):
+        raise RuntimeError(f"forced screening error {item['instance_id']}")
+
+    monkeypatch.setattr(pl, "_screen_table_instance", raise_error)
+    s = table_settings(tmp_path, annotation=ANNOTATION)
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "ok" and outcome.grasp_id == "top"
+    row = trace["rows"][0]
+    instance_id = str(row["instance_id"])
+    assert trace["table_problems"] == {instance_id: f"RuntimeError: forced screening error {instance_id}"}
+    assert row["table_problem"] == trace["table_problems"][instance_id]
+    assert trace["table_problem"] == f"{instance_id}: RuntimeError: forced screening error {instance_id}"
+    assert row["selection_status"] == "eligible"
+
+
+def test_table_screening_errors_of_two_instances_are_both_kept(tmp_path, monkeypatch):
+    import pose6d_perception.pipeline as pl
+
+    def raise_error(item, *a, **kw):
+        raise RuntimeError(f"forced screening error {item['instance_id']}")
+
+    monkeypatch.setattr(pl, "_screen_table_instance", raise_error)
+    object_pose = np.eye(4)
+    object_pose[:3, 3] = [0, 0, .5]
+    results = [{"instance_id": iid, "status": "ok", "within_group": 12.0, "score": 4.0,
+                "pose_camera_object": object_pose.tolist()} for iid in ("a:0", "a:1")]
+    s = table_settings(tmp_path, annotation=None)
+    s.profile["bin"] = dict(BIN)
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(results=results), ik(), trace=trace)
+    assert outcome.reason == "no_candidate"
+    assert set(trace["table_problems"]) == {"a:0", "a:1"}
+    assert "a:0" in trace["table_problem"] and "a:1" in trace["table_problem"]
+    assert [row["table_problem"] for row in trace["rows"]] == [
+        "RuntimeError: forced screening error a:0", "RuntimeError: forced screening error a:1"]
+
+
+@pytest.mark.parametrize("annotation", [ANNOTATION, None])
+def test_table_screening_error_in_a_bin_does_not_fall_back_to_discs(tmp_path, monkeypatch, annotation):
+    """Contact discs ignore the bin walls, so with a bin configured a table failure leaves no candidate."""
+    import pose6d_perception.pipeline as pl
+
+    def raise_error(*a, **kw):
+        raise RuntimeError("forced screening error")
+
+    monkeypatch.setattr(pl, "_screen_table_instance", raise_error)
+    s = table_settings(tmp_path, annotation=annotation)
+    s.profile["bin"] = dict(BIN)
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "no_candidate"
+    assert "抓取表筛选出错" in outcome.message and "料箱" in outcome.message
+    assert "forced screening error" in outcome.message
+    assert "candidates" not in trace
+    row = trace["rows"][0]
+    assert row["selection_status"] == "unavailable" and row["selection_reason"] == "GRASP_TABLE_FAILED"
+    assert "forced screening error" in row["table_problem"]
+
+
 def test_table_scale_mismatch_falls_back_to_discs(tmp_path):
     """An enabled table whose meta.mesh_scale_to_m differs from the model's configured scale is rejected."""
     pose = np.eye(4)

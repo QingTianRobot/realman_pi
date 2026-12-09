@@ -530,10 +530,12 @@ class ModelStore:
         (p, q, approach), primary, neighbours = self._annotate(object_id, body)
         if not primary.feasible:
             raise ModelError(400, f"该抓取不可行：{REASON_TEXT.get(primary.reason, primary.reason)}")
-        current = mesh_sha256(self.mesh_path(object_id))
         with self._lock:
             self._check_idle(object_id)
+            current = mesh_sha256(self.mesh_path(object_id))  # under lock: prevent concurrent replace from pinning wrong sha
             state = self._edits(directory, read_annotations)
+            if _stale(state, "annotations", current):
+                raise ModelError(409, "网格已更换：请先删除旧的人工标注，再添加新的标注")
             annotation = {"id": new_id("m"), "p": p.tolist(), "q": q.tolist(), "approach": approach.tolist(),
                           "created_at": _now(), "rows": 2 * (1 + len(neighbours))}
             sha = state["mesh_sha256"] if state["annotations"] and state["mesh_sha256"] else current
@@ -580,9 +582,9 @@ class ModelStore:
         seen_version = body.get("draft_version")
         if not isinstance(seen_version, str):
             raise ModelError(400, "缺少 draft_version：请刷新预览后重新选择")
-        current = mesh_sha256(self.mesh_path(object_id))
         with self._lock:
             self._check_idle(object_id)
+            current = mesh_sha256(self.mesh_path(object_id))  # under lock: prevent concurrent replace from pinning wrong sha
             try:
                 table = read_table(directory / "draft")
             except FileNotFoundError as error:
@@ -594,6 +596,8 @@ class ModelStore:
             if any(not 0 <= i < len(table) for i in indices):
                 raise ModelError(400, "grasp_indices 超出草稿范围")
             state = self._edits(directory, read_exclusions)
+            if _stale(state, "excluded", current):
+                raise ModelError(409, "网格已更换：请先恢复旧的删除记录，再删除新的抓取")
             existing = state["excluded"]
             added = []
             for i in dict.fromkeys(indices):

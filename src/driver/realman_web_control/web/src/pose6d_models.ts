@@ -108,6 +108,8 @@ export function mountModelsPanel(log: (message: string) => void) {
   let annotationVersion = 0;
   let previewTimer: number | undefined;
   let previewSeq = 0;
+  let manualStale = false;
+  let excludedStale = false;
   const jobActive = new Map<string, boolean>();   // per model: was its job queued/running at the last poll
 
   const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -193,6 +195,8 @@ export function mountModelsPanel(log: (message: string) => void) {
           // Immediately clear the old model's selection so buttons disable before the fetch resolves
           selected.clear();
           table = undefined;
+          manualStale = false;
+          excludedStale = false;
           updateSelection();
           annotationList.innerHTML = "";
           excludedList.innerHTML = "";
@@ -285,7 +289,11 @@ export function mountModelsPanel(log: (message: string) => void) {
     const [manual, excluded] = await Promise.all([api(`/api/pose6d/models/${id}/manual`), api(`/api/pose6d/models/${id}/excluded`)]) as
       [{ annotations: Annotation[]; stale: boolean }, { excluded: Exclusion[]; stale?: boolean }];
     if (seq !== previewSeq || current?.id !== id) return;
+    manualStale = manual.stale;
+    excludedStale = !!excluded.stale;
     $("#edit-summary").textContent = `人工标注 ${manual.annotations.length} · 已删除 ${excluded.excluded.length}${manual.stale ? " · 网格已变更，请检查标注" : ""}${excluded.stale ? " · 网格已变更，请检查删除记录" : ""}`;
+    if (manualStale) saveButton.disabled = true;
+    updateSelection();  // re-evaluate excludeButton.disabled with updated excludedStale
     annotationList.innerHTML = manual.annotations.map((a) => `<li><span>${escape(a.id)} <small>${escape(a.created_at)}</small></span><button class="button ghost" type="button" data-annotation="${escape(a.id)}">删除</button></li>`).join("") || `<li class="hint">无</li>`;
     excludedList.innerHTML = excluded.excluded.map((x) => `<li><span>${escape(x.id)} <small>${x.stage === "manual" ? "人工" : "自动"} · ${escape(x.created_at)}</small></span><button class="button ghost" type="button" data-exclusion="${escape(x.id)}">恢复</button></li>`).join("") || `<li class="hint">无</li>`;
   }
@@ -298,7 +306,7 @@ export function mountModelsPanel(log: (message: string) => void) {
   // -- selection and deletion -------------------------------------------------------------------------
   function updateSelection() {
     const rows = table?.grasps.filter((g) => selected.has(g.index)) ?? [];
-    excludeButton.disabled = rows.length === 0;
+    excludeButton.disabled = rows.length === 0 || excludedStale;
     undoButton.disabled = lastExcluded.length === 0;
     const manualIds = [...new Set(rows.filter((g) => g.stage === "manual" && g.source_id).map((g) => g.source_id!))];
     annotationDelete.hidden = manualIds.length !== 1;
@@ -449,7 +457,7 @@ export function mountModelsPanel(log: (message: string) => void) {
       resultText.textContent = result.feasible
         ? `可行：宽度 ${(result.primary.width_m * 1000).toFixed(1)} mm，附近另有 ${result.neighbours.length} 个可行位姿（保存后每个位姿含两种夹爪朝向）。`
         : `不可行：${result.reason_text}`;
-      saveButton.disabled = !result.feasible;
+      saveButton.disabled = !result.feasible || manualStale;
     } catch (error) {
       if (version === annotationVersion) resultText.textContent = `不可行：${(error as Error).message}`;
     }

@@ -22,10 +22,20 @@ STAGE = "antipodal"
 REASONS = ("closing_blocked", "finger_overlaps_object_when_open", "palm_object_clearance")
 PAIR_NMS_DISTANCE_M = 0.002
 PAIR_NMS_ANGLE_DEG = 10.0
+TIP_PENALTY = 0.3  # score x (1 - 0.3 * offset / half pad length)
 
 
 class MeshError(ValueError):
     """The mesh cannot be used; the message is shown to the operator."""
+
+
+def _pad_offsets(value) -> tuple:
+    """1 to 5 increasing offsets in metres, each in [0, 0.03) (a 60 mm pad's half length)."""
+    if (not isinstance(value, (list, tuple)) or not 1 <= len(value) <= 5
+            or any(type(v) not in (int, float) or not math.isfinite(v) or not 0 <= v < 0.03 for v in value)
+            or list(value) != sorted(set(value))):
+        raise ValueError("grasp_tables.pad_offsets_m must be 1 to 5 increasing offsets in metres, each 0 <= v < 0.03")
+    return tuple(float(v) for v in value)
 
 
 @dataclass(frozen=True)
@@ -41,6 +51,7 @@ class GeneratorParams:
     nms_distance_m: float = 0.005
     nms_angle_deg: float = 10.0
     seed: int = 0
+    pad_offsets_m: tuple = (0.0, 0.010, 0.020)
 
     @classmethod
     def from_config(cls, section: dict | None) -> "GeneratorParams":
@@ -50,6 +61,9 @@ class GeneratorParams:
             if field.name not in (section or {}):
                 continue
             value, default = section[field.name], field.default
+            if field.name == "pad_offsets_m":
+                values[field.name] = _pad_offsets(value)
+                continue
             if isinstance(default, int):
                 low = 0 if field.name == "seed" else 1
                 if type(value) is not int or value < low:
@@ -217,13 +231,17 @@ def generate(vertices_m, faces, gripper: GripperModel, params: GeneratorParams, 
     centre = np.repeat(mid, steps, axis=0)
     width = np.repeat(pairs["width"], steps)
     opening = np.minimum(width + 2 * gripper.clearance_m, gripper.max_opening_m)
-    reasons = np.empty(len(R), dtype="<U40")
+    offsets = np.asarray(params.pad_offsets_m, dtype=np.float64)
+    reasons = np.empty((len(offsets), len(R)), dtype="<U40")
     entry = np.empty(len(R))
     chunk = max(1, 2_000_000 // len(dense))
     for start in range(0, len(R), chunk):
         stop = min(len(R), start + chunk)
         local = (dense[None, :, :] - centre[start:stop, None, :]) @ R[start:stop]
-        reasons[start:stop], entry[start:stop] = gripper.classify(local, width[start:stop], opening[start:stop])
+        for j, offset in enumerate(offsets):
+            # the entry depth is measured from G, so every offset returns the same value
+            reasons[j, start:stop], entry[start:stop] = gripper.classify(
+                local, width[start:stop], opening[start:stop], np.full(stop - start, offset))
         report_progress(0.55 + 0.35 * stop / len(R), "检查夹爪碰撞")
 
     def rep(name):
@@ -232,55 +250,64 @@ def generate(vertices_m, faces, gripper: GripperModel, params: GeneratorParams, 
     p, q, n_p, n_q, friction = rep("p"), rep("q"), rep("n_p"), rep("n_q"), rep("friction")
     flipped = R.copy()
     flipped[:, :, :2] *= -1                      # roll 180 deg about z: +y toward q
-    T = np.tile(np.eye(4), (2 * len(R), 1, 1))
-    T[:, :3, :3] = np.concatenate([R, flipped])
-    T[:, :3, 3] = np.concatenate([centre, centre])
     cos_limit = math.cos(math.atan(params.friction_mu))
     friction_margin = np.clip((friction - cos_limit) / (1 - cos_limit), 0, 1)
     span = gripper.max_width_m - params.min_width_m
     width_margin = np.clip(np.minimum(width - params.min_width_m, gripper.max_width_m - width) / (0.5 * span), 0, 1)
     palm_margin = np.clip(1 - entry / gripper.palm_face_m, 0, 1)
     score = 0.5 * friction_margin + 0.3 * width_margin + 0.2 * palm_margin
+    penalty = 1 - TIP_PENALTY * offsets / (0.5 * gripper.pad_length_m)
+    passing = reasons == ""                      # (offsets, poses)
+    best = np.argmax(passing, axis=0)            # smallest passing offset (offsets increase); 0 when none pass
 
-    def both(value):
-        return np.concatenate([value, value])
+    def rows(pose, off, roll):
+        """Table rows for pose indices ``pose`` at offset indices ``off`` and jaw roll 0/1 ``roll``."""
+        swap = (roll == 1)[:, None, None]
+        T = np.tile(np.eye(4), (len(pose), 1, 1))
+        T[:, :3, :3] = np.where(swap, flipped[pose], R[pose])
+        T[:, :3, 3] = centre[pose]
+        approach = T[:, :3, 2]
+        contacts = np.stack([p[pose], q[pose]], 1)
+        normals = np.stack([n_p[pose], n_q[pose]], 1)
+        return {
+            "grasp_id": np.arange(len(pose), dtype=np.int64),
+            "T_O_G": T,
+            "contact_points_O": np.where(swap, contacts[:, ::-1], contacts),
+            "contact_normals_O": np.where(swap, normals[:, ::-1], normals),
+            "approach_O": approach.copy(),
+            "contact_width_m": width[pose],
+            "pregrasp_opening_m": opening[pose],
+            "pad_offset_m": offsets[off],
+            "approach_angle_from_down_deg": np.degrees(np.arccos(np.clip(-approach[:, 2], -1, 1))),
+            "antipodal_margin": friction_margin[pose],
+            "pad_edge_margin_m": np.full(len(pose), 0.5 * gripper.pad_width_m),
+            "score": score[pose] * penalty[off],
+            "closure_ok": passing[off, pose],
+            "stage": np.full(len(pose), STAGE, dtype="<U16"),
+            "reject_reason": reasons[off, pose],
+            "entry_depth_m": entry[pose],
+        }
 
-    approach = T[:, :3, 2]
-    grasps = {
-        "grasp_id": np.arange(len(T), dtype=np.int64),
-        "T_O_G": T,
-        "contact_points_O": np.concatenate([np.stack([p, q], 1), np.stack([q, p], 1)]),
-        "contact_normals_O": np.concatenate([np.stack([n_p, n_q], 1), np.stack([n_q, n_p], 1)]),
-        "approach_O": approach.copy(),
-        "contact_width_m": both(width),
-        "pregrasp_opening_m": both(opening),
-        "pad_offset_m": np.zeros(len(T)),
-        "approach_angle_from_down_deg": np.degrees(np.arccos(np.clip(-approach[:, 2], -1, 1))),
-        "antipodal_margin": both(friction_margin),
-        "pad_edge_margin_m": np.full(len(T), 0.5 * gripper.pad_width_m),
-        "score": both(score),
-        "closure_ok": both(reasons == ""),
-        "stage": np.full(len(T), STAGE, dtype="<U16"),
-        "reject_reason": both(reasons),
-        "entry_depth_m": both(entry),
-    }
-    # NMS compares closing axes without sign, so it would drop each grasp's roll twin. Select on the
-    # first roll only, then append the twin (index + n) of every selected grasp.
+    # NMS compares closing axes without sign, so it would drop each grasp's roll twin; it also must not drop a
+    # pose's other offsets. Select on one row per pose (first roll, best passing offset), then emit every
+    # passing offset of each kept pose with both rolls.
     n = len(R)
-    first = {key: value[:n] for key, value in grasps.items()}
+    first = rows(np.arange(n), best, np.zeros(n, dtype=np.int64))
     asset = GraspAsset(name="", root=Path("."), mesh=Mesh(vertices, faces), collision=None, grasps=first, meta={})
     kept = asset.select(closure_ok=True, top_k=params.max_grasps // 2, diverse=True,
                         min_dist_m=params.nms_distance_m, min_angle_deg=params.nms_angle_deg)
-    rejected = np.flatnonzero(~first["closure_ok"])
-    rejected = rejected[np.argsort(-first["score"][rejected], kind="stable")][:params.max_rejected // 2]
-    kept = np.stack([kept, kept + n], 1).reshape(-1)
-    rejected = np.stack([rejected, rejected + n], 1).reshape(-1)
-    order = np.concatenate([kept, rejected]).astype(np.int64)
-    result = {key: value[order] for key, value in grasps.items()}
-    result["grasp_id"] = np.arange(len(order), dtype=np.int64)
-    report.update(passing=int(len(kept)), rejected=int(len(rejected)),
-                  rejected_by={reason: int(np.count_nonzero(reasons == reason)) * 2  # both roll variants share each pair's rejection reason
-                               for reason in REASONS
-                               if np.any(reasons == reason)})
+    kept_pose = np.array([i for i in kept for _ in np.flatnonzero(passing[:, i])], dtype=np.int64)
+    kept_off = np.array([j for i in kept for j in np.flatnonzero(passing[:, i])], dtype=np.int64)
+    failed = ~passing.any(axis=0)
+    rejected = np.flatnonzero(failed)
+    rejected = rejected[np.argsort(-score[rejected], kind="stable")][:params.max_rejected // 2]
+    pose = np.repeat(np.concatenate([kept_pose, rejected]), 2).astype(np.int64)
+    off = np.repeat(np.concatenate([kept_off, np.zeros(len(rejected), np.int64)]), 2).astype(np.int64)
+    roll = np.tile(np.array([0, 1], dtype=np.int64), len(pose) // 2)
+    result = rows(pose, off, roll)
+    failed_reasons = reasons[0][failed]
+    report.update(passing=int(2 * len(kept_pose)), rejected=int(2 * len(rejected)),
+                  rejected_by={reason: 2 * int(np.count_nonzero(failed_reasons == reason))  # both roll variants
+                               for reason in REASONS if np.any(failed_reasons == reason)})
     report_progress(1.0, "完成")
     return result, report

@@ -110,6 +110,9 @@ gripper:
 # reads table_check_limit at node start.
 grasp_tables:
   table_check_limit: 20        # grasps per instance that go through the depth corridor and IK, best score first
+  # Contact positions along the 60 mm pad, measured from the pad centre toward the fingertip. Each grasp
+  # pose is checked at every offset; offsets > 0 keep the fingertips off the bin floor (score x 0.9, x 0.8).
+  pad_offsets_m: [0.0, 0.010, 0.020]
   n_samples: 4000              # surface samples paired through the body
   n_dense: 30000               # surface samples for the gripper collision check
   max_pairs: 800               # contact pairs kept after de-duplication (x approach_steps x 2 rolls)

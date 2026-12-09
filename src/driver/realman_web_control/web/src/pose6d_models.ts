@@ -11,7 +11,7 @@ type ModelSummary = {
   job: Job; draft: TableSummary; enabled: TableSummary;
 };
 type ModelList = { root: string; models: ModelSummary[]; pose_server_models: string[] | null };
-type PreviewGrasp = { index: number; T_O_G: number[][]; width_m: number; score: number; entry_depth_m: number };
+type PreviewGrasp = { index: number; T_O_G: number[][]; width_m: number; score: number; entry_depth_m: number; pad_offset_m?: number };
 type Preview = { which: string; mesh_scale_to_m: number; rejected_by: Record<string, number>; grasps: PreviewGrasp[] };
 
 const REJECT_TEXT: Record<string, string> = {
@@ -200,9 +200,11 @@ export function mountModelsPanel(log: (message: string) => void) {
       const t = best > worst ? (grasp.score - worst) / (best - worst) : 1;
       const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points),
         new THREE.LineBasicMaterial({ color: new THREE.Color().setHSL(0.33 * t, 0.8, 0.45) }));
-      const m = grasp.T_O_G;
+      const m = grasp.T_O_G, o = grasp.pad_offset_m ?? 0;
       lines.matrixAutoUpdate = false;
-      lines.matrix.set(m[0][0], m[0][1], m[0][2], m[0][3], m[1][0], m[1][1], m[1][2], m[1][3], m[2][0], m[2][1], m[2][2], m[2][3], 0, 0, 0, 1);
+      // The gripper body sits pad_offset_m back along the approach (-z of G): translate by -o * z axis.
+      lines.matrix.set(m[0][0], m[0][1], m[0][2], m[0][3] - o * m[0][2], m[1][0], m[1][1], m[1][2], m[1][3] - o * m[1][2],
+        m[2][0], m[2][1], m[2][2], m[2][3] - o * m[2][2], 0, 0, 0, 1);
       scene.add(lines);
     }
     const bounds = new THREE.Box3().setFromObject(object);

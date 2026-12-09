@@ -1,4 +1,5 @@
 import math
+from dataclasses import asdict
 
 import numpy as np
 import pytest
@@ -127,3 +128,54 @@ def test_progress_is_reported_in_order(tmp_path):
     seen = []
     generate(vertices, faces, GRIPPER, FAST, progress=lambda fraction, message: seen.append(fraction))
     assert seen == sorted(seen) and seen[0] == 0.0 and seen[-1] == 1.0
+
+
+def test_classify_moves_the_body_back_by_the_pad_offset():
+    widths, openings = np.array([.03, .03]), np.array([.04, .04])
+    points = np.zeros((2, 1, 3))
+    points[:, 0] = [0, .025, .025]          # in the open finger slab, 25 mm past the grasp centre
+    reasons, entry = GRIPPER.classify(points, widths, openings, np.array([0.0, .01]))
+    assert reasons.tolist() == ["finger_overlaps_object_when_open", ""]   # tip at 30 mm vs 20 mm
+    assert entry.tolist() == [0.0, 0.0]
+
+
+def test_boxes_match_classify_and_follow_the_offset():
+    boxes = GRIPPER.boxes_G(.04, .01)
+    lo, hi = boxes["finger_pos"]
+    assert np.allclose(lo, [-.0115, .02, -.133]) and np.allclose(hi, [.0115, .032, .02])
+    lo, hi = boxes["finger_neg"]
+    assert np.allclose(lo, [-.0115, -.032, -.133]) and np.allclose(hi, [.0115, -.02, .02])
+    lo, hi = boxes["palm"]
+    assert np.allclose(lo, [-.0375, -.0375, -.26]) and np.allclose(hi, [.0375, .0375, -.133])
+
+
+def test_params_read_and_check_pad_offsets():
+    assert GeneratorParams().pad_offsets_m == (0.0, .01, .02)
+    assert GeneratorParams.from_config({"pad_offsets_m": [0, .015]}).pad_offsets_m == (0.0, .015)
+    for bad in ([], [.01, 0], [.03], [0, 0], "0.01", [0, float("nan")], [0, .01, .02, .022, .024, .026]):
+        with pytest.raises(ValueError, match="pad_offsets_m"):
+            GeneratorParams.from_config({"pad_offsets_m": bad})
+
+
+def test_offset_rows_share_the_pose_and_pay_a_tip_penalty(tmp_path):
+    vertices, faces = mesh(tmp_path, box_obj(.03, .05, .02))
+    grasps, report = generate(vertices, faces, GRIPPER, FAST)
+    ok = passing(grasps)
+    assert report["passing"] == len(ok)
+    offsets = set(np.round(grasps["pad_offset_m"][ok], 6))
+    assert offsets <= {0.0, .01, .02} and len(offsets) > 1
+    by_pose = {}
+    for k in ok:
+        key = tuple(np.round(grasps["T_O_G"][k].ravel(), 9))
+        by_pose.setdefault(key, {})[round(float(grasps["pad_offset_m"][k]), 6)] = float(grasps["score"][k])
+    pairs = [scores for scores in by_pose.values() if 0.0 in scores and .01 in scores]
+    assert pairs
+    for scores in pairs:
+        assert math.isclose(scores[.01], scores[0.0] * (1 - .3 * .01 / .03), rel_tol=1e-9)
+
+
+def test_a_single_zero_offset_keeps_every_row_centred(tmp_path):
+    vertices, faces = mesh(tmp_path, box_obj(.03, .05, .02))
+    params = GeneratorParams(**{**asdict(FAST), "pad_offsets_m": (0.0,)})
+    grasps, _ = generate(vertices, faces, GRIPPER, params)
+    assert len(grasps["pad_offset_m"]) > 0 and np.all(grasps["pad_offset_m"] == 0)

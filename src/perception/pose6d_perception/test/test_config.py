@@ -58,9 +58,11 @@ def test_repo_config_has_the_documented_sections():
         assert key in settings, key
     assert settings["grasp_target"]["tool_name"] == "tcpgrip"
     robots = read_yaml(REPO_CONFIG / "ros/realman_coordinates.yaml")["robots"]
+    # l sits at the AG2F90-C pad centre (flange +0.212 m); m and r still use the older 0.25 m.
+    tcp_length = {"l": 0.212, "m": 0.25, "r": 0.25}
     for arm, robot in robots.items():
         assert robot["default_tool"] == "tcpgrip", arm
-        assert robot["tools"]["tcpgrip"]["pose"]["xyz_m"] == [0.0, 0.0, 0.25], arm
+        assert robot["tools"]["tcpgrip"]["pose"]["xyz_m"] == [0.0, 0.0, tcp_length[arm]], arm
         assert "tcpsuck" not in robot["tools"], arm
 
 

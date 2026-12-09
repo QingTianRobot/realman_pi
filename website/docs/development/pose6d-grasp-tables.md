@@ -88,7 +88,7 @@ WAPR 列显示该 ID 是否已被 WAPR 位姿服务器识别（每 30 s 探测�
 | `approach_O` | (N, 3) | float64 | G 系在物体系中的 +z 轴方向（即接近方向在物体系的单位向量） |
 | `contact_width_m` | (N,) | float64 | 两接触点间距（m） |
 | `pregrasp_opening_m` | (N,) | float64 | 建议的预开口距离（m） |
-| `pad_offset_m` | (N,) | float64 | 指腹偏移量；本包恒为 0 |
+| `pad_offset_m` | (N,) | float64 | 指腹偏移量（m）；从指腹中心向指尖方向偏移，使 TCP 后退 `Tz(−pad_offset_m)`；取值来自 `grasp_tables.pad_offsets_m`（默认 `[0.0, 0.010, 0.020]`） |
 | `approach_angle_from_down_deg` | (N,) | float64 | 接近方向与 −z 的夹角（格式兼容；真实场景取自实时位姿） |
 | `antipodal_margin` | (N,) | float64 | 对掌裕量（摩擦锥余裕） |
 | `pad_edge_margin_m` | (N,) | float64 | 距指腹边缘的余量；本包等于 `pad_width_m / 2` |
@@ -102,6 +102,8 @@ WAPR 列显示该 ID 是否已被 WAPR 位姿服务器识别（每 30 s 探测�
 | 字段 | 形状 | 类型 | 说明 |
 |------|------|------|------|
 | `entry_depth_m` | (N,) | float64 | 物体在夹爪柱内从抓取中心向掌部方向延伸的深度（m）；接近通道和准备位从此处往回退 |
+
+**`pad_offset_m` 在本包中已填充：** 该字段记录从指腹中心向指尖方向的接触距离（m），由 `grasp_tables.pad_offsets_m`（默认 `[0.0, 0.010, 0.020]`）驱动。每个通过 NMS 的姿态会为每个偏移量各生成一行；相应的 TCP 位姿为 `T_O_G · Tz(−pad_offset_m)`，即夹爪整体沿接近方向后退该偏移量，使指腹更深处接触物体。
 
 ### G 系约定
 
@@ -151,7 +153,7 @@ vendored 加载器位于 `src/perception/pose6d_grasp_tables/pose6d_grasp_tables
 
 ### 步骤 5：夹爪碰撞筛选（张口状态）
 
-夹爪几何由 `gripper_model.py` 中的 `GripperModel` 表示（尺寸从 AG2F90-C URDF 网格测量一次后作为常量存储，与配置中的 `gripper:` 节对应）。在每个抓取的 G 系中，对密集点集检查以下区域：
+夹爪几何由 `gripper_model.py` 中的 `GripperModel` 表示（尺寸从 AG2F90-C URDF 网格测量一次后作为常量存储，与配置中的 `gripper:` 节对应）。每个接近方向在 **`pad_offsets_m` 中的每个偏移量**处分别检查一次，每次夹爪整体沿 −z 后退相应偏移量（`GripperModel.classify` 的 `offsets` 参数）。在每个抓取的 G 系中，对密集点集检查以下区域：
 
 | 拒绝 token | 检查区域 |
 |-----------|---------|
@@ -182,9 +184,11 @@ score = 0.5 × friction_margin + 0.3 × width_margin + 0.2 × palm_margin
 - `width_margin = clip(min(width − min_width_m, max_width_m − width) / (0.5 × span), 0, 1)`
 - `palm_margin = clip(1 − entry_depth_m / palm_face_m, 0, 1)`，`palm_face_m = 0.123 m`
 
+**指尖惩罚：** 偏移量 > 0 时，得分乘以衰减系数 `score × (1 − 0.3 · offset / 0.03)`，使离指腹中心更远的接触点得分略低。
+
 ### 步骤 7：去重与截断
 
-vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms_angle_deg`）仅在**第一种翻转的候选**中运行，取得分最高的 `max_grasps // 2` 个；随后每个被保留的抓取都附上其相邻配对的翻转副本，两者一起输出。**因此 `max_grasps` 实际上限制了两种翻转合计的通过抓取数。** 被拒绝的抓取保留得分最高的 `max_rejected // 2` 个（同样附上相邻翻转副本），供预览展示。
+vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms_angle_deg`）仅在**每个姿态偏移量 0 的第一种翻转候选**中运行，取得分最高的 `max_grasps // 2` 个（NMS 保留每个姿态一行）；随后每个被保留的姿态都附上其 **所有偏移量** 和两种翻转的全部行一起输出（每个姿态最多输出 `len(pad_offsets_m) × 2` 行）。**因此最终通过行数上限约为 `max_grasps × len(pad_offsets_m)`。** 被拒绝的抓取保留得分最高的 `max_rejected // 2` 个（同样附上相邻翻转副本），供预览展示。
 
 | 配置键 | 默认值 | 说明 |
 |--------|--------|------|
@@ -214,17 +218,18 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 
 ### IK 检查（Top-N）
 
-通过廉价过滤的前 `table_check_limit`（默认 20）个候选进行完整检查：
+通过廉价过滤的候选先按 **10° 仰角分档**（`tilt_bin = floor(tilt_deg / 10)`）升序排列，同档内按得分降序，取前 `table_check_limit`（默认 20）个进行完整检查。对每个候选依次执行：
 
-1. 接近通道深度碰撞检查（`check_grasp_path`，与接触圆盘路径相同）
-2. 抓取位 IK（`/<arm>/solve_ik`）
-3. 准备位 IK
+1. **夹爪扫掠**：指/掌体素盒沿接近通道扫过深度图，对照料箱壁（见 `## 堆叠场景`）
+2. **料箱墙壁碰撞**（若在配置中启用了 `bin:` 节）
+3. **抓取位 IK**（`/<arm>/solve_ik`）
+4. **准备位 IK**
 
-**早停：** 一旦找到一个通过的候选，且下一个候选的得分低于它，立即停止后续 IK 调用。
+**首通即停：** 一旦某个候选通过所有四步，立即返回，不再检查后续候选。
 
 ### 实例最优选择
 
-在所有通过 IK 的候选中：**得分最高优先**，同分时取加权关节行程最小者（`select_table_candidate`）。跨实例选择仍沿用原规则：BASE 系接触点 Z 最高者优先，平局时取关节行程小者。
+**物体最高点（base z）优先，然后关节行程最小。** 对通过所有检查的候选，先按 BASE 系物体最高点 z 降序排列，同值时取加权关节行程最小者（`select_table_candidate`）。跨实例比较沿用同一规则。
 
 ### 坐标系与位置
 
@@ -253,11 +258,28 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 | 字段 | 位置 | 说明 |
 |------|------|------|
 | `table_problem` | 顶层 | 抓取表无法使用时的原因字符串 |
-| `instances[].table` | 每个实例 | `{grasps_total, passed_cheap, checked, rejected_by, best}` |
+| `instances[].table` | 每个实例 | `{grasps_total, passed_cheap, checked, rejected_by, best, covered}` |
 | `instances[].table.best` | 嵌套 | 被选中的最优抓取的 `{grasp_id, table_score, ...}` |
+| `instances[].table.covered` | 嵌套 | 被压住检查结果 `{pixels, rejected}`，`null` 表示未执行 |
 | `instances[].grasp_block_reason` | 每个实例 | 抓取表不可用时的具体原因 |
 | `grasp.table_score` | 顶层 `grasp` | 最终选中抓取的得分 |
-| markers `t<n>` | 识别图 | 经过接近通道和 IK 检查的抓取位标记 |
+| `depth_file` | 顶层 | 离线回放用深度快照文件名（`"depth.npz"`） |
+| markers `tN` | 识别图 | 经过扫掠和 IK 检查的抓取位标记（N = 0, 1, …）；`reason` 字段携带拒绝原因，`part`/`wall` 细化为碰撞部件或墙壁名 |
+
+**`depth.npz` 内容：**
+
+| 数组 | 类型 | 说明 |
+|------|------|------|
+| `depth_m` | float16 | 冻结帧深度图（m） |
+| `K` | float64 | 相机内参矩阵 3×3 |
+| `T_base_camera` | float64 | base_link→相机变换 4×4 |
+| `joint_positions_rad` | float64 | 冻结帧关节角（rad） |
+| `arm_id` | str | 机械臂 ID（`l`/`r`） |
+| `object_id` | str | 目标物体 ID |
+| `instance_ids` | str[] | 每个实例的 ID |
+| `mask_N` | uint8 | 第 N 个实例的 SAM 掩码（N = 0, 1, …） |
+
+**`pose.jpg` 新增叠加层：** 若在配置中启用了 `bin:` 节，则在图上画出料箱口四边形（黄色）；若当前有最优抓取，画出夹爪体素盒轮廓（绿色：已选中，红色：首个被检查但未通过的候选）。
 
 ### 新增 reason / status 值
 
@@ -270,6 +292,83 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 | `PREPARE_WORKSPACE_INVALID` | 廉价过滤：准备位在工作区外 | — |
 | `GRASP_IK_UNREACHABLE` | IK 检查：抓取位不可达 | — |
 | `PREPARE_IK_UNREACHABLE` | IK 检查：准备位不可达 | — |
+| `OBJECT_COVERED` | 目标被其他物体压住（凸包内深度更近） | — |
+| `BIN_COLLISION` | 夹爪（或准备位）与料箱壁碰撞 | — |
+| `DEPTH_MISSING_OR_OCCLUDED` | 表路径：深度图缺失或目标被遮挡，无法做扫掠检查 | — |
+| `POSE_OUTSIDE_IMAGE` | 目标位姿投影到图像外，无法渲染自身掩码 | — |
+
+**`rejected_by` 细化键（带冒号的子类型）：**
+
+| 键示例 | 说明 |
+|--------|------|
+| `GRASP_PATH_COLLISION:finger` / `:palm` / `:wrist` | 夹爪扫掠碰撞，冒号后为碰撞部件名 |
+| `BIN_COLLISION:front` / `:back` / `:left` / `:right` / `:floor` | 料箱墙壁碰撞，冒号后为墙面名 |
+
+## 堆叠场景
+
+### 背景
+
+2026-12-09 现场测试中，两个相邻欧规插头紧靠放置，`table_check_limit` 设为 20——所有 20 个候选均被接近通道内径 114 mm 的圆柱筛查拒绝，系统报告 `no_candidate`。针对此问题，新增了夹爪体素扫掠、目标自身像素识别、被压住检查和料箱墙壁碰撞，使接近通道筛查更精确，不再把邻近物体误判为阻挡。
+
+### 夹爪扫掠检查
+
+扫掠用的几何来自 `gripper.wrist_boxes`（TCP 系下的腕部盒）和 `GripperModel` 的指/掌盒，沿接近通道（长度 = `entry_depth_m + prepare_distance_m`）逐步移动。逐步移动采用深度图 ROI 步进（`maximum_roi_pixels` 控制 ROI 大小），对每个体素盒做射线检测：像素深度在盒的投影内且深度值小于前平面（`near_plane_m`）的点被跳过（相机盲区）；剩余像素中与深度图差值小于 `depth_tolerance_m` 的为观测到的遮挡，累计超过 `minimum_cluster_pixels` 个时标记为碰撞，整个扫掠的观测覆盖率须达到 `minimum_observed_fraction`。
+
+| 配置键 | 位置 | 说明 |
+|--------|------|------|
+| `gripper.wrist_boxes` | `pose6d_perception.yaml` | TCP 系中覆盖腕部的盒列表（`name`, `center_m`, `size_m`） |
+| `grasp_collision.near_plane_m` | — | 距相机小于此距离的像素跳过（盲区） |
+| `grasp_collision.minimum_cluster_pixels` | — | 触发碰撞所需的连续遮挡像素数 |
+| `grasp_collision.minimum_observed_fraction` | — | 有效观测覆盖率下限 |
+
+拒绝原因格式为 `GRASP_PATH_COLLISION:part`，其中 `part` 为 `finger`、`palm` 或腕部盒名称（如 `wrist`）。
+
+### 目标自身像素
+
+为避免把物体自身的点云误判为阻挡，系统用网格渲染（z-buffer）找出属于目标的深度像素：对 SAM 掩码膨胀 `self_mask_dilation_px` 像素后，深度值与渲染值之差小于 `self_tolerance_m` 的像素视为物体自身，不参与碰撞计数。
+
+| 配置键 | 说明 |
+|--------|------|
+| `grasp_collision.self_mask_dilation_px` | SAM 掩码膨胀量（像素） |
+| `grasp_collision.self_tolerance_m` | 渲染深度匹配容差（m） |
+
+### 被压住（OBJECT_COVERED）
+
+若另一物体压在目标上方，抓取即使几何可行也会失败。系统取 SAM 掩码的凸包范围，在该区域内统计深度值比目标渲染面更近（差值超过 `cover_tolerance_m`）的像素数；超过 `cover_minimum_pixels` 时拒绝，reason 为 `OBJECT_COVERED`。
+
+| 配置键 | 说明 |
+|--------|------|
+| `grasp_collision.cover_tolerance_m` | 判定"在前方"的深度差阈值（m） |
+| `grasp_collision.cover_minimum_pixels` | 触发拒绝的最少像素数 |
+
+### 料箱（`bin:` 配置节）
+
+如果物体在已知尺寸的料箱内抓取，可在配置文件中启用料箱检查，防止夹爪撞箱壁。
+
+在 `config/ros/pose6d_perception.yaml` 对应 profile 的 `bin:` 节填写：
+
+| 键 | 说明 |
+|-----|------|
+| `pose_base` | 料箱内底中心在 `base_link` 中的位置（`x`, `y`, `z`, `yaw_deg`） |
+| `inner_size_m` | 内腔尺寸 `[长 x, 宽 y, 深（底到口）]` |
+| `wall_thickness_m` | 箱壁厚度 |
+| `margin_m` | 四面墙的碰撞余量 |
+| `floor_margin_m` | 底面碰撞余量 |
+
+五个面（前/后/左/右/底）均会检查。准备位 TCP 须在料箱口内（`prepare_outside_bin: false` 时准备位也不得触壁）。拒绝原因格式为 `BIN_COLLISION:wall`，其中 `wall` 为 `front`、`back`、`left`、`right` 或 `floor`。
+
+测量方法：在 RViz 中开启 `base_link` 坐标系，用标尺量取料箱四角和底部到 `base_link` 原点的距离，填入 `pose_base` 和 `inner_size_m`。
+
+### 调参（离线回放）
+
+现场抓取失败后，可将 debug bundle 复制到开发机，用 `replay` 脚本离线调整参数（无需 IK 和机器人）：
+
+```bash
+python3 -m pose6d_perception.replay <bundle_dir> \
+  --config-root config --model-root <models_dir>
+```
+
+`bundle_dir` 内的 `depth.npz` 包含冻结帧的深度图（float16）、相机内参 K、`T_base_camera`、关节角和 SAM 掩码。每次修改 `pose6d_perception.yaml` 中的 `grasp_collision` 参数后重新运行，观察输出的 `rejected_by` 分布，直到目标物体能通过。
 
 ## 已知限制
 
@@ -383,9 +482,15 @@ pytest src/perception/pose6d_grasp_tables/test/
 ```bash
 pytest src/perception/pose6d_perception/test/test_table_screening.py
 pytest src/perception/pose6d_perception/test/test_pipeline.py
+pytest src/perception/pose6d_perception/test/test_gripper_sweep.py
+pytest src/perception/pose6d_perception/test/test_bin_check.py
+pytest src/perception/pose6d_perception/test/test_object_render.py
+pytest src/perception/pose6d_perception/test/test_debug_bundle.py
+pytest src/perception/pose6d_perception/test/test_replay.py
+pytest src/perception/pose6d_perception/test/test_imports.py
 ```
 
-覆盖：过滤顺序、`table_check_limit` 上限、早停、选择规则、回落到圆盘、抓取表不可读时的 fallback。
+覆盖：过滤顺序、`table_check_limit` 上限、早停、选择规则、回落到圆盘、抓取表不可读时的 fallback；夹爪扫掠碰撞（`gripper_sweep`）；料箱墙壁碰撞（`bin_check`）；目标自身渲染与被压住检查（`object_render`）；debug bundle 写入与 depth.npz 格式（`test_debug_bundle`）；离线回放（`test_replay`）；全量 import 检查（`test_imports`）。
 
 ### Web 接口
 

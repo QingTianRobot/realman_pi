@@ -98,7 +98,8 @@ grasp_selection:
 
 # Depth corridor along the outward normal, checked on the frozen frame only (no arm links). Its diameter
 # is the open gripper span (max_opening_m + 2 x finger_thickness_m). The fingers' path beside the object,
-# below the contact surface, is not checked.
+# below the contact surface, is not checked (contact-disc path only; the table path uses a full gripper
+# box sweep instead).
 grasp_collision:
   start_distance_m: 0.01
   end_distance_m: 0.100
@@ -134,7 +135,7 @@ gripper:
 # object's table is enabled. Generator keys (n_samples ... seed) take effect at the next generation; detection
 # reads table_check_limit at node start.
 grasp_tables:
-  table_check_limit: 20        # grasps per instance that go through the depth corridor and IK, best score first
+  table_check_limit: 20        # grasps per instance that go through gripper sweep against depth, bin walls and IK, ordered by 10° tilt bin then score
   # Contact positions along the 60 mm pad, measured from the pad centre toward the fingertip. Each grasp
   # pose is checked at every offset; offsets > 0 keep the fingertips off the bin floor (score x 0.9, x 0.8).
   pad_offsets_m: [0.0, 0.010, 0.020]

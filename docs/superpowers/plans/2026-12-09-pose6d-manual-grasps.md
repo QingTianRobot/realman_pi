@@ -24,6 +24,13 @@
   - Perception: `(cd src/perception/pose6d_perception && PYTHONPATH=".:../pose6d_grasp_tables" python3 -m pytest -q -p no:cacheprovider <files>)`
   - Web: `(cd src/driver/realman_web_control && PYTHONPATH=".:../../perception/pose6d_grasp_tables" python3 -m pytest -q -p no:cacheprovider <files>)`
   - Playwright: `(cd website && npm ci && PLAYWRIGHT_CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" npm run test:web-control -- pose6d-models.spec.ts)`
+- Coordination with `feat/pose6d-clutter-grasps` (agreed 2026-12-09, base now 02014503):
+  - Manual priority applies **within one instance only** (inside `screen_table_grasps`). Instance order (top-down clearing via `pipeline.select_across_instances`, `OBJECT_COVERED` skips) stays untouched.
+  - Manual rows go through every check unchanged (width, down angle, prepare workspace, sweep, bin, IK); only the sort key changes, keeping the 10° tilt bins then score inside each group.
+  - Manual rows carry `pad_offset_m` (the smallest passing configured offset).
+  - `table_check_limit` truncates after sorting, so many manual rows can use up the auto rows' check slots — intended; document it.
+  - In `pose6d.ts` keep the clutter branch's `graspVerdict` / reason texts when removing the panel. In `pose6d-grasp-tables.md` add to the clutter branch's sections (堆叠场景, reason 表, replay), do not rewrite them. `static/` is rebuilt, never hand-merged.
+  - Web tests: `(cd src/driver/realman_web_control && PYTHONPATH=".:../../perception/pose6d_grasp_tables:../../perception/pose6d_perception" python3 -m pytest -q -p no:cacheprovider test/)` (baseline 370 passed, 1 skipped); perception baseline 244 passed, 1 skipped.
 - Commit messages: Conventional Commits, ending with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 
 ---
@@ -2580,7 +2587,7 @@ and add after the paragraph about configured models: `在本功能之前生成�
 
 6. In `### 本包新增字段`, add a row/line for `source_id`（`<U16`）: `人工标注行为标注 ID（m-xxxxxxxx），生成的行为空串。` and note `stage = "manual"` marks operator rows.
 
-7. In `## 识别时如何使用` → `### 廉价过滤（全量通过抓取）`, replace `对 \`closure_ok = True\` 的抓取按得分降序依次判断：` with `对 \`closure_ok = True\` 的抓取依次判断，人工标注（\`stage = "manual"\`）在前，其余按得分降序：`; and wherever the tilt-bin ordering is described in `### IK 检查（Top-N）`, add `人工抓取整体排在自动抓取之前，组内再按 10° 倾角分档和分数排序。`
+7. In `## 识别时如何使用` (keep the clutter branch's text; add, do not rewrite). Also state there: 人工优先只在同一实例内部生效，实例之间仍按"先清上层"排序；人工行照样经过宽度、朝下角度、准备位工作空间、扫掠、料箱和 IK 检查；`table_check_limit` 在排序后截断，人工行多时会占用自动行的检查名额。Then: In `## 识别时如何使用` → `### 廉价过滤（全量通过抓取）`, replace `对 \`closure_ok = True\` 的抓取按得分降序依次判断：` with `对 \`closure_ok = True\` 的抓取依次判断，人工标注（\`stage = "manual"\`）在前，其余按得分降序：`; and wherever the tilt-bin ordering is described in `### IK 检查（Top-N）`, add `人工抓取整体排在自动抓取之前，组内再按 10° 倾角分档和分数排序。`
 
 8. In `## API`, after `### POST /api/pose6d/models/{object_id}/enable`, add:
 

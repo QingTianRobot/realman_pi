@@ -38,9 +38,9 @@ class AnnotationError(ValueError):
 
 
 def vector3(value, name: str) -> np.ndarray:
-    """A finite 3-vector from a JSON list, or AnnotationError naming *name*."""
+    """A finite 3-vector from a JSON list or array, or AnnotationError naming *name*."""
     array = None
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, (list, tuple, np.ndarray)):
         try:
             array = np.asarray(value, dtype=np.float64)
         except (TypeError, ValueError):
@@ -111,8 +111,9 @@ def turn(R: np.ndarray, degrees: float) -> np.ndarray:
 
 def evaluate(ctx: ManualContext, p, q, approach, angle_deg: float = 0.0, shift_m: float = 0.0) -> ManualGrasp:
     """The grasp for clicks p, q and *approach*, turned *angle_deg* and shifted *shift_m* along G x."""
+    p, q = vector3(p, "p"), vector3(q, "q")
     R = turn(base_frame(p, q, approach), angle_deg)
-    centre = 0.5 * (vector3(p, "p") + vector3(q, "q")) + shift_m * R[:, 0]
+    centre = 0.5 * (p + q) + shift_m * R[:, 0]
     return _grasp(ctx, R, centre, float(angle_deg), float(shift_m))
 
 
@@ -127,7 +128,7 @@ def _grasp(ctx: ManualContext, R: np.ndarray, centre: np.ndarray, angle_deg: flo
         fields = dict(contacts=np.zeros((2, 3)), normals=np.zeros((2, 3)), width_m=0.0, opening_m=0.0,
                       pad_offset_m=0.0, entry_depth_m=0.0, antipodal_margin=0.0)
         fields.update(values)
-        return ManualGrasp(T_O_G=T, angle_deg=angle_deg, shift_m=shift_m, reason=reason, **fields)
+        return ManualGrasp(T_O_G=T.copy(), angle_deg=angle_deg, shift_m=shift_m, reason=reason, **fields)
 
     half = 0.5 * gripper.max_opening_m
     origins = np.stack([centre + half * y, centre - half * y])
@@ -168,6 +169,7 @@ def annotate(ctx: ManualContext, p, q, approach) -> tuple[ManualGrasp, list[Manu
             grasp = evaluate(ctx, p, q, approach, angle, shift)
             if grasp.feasible:
                 neighbours.append(grasp)
+    # each 10 deg turn counts as much as a 3 mm shift
     neighbours.sort(key=lambda g: (abs(g.angle_deg) / 10 + abs(g.shift_m) / 0.003, abs(g.angle_deg),
                                    g.angle_deg, g.shift_m))
     return primary, neighbours[:MAX_NEIGHBOURS]

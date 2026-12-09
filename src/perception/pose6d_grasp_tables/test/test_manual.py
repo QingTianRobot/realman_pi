@@ -86,3 +86,11 @@ def test_manual_rows_drop_infeasible_grasps(tmp_path):
     bad = evaluate(context(tmp_path, (100, 20, 20)), [.05, 0, 0], [-.05, 0, 0], [0, 0, -1])
     rows = manual_rows([bad], "m-0000abcd", GRIPPER)
     assert rows["T_O_G"].shape == (0, 4, 4) and rows["source_id"].shape == (0,)
+
+
+def test_vector_inputs_may_be_arrays(tmp_path):
+    ctx = context(tmp_path, (40, 40, 40))
+    grasp = evaluate(ctx, np.array([.02, 0, 0]), np.array([-.02, 0, 0]), np.array([0, 0, -1]))
+    assert grasp.feasible
+    grasp.T_O_G[0, 3] = 99.0
+    assert evaluate(ctx, *TOP).T_O_G[0, 3] != 99.0

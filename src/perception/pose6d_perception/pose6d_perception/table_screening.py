@@ -4,10 +4,10 @@ Each table grasp is a full gripper pose T_O_G (G: +y closing, +z approach, origi
 coordinates T_C_G = T_C_O T_O_G. The gripper body sits ``pad_offset_m`` back along -z, so the TCP (pad centre)
 is T_C_G Tz(-pad_offset_m). The approach enters the object ``entry_depth_m`` behind G along -z: that entry frame
 is the reported "contact" and the start of the prepare pose. Cheap filters (width, down angle, prepare
-workspace) run on every passing grasp. The survivors are ordered by operator (stage "manual") grasps first, then by tilt from vertical in 10 deg bins, then by
-table score; the first ``check_limit`` get the open-gripper sweep against depth (the target's own pixels
-excluded), the bin walls when a bin is configured, and grasp + prepare IK. The first that passes everything is
-the candidate.
+workspace) run on every passing grasp. The survivors are ordered operator (stage "manual") grasps first, then
+by tilt from vertical in 10 deg bins, then by table score; the first ``check_limit`` get the open-gripper sweep
+against depth (the target's own pixels excluded), the bin walls when a bin is configured, and grasp + prepare IK.
+The first that passes everything is the candidate.
 """
 
 import numpy as np

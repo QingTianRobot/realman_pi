@@ -181,11 +181,21 @@ export function mountModelsPanel(log: (message: string) => void) {
         log(`已启用 ${id} 的抓取表`);
         await refresh();
       } else if (button.dataset.action === "preview" || button.dataset.action === "annotate") {
-        if (current?.id !== id) lastExcluded = [];
+        if (current?.id !== id) {
+          lastExcluded = [];
+          // Immediately clear the old model's selection so buttons disable before the fetch resolves
+          selected.clear();
+          table = undefined;
+          updateSelection();
+          annotationList.innerHTML = "";
+          excludedList.innerHTML = "";
+          $("#edit-summary").textContent = "";
+        }
         current = { id, which: button.dataset.action === "annotate" ? "draft" : (button.dataset.which ?? "draft") };
         stopAnnotation();
         await showPreview();
-        if (button.dataset.action === "annotate") startAnnotation();
+        // Fix 2: only start annotation if the model hasn't changed while showPreview was awaited
+        if (button.dataset.action === "annotate" && current?.id === id) startAnnotation();
       }
     } catch (error) { message.textContent = `${button.textContent}失败：${(error as Error).message}`; }
   });
@@ -241,7 +251,10 @@ export function mountModelsPanel(log: (message: string) => void) {
       drawGrasps();
       updateSelection();
       if (editable) await loadEdits();
-    } catch (error) { message.textContent = `预览失败：${(error as Error).message}`; }
+    } catch (error) {
+      // Don't clobber the current model's UI if this showPreview was already superseded
+      if (seq === previewSeq && current?.id === id) message.textContent = `预览失败：${(error as Error).message}`;
+    }
   }
 
   function drawGrasps() {
@@ -305,11 +318,15 @@ export function mountModelsPanel(log: (message: string) => void) {
 
   excludeButton.addEventListener("click", async () => {
     if (!current || selected.size === 0) return;
+    // Capture the model id that owns `table` before any await; refuse to POST if it
+    // no longer matches current.id when the request completes (model switched in flight).
+    const ownId = current.id;
     editResult.textContent = "";
     try {
-      const result = await post(`/api/pose6d/models/${current.id}/excluded`, { grasp_indices: [...selected] });
+      const result = await post(`/api/pose6d/models/${ownId}/excluded`, { grasp_indices: [...selected] });
+      if (current?.id !== ownId) return;
       lastExcluded = result.added;
-      log(`删除 ${current.id} 的 ${result.added.length} 个抓取`);
+      log(`删除 ${ownId} 的 ${result.added.length} 个抓取`);
       await afterEdit();
     } catch (error) { editResult.textContent = `删除失败：${(error as Error).message}`; }
   });
@@ -461,14 +478,26 @@ export function mountModelsPanel(log: (message: string) => void) {
   // pointerup always sets suppressNextClick so the browser's click event (which fires after any
   // pointerup) is never handled twice, and a drag (>4 px) is never mistaken for a pick.
   // The click fallback handles rare environments where pointerup is not emitted at all.
-  let down: { x: number; y: number } | undefined;
+  // pointerId tracks which finger started the interaction; a second finger cancels the pick.
+  let down: { x: number; y: number; pointerId: number } | undefined;
   let suppressNextClick = false;
-  canvas.addEventListener("pointerdown", (event) => { down = { x: event.clientX, y: event.clientY }; });
+  canvas.addEventListener("pointerdown", (event) => {
+    // Fix 5: reset suppression so a touch drag that sent no click won't swallow the next tap.
+    suppressNextClick = false;
+    if (down !== undefined) {
+      // Fix 4: second pointer down (pinch start) — cancel pick for both fingers.
+      down = undefined;
+      return;
+    }
+    down = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+  });
   canvas.addEventListener("pointerup", (event) => {
     const start = down;
+    // Fix 4: ignore pointerup from a different finger than the one that started the down.
+    if (!start || start.pointerId !== event.pointerId) return;
     down = undefined;
     suppressNextClick = true;   // always suppress: either we pick here, or it was a drag — either way, skip click
-    if (!start || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
     if (annotation) pickPoint(event.clientX, event.clientY);
     else pickGrasp(event.clientX, event.clientY, event.shiftKey);
   });

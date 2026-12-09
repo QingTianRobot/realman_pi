@@ -296,7 +296,9 @@ test("shift multi-select selects two grasps and 删除所选 posts both indices"
   await clickCanvas(page);
   await expect(page.locator("#selection-info")).toContainText("#0");
 
-  // Shift-click at the projected screen position of grasp 1 (+92 px right, +35 px down)
+  // Shift-click at the projected screen position of grasp 1.
+  // The +92 px / +35 px offset depends on the viewer's camera framing: 40° vFOV, eye placed at
+  // radius × 4 along (1, 0.8, 1.2) (see pose6d_models_viewer.ts), and the 480 px canvas height.
   const box = (await page.locator("#preview-canvas").boundingBox())!;
   const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
   await page.keyboard.down("Shift");
@@ -404,8 +406,9 @@ test("a stale preview response for a previous model does not replace the current
     await cubeTableReady;
     return route.fulfill({ json: { which: "draft", mesh_scale_to_m: 1, rejected_by: {}, meta: {}, grasps: [AUTO_ROW] } });
   });
+  // cube2's grasp has index 5 (not 0) so the test can tell whose indices were sent in the POST body
   await page.route("**/api/pose6d/models/cube2/table?**", (route: any) =>
-    route.fulfill({ json: { which: "draft", mesh_scale_to_m: 1, rejected_by: {}, meta: {}, grasps: [{ ...AUTO_ROW, index: 0, score: 0.5 }] } }),
+    route.fulfill({ json: { which: "draft", mesh_scale_to_m: 1, rejected_by: {}, meta: {}, grasps: [{ ...AUTO_ROW, index: 5, score: 0.5 }] } }),
   );
   await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/manual",  (route: any) =>
     route.request().method() === "GET" ? route.fulfill({ json: { annotations: [], stale: false } }) : route.fallback());
@@ -436,14 +439,79 @@ test("a stale preview response for a previous model does not replace the current
   await expect(page.locator("#preview-title")).toContainText("cube2");
   await expect(page.locator("#preview-title")).not.toContainText("cube ·");
 
-  // An exclude POST must target cube2, not cube
+  // An exclude POST must target cube2 (not cube) and carry cube2's grasp index (5, not 0)
   let postUrl: string | undefined;
+  let postBody: any;
   await page.route((url: URL) => url.pathname.startsWith("/api/pose6d/models/cube"), (route: any) => {
-    if (route.request().method() === "POST") postUrl = route.request().url();
+    if (route.request().method() === "POST") {
+      postUrl = route.request().url();
+      postBody = route.request().postDataJSON();
+    }
     return route.fallback();
   });
   await clickCanvas(page);
   await expect(page.locator("#exclude-selected")).toBeEnabled({ timeout: 3000 });
   await page.locator("#exclude-selected").click();
   await expect.poll(() => postUrl).toMatch(/\/cube2\/excluded$/);
+  expect(postBody?.grasp_indices).toEqual([5]);
+});
+
+// ---- Round-2 review findings -------------------------------------------------------------------
+
+test("switching models disables 删除所选 immediately and sends no stale POST to /excluded", async ({ page }) => {
+  let releaseCube2Table: (() => void) | undefined;
+  const cube2TableReady = new Promise<void>((resolve) => { releaseCube2Table = resolve; });
+  const posts: string[] = [];
+
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models", (route: any) =>
+    route.fulfill({ json: { root: "/models", pose_server_models: ["cube", "cube2"], models: [
+      summary({ object_id: "cube",  label: "方块",  mesh_scale_to_m: 1, draft: { passing: 1, rejected: 0, stale: false } }),
+      summary({ object_id: "cube2", label: "方块2", mesh_scale_to_m: 1, draft: { passing: 1, rejected: 0, stale: false } }),
+    ] } }),
+  );
+  await page.route("**/api/pose6d/models/cube/mesh.obj",  (route: any) => route.fulfill({ body: CUBE_OBJ, contentType: "text/plain" }));
+  await page.route("**/api/pose6d/models/cube2/mesh.obj", (route: any) => route.fulfill({ body: CUBE_OBJ, contentType: "text/plain" }));
+  await page.route("**/api/pose6d/models/cube/table?**",  (route: any) =>
+    route.fulfill({ json: { which: "draft", mesh_scale_to_m: 1, rejected_by: {}, meta: {}, grasps: [AUTO_ROW] } }));
+  // cube2's table is blocked until we release it
+  await page.route("**/api/pose6d/models/cube2/table?**", async (route: any) => {
+    await cube2TableReady;
+    return route.fulfill({ json: { which: "draft", mesh_scale_to_m: 1, rejected_by: {}, meta: {}, grasps: [AUTO_ROW] } });
+  });
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/manual",  (route: any) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { annotations: [], stale: false } }) : route.fallback());
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube2/manual", (route: any) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { annotations: [], stale: false } }) : route.fallback());
+  // Track POST requests to /excluded for both models
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/excluded", (route: any) => {
+    if (route.request().method() === "POST") posts.push("cube");
+    return route.request().method() === "GET" ? route.fulfill({ json: { excluded: [] } }) : route.fallback();
+  });
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube2/excluded", (route: any) => {
+    if (route.request().method() === "POST") posts.push("cube2");
+    return route.request().method() === "GET" ? route.fulfill({ json: { excluded: [] } }) : route.fallback();
+  });
+
+  await page.goto("pose6d-models.html");
+  const rows = page.locator("#models tbody tr");
+
+  // Preview cube and select a grasp
+  await rows.first().getByRole("button", { name: "预览草稿" }).click();
+  await expect(page.locator("#model-preview")).toBeVisible();
+  await clickCanvas(page);
+  await expect(page.locator("#exclude-selected")).toBeEnabled();
+
+  // Switch to cube2 — its table is blocked; selection must clear immediately
+  await rows.nth(1).getByRole("button", { name: "预览草稿" }).click();
+
+  // 删除所选 must be disabled before cube2's table loads, and no POST must have fired
+  await expect(page.locator("#exclude-selected")).toBeDisabled();
+  expect(posts).toHaveLength(0);
+
+  // Release cube2's table so the page finishes loading
+  releaseCube2Table!();
+  await expect(page.locator("#preview-title")).toContainText("cube2");
+
+  // Still no /excluded POST should have been sent for either model
+  expect(posts).toHaveLength(0);
 });

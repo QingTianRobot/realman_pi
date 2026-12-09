@@ -53,6 +53,7 @@ export const MODELS_PANEL_HTML = `
         <button id="exclude-selected" class="button ghost" type="button" disabled>删除所选</button>
         <button id="annotation-delete" class="button ghost" type="button" hidden>删除整条标注</button>
         <button id="exclude-undo" class="button ghost" type="button" disabled>撤销</button>
+        <p id="edit-result" class="hint"></p>
       </div>
       <div id="annotate-bar" class="annotate-bar" hidden>
         <strong id="annotate-step"></strong>
@@ -92,6 +93,7 @@ export function mountModelsPanel(log: (message: string) => void) {
   const editLists = $<HTMLDetailsElement>("#edit-lists");
   const annotationList = $<HTMLUListElement>("#annotation-list");
   const excludedList = $<HTMLUListElement>("#excluded-list");
+  const editResult = $<HTMLParagraphElement>("#edit-result");
 
   let pollTimer: number | undefined;
   let listing: ModelList | undefined;
@@ -105,12 +107,18 @@ export function mountModelsPanel(log: (message: string) => void) {
   let annotation: { p?: Vec3; q?: Vec3; view?: Vec3 } | undefined;
   let annotationVersion = 0;
   let previewTimer: number | undefined;
+  let previewSeq = 0;
 
   const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
   async function api(path: string, init?: RequestInit) {
     const response = await fetch(path, { cache: "no-store", ...init });
     const payload = await response.json().catch(() => ({}));
-    if (!response.ok) throw Object.assign(new Error(payload.error || `HTTP ${response.status}`), { status: response.status });
+    if (!response.ok) {
+      const errorMsg = response.status === 403
+        ? "没有写权限（只读控制台或来源不被允许）"
+        : payload.error || `HTTP ${response.status}`;
+      throw Object.assign(new Error(errorMsg), { status: response.status });
+    }
     return payload;
   }
   const post = (path: string, payload: unknown) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
@@ -200,16 +208,19 @@ export function mountModelsPanel(log: (message: string) => void) {
 
   async function showPreview() {
     if (!current) return;
+    const seq = ++previewSeq;
     const { id, which } = current;
     try {
       const meshPromise = meshCache?.id === id ? Promise.resolve(meshCache.text)
         : fetch(`/api/pose6d/models/${id}/mesh.obj`, { cache: "no-store" }).then((r) => { if (!r.ok) throw new Error(`网格 HTTP ${r.status}`); return r.text(); });
       const [meshText, loaded] = await Promise.all([meshPromise, loadTable()]);
+      if (seq !== previewSeq || current?.id !== id) return;
       meshCache = { id, text: meshText };
       table = loaded;
       selected.clear();
+      const wasHidden = preview.hidden;
       preview.hidden = false;
-      canvas.scrollIntoView({ behavior: "instant", block: "nearest" });
+      if (wasHidden) canvas.scrollIntoView({ behavior: "instant", block: "nearest" });
       const editable = which === "draft";
       editBar.hidden = !editable;
       editLists.hidden = !editable;
@@ -243,15 +254,17 @@ export function mountModelsPanel(log: (message: string) => void) {
       else if (grasp.excluded) color = EXCLUDED_COLOR;
       else if (grasp.stage === "manual") color = MANUAL_COLOR;
       else color = `hsl(${Math.round(119 * (best > worst ? (grasp.score - worst) / (best - worst) : 1))}, 80%, 45%)`;
-      return { key: grasp.index, T_O_G: grasp.T_O_G, width_m: grasp.width_m, pad_offset_m: grasp.pad_offset_m, color, opacity: grasp.excluded ? 0.35 : 1 };
+      return { key: grasp.index, T_O_G: grasp.T_O_G, width_m: grasp.width_m, pad_offset_m: grasp.pad_offset_m, color, opacity: grasp.excluded ? 0.35 : 1, pickable: !grasp.excluded };
     }));
   }
 
   async function loadEdits() {
     if (!current) return;
     const id = current.id;
+    const seq = ++previewSeq;
     const [manual, excluded] = await Promise.all([api(`/api/pose6d/models/${id}/manual`), api(`/api/pose6d/models/${id}/excluded`)]) as
       [{ annotations: Annotation[]; stale: boolean }, { excluded: Exclusion[] }];
+    if (seq !== previewSeq || current?.id !== id) return;
     $("#edit-summary").textContent = `人工标注 ${manual.annotations.length} · 已删除 ${excluded.excluded.length}${manual.stale ? " · 网格已变更，请检查标注" : ""}`;
     annotationList.innerHTML = manual.annotations.map((a) => `<li><span>${escape(a.id)} <small>${escape(a.created_at)}</small></span><button class="button ghost" type="button" data-annotation="${escape(a.id)}">删除</button></li>`).join("") || `<li class="hint">无</li>`;
     excludedList.innerHTML = excluded.excluded.map((x) => `<li><span>${escape(x.id)} <small>${x.stage === "manual" ? "人工" : "自动"} · ${escape(x.created_at)}</small></span><button class="button ghost" type="button" data-exclusion="${escape(x.id)}">恢复</button></li>`).join("") || `<li class="hint">无</li>`;
@@ -292,32 +305,37 @@ export function mountModelsPanel(log: (message: string) => void) {
 
   excludeButton.addEventListener("click", async () => {
     if (!current || selected.size === 0) return;
+    editResult.textContent = "";
     try {
       const result = await post(`/api/pose6d/models/${current.id}/excluded`, { grasp_indices: [...selected] });
       lastExcluded = result.added;
       log(`删除 ${current.id} 的 ${result.added.length} 个抓取`);
       await afterEdit();
-    } catch (error) { message.textContent = `删除失败：${(error as Error).message}`; }
+    } catch (error) { editResult.textContent = `删除失败：${(error as Error).message}`; }
   });
 
   undoButton.addEventListener("click", async () => {
     if (!current || lastExcluded.length === 0) return;
+    editResult.textContent = "";
     try {
-      for (const id of lastExcluded) await remove(`/api/pose6d/models/${current.id}/excluded/${id}`);
-      log(`撤销删除 ${lastExcluded.join(", ")}`);
-      lastExcluded = [];
+      for (const xid of [...lastExcluded]) {
+        await remove(`/api/pose6d/models/${current.id}/excluded/${xid}`);
+        lastExcluded = lastExcluded.filter((x) => x !== xid);
+      }
+      log(`撤销删除`);
       await afterEdit();
-    } catch (error) { message.textContent = `撤销失败：${(error as Error).message}`; }
+    } catch (error) { editResult.textContent = `撤销失败：${(error as Error).message}`; }
   });
 
   async function deleteAnnotation(annotationId: string) {
     if (!current || !annotationId) return;
     if (!window.confirm(`删除人工标注 ${annotationId}（含它的全部附近位姿）？`)) return;
+    editResult.textContent = "";
     try {
       await remove(`/api/pose6d/models/${current.id}/manual/${annotationId}`);
       log(`删除人工标注 ${annotationId}`);
       await afterEdit();
-    } catch (error) { message.textContent = `删除标注失败：${(error as Error).message}`; }
+    } catch (error) { editResult.textContent = `删除标注失败：${(error as Error).message}`; }
   }
 
   annotationDelete.addEventListener("click", () => void deleteAnnotation(annotationDelete.dataset.id ?? ""));
@@ -328,12 +346,13 @@ export function mountModelsPanel(log: (message: string) => void) {
   excludedList.addEventListener("click", async (event) => {
     const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-exclusion]");
     if (!button || !current) return;
+    editResult.textContent = "";
     try {
       await remove(`/api/pose6d/models/${current.id}/excluded/${button.dataset.exclusion}`);
       log(`恢复 ${button.dataset.exclusion}`);
       lastExcluded = lastExcluded.filter((id) => id !== button.dataset.exclusion);
       await afterEdit();
-    } catch (error) { message.textContent = `恢复失败：${(error as Error).message}`; }
+    } catch (error) { editResult.textContent = `恢复失败：${(error as Error).message}`; }
   });
 
   // -- annotation -------------------------------------------------------------------------------------
@@ -439,26 +458,25 @@ export function mountModelsPanel(log: (message: string) => void) {
   });
 
   // A click (pointer barely moved) picks; a drag orbits the camera.
-  // We use both pointerup (desktop) and click (mobile / touch-enabled test environments) for reliability.
+  // pointerup always sets suppressNextClick so the browser's click event (which fires after any
+  // pointerup) is never handled twice, and a drag (>4 px) is never mistaken for a pick.
+  // The click fallback handles rare environments where pointerup is not emitted at all.
   let down: { x: number; y: number } | undefined;
-  let lastPick = 0;
-  const doPick = (clientX: number, clientY: number, shiftKey: boolean) => {
-    lastPick = Date.now();
-    if (annotation) pickPoint(clientX, clientY);
-    else pickGrasp(clientX, clientY, shiftKey);
-  };
+  let suppressNextClick = false;
   canvas.addEventListener("pointerdown", (event) => { down = { x: event.clientX, y: event.clientY }; });
   canvas.addEventListener("pointerup", (event) => {
     const start = down;
     down = undefined;
+    suppressNextClick = true;   // always suppress: either we pick here, or it was a drag — either way, skip click
     if (!start || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
-    doPick(event.clientX, event.clientY, event.shiftKey);
+    if (annotation) pickPoint(event.clientX, event.clientY);
+    else pickGrasp(event.clientX, event.clientY, event.shiftKey);
   });
-  // Fallback for mobile/touch environments (hasTouch:true in Playwright) where pointerup may not fire
-  // before OrbitControls processes the touch. The click event fires last in the sequence, after any orbiting.
+  // Fallback for environments where pointerup is not emitted (e.g. some touch-only runtimes).
   canvas.addEventListener("click", (event) => {
-    if (Date.now() - lastPick < 50) return;   // pointerup already handled it; skip duplicate
-    doPick(event.clientX, event.clientY, event.shiftKey);
+    if (suppressNextClick) { suppressNextClick = false; return; }
+    if (annotation) pickPoint(event.clientX, event.clientY);
+    else pickGrasp(event.clientX, event.clientY, event.shiftKey);
   });
 
   void refresh();

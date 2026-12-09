@@ -445,7 +445,12 @@ def test_pose6d_manual_and_exclusion_routes(tmp_path):
     annotation_id = saved["annotation"]["id"]
     listing = json.loads(asyncio.run(server._pose6d_manual_list(FakeJsonRequest(None))).body)
     assert [a["id"] for a in listing["annotations"]] == [annotation_id]
-    excluded = json.loads(asyncio.run(server._pose6d_exclude(FakeJsonRequest({"grasp_indices": [0]}))).body)
+    req = type("R", (), {"match_info": {"object_id": "cube"}, "query": {"which": "draft", "top": "1"}})()
+    draft_version = json.loads(asyncio.run(server._pose6d_model_table(req)).body)["draft_version"]
+    response = asyncio.run(server._pose6d_exclude(FakeJsonRequest({"grasp_indices": [0], "draft_version": "old"})))
+    assert response.status == 409
+    excluded = json.loads(asyncio.run(server._pose6d_exclude(
+        FakeJsonRequest({"grasp_indices": [0], "draft_version": draft_version}))).body)
     assert len(excluded["added"]) == 1
     listed = json.loads(asyncio.run(server._pose6d_excluded_list(FakeJsonRequest(None))).body)
     assert [x["id"] for x in listed["excluded"]] == excluded["added"]

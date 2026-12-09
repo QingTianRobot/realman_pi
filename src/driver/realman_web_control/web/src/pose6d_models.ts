@@ -16,7 +16,7 @@ type PreviewGrasp = {
   index: number; T_O_G: Mat4; width_m: number; score: number; entry_depth_m: number; pad_offset_m?: number;
   stage?: string; excluded?: boolean; source_id?: string;
 };
-type Preview = { which: string; mesh_scale_to_m: number; rejected_by: Record<string, number>; grasps: PreviewGrasp[] };
+type Preview = { which: string; mesh_scale_to_m: number; rejected_by: Record<string, number>; grasps: PreviewGrasp[]; draft_version?: string | null };
 type ManualGrasp = { T_O_G: Mat4; width_m: number; pad_offset_m: number; feasible: boolean; reason: string; reason_text: string };
 type ManualPreview = { feasible: boolean; reason_text: string; primary: ManualGrasp; neighbours: ManualGrasp[] };
 type Annotation = { id: string; created_at?: string; rows?: number };
@@ -108,6 +108,7 @@ export function mountModelsPanel(log: (message: string) => void) {
   let annotationVersion = 0;
   let previewTimer: number | undefined;
   let previewSeq = 0;
+  const jobActive = new Map<string, boolean>();   // per model: was its job queued/running at the last poll
 
   const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
   async function api(path: string, init?: RequestInit) {
@@ -127,7 +128,13 @@ export function mountModelsPanel(log: (message: string) => void) {
 
   function render(list: ModelList) {
     listing = list;
-    const running = list.models.some((m) => m.job && (m.job.state === "queued" || m.job.state === "running"));
+    const active = (m: ModelSummary) => !!m.job && (m.job.state === "queued" || m.job.state === "running");
+    const running = list.models.some(active);
+    for (const model of list.models) {
+      // A finished job rebuilt the draft: reload the open preview so its rows and draft_version are current.
+      if (jobActive.get(model.object_id) && !active(model) && current?.id === model.object_id) void showPreview();
+      jobActive.set(model.object_id, active(model));
+    }
     body.innerHTML = list.models.length ? list.models.map((model) => {
       const wapr = list.pose_server_models === null ? `<span class="status">未知</span>`
         : list.pose_server_models.includes(model.object_id) ? `<span class="status ready">已注册</span>` : `<span class="status warn">未注册</span>`;
@@ -276,9 +283,9 @@ export function mountModelsPanel(log: (message: string) => void) {
     const id = current.id;
     const seq = ++previewSeq;
     const [manual, excluded] = await Promise.all([api(`/api/pose6d/models/${id}/manual`), api(`/api/pose6d/models/${id}/excluded`)]) as
-      [{ annotations: Annotation[]; stale: boolean }, { excluded: Exclusion[] }];
+      [{ annotations: Annotation[]; stale: boolean }, { excluded: Exclusion[]; stale?: boolean }];
     if (seq !== previewSeq || current?.id !== id) return;
-    $("#edit-summary").textContent = `人工标注 ${manual.annotations.length} · 已删除 ${excluded.excluded.length}${manual.stale ? " · 网格已变更，请检查标注" : ""}`;
+    $("#edit-summary").textContent = `人工标注 ${manual.annotations.length} · 已删除 ${excluded.excluded.length}${manual.stale ? " · 网格已变更，请检查标注" : ""}${excluded.stale ? " · 网格已变更，请检查删除记录" : ""}`;
     annotationList.innerHTML = manual.annotations.map((a) => `<li><span>${escape(a.id)} <small>${escape(a.created_at)}</small></span><button class="button ghost" type="button" data-annotation="${escape(a.id)}">删除</button></li>`).join("") || `<li class="hint">无</li>`;
     excludedList.innerHTML = excluded.excluded.map((x) => `<li><span>${escape(x.id)} <small>${x.stage === "manual" ? "人工" : "自动"} · ${escape(x.created_at)}</small></span><button class="button ghost" type="button" data-exclusion="${escape(x.id)}">恢复</button></li>`).join("") || `<li class="hint">无</li>`;
   }
@@ -317,13 +324,15 @@ export function mountModelsPanel(log: (message: string) => void) {
   }
 
   excludeButton.addEventListener("click", async () => {
-    if (!current || selected.size === 0) return;
+    if (!current || !table || selected.size === 0) return;
     // Capture the model id that owns `table` before any await; refuse to POST if it
     // no longer matches current.id when the request completes (model switched in flight).
+    // draft_version lets the server refuse indices picked on an older draft (409).
     const ownId = current.id;
+    const draftVersion = table.draft_version ?? "";
     editResult.textContent = "";
     try {
-      const result = await post(`/api/pose6d/models/${ownId}/excluded`, { grasp_indices: [...selected] });
+      const result = await post(`/api/pose6d/models/${ownId}/excluded`, { grasp_indices: [...selected], draft_version: draftVersion });
       if (current?.id !== ownId) return;
       lastExcluded = result.added;
       log(`删除 ${ownId} 的 ${result.added.length} 个抓取`);

@@ -70,10 +70,11 @@
 `<object_id>/excluded.json`：
 
 ```json
-{"excluded": [{"id": "x-<8 hex>", "centre": [x,y,z], "axis": [x,y,z], "approach": [x,y,z], "created_at": "..."}]}
+{"mesh_sha256": "...", "excluded": [{"id": "x-<8 hex>", "centre": [x,y,z], "axis": [x,y,z], "approach": [x,y,z], "created_at": "..."}]}
 ```
 
-重建草稿时，一行匹配某条记录的条件：中心距离 ≤ 2 mm、闭合轴夹角（不计符号）≤ 10°、接近方向夹角 ≤ 10°。
+重建草稿时，一行匹配某条记录的条件：中心距离 ≤ 2 mm、闭合轴夹角（不计符号）≤ 10°、接近方向夹角 ≤ 5°
+（人工附近位姿相隔 10°，不能连带删除；自动抓取接近方向相隔 30°，重新生成后仍匹配）。只标记 `closure_ok=true` 的行。
 两种 roll 一起匹配。匹配到的行置 `closure_ok=false`、`reject_reason="manual_excluded"`，保留在表中。
 按几何匹配而非 `grasp_id`，因此重新生成后仍有效。
 
@@ -102,18 +103,19 @@
 | POST | `/api/pose6d/models/{id}/manual` | 保存标注，重建草稿 |
 | DELETE | `/api/pose6d/models/{id}/manual/{annotation_id}` | 删除标注，重建草稿 |
 | GET | `/api/pose6d/models/{id}/manual` | 标注列表 |
-| POST | `/api/pose6d/models/{id}/excluded` | `{grasp_indices, which: "draft"}` → 新增删除记录，重建草稿 |
+| POST | `/api/pose6d/models/{id}/excluded` | `{grasp_indices, draft_version}` → 新增删除记录，重建草稿；`draft_version` 与当前草稿不符时 409 |
 | DELETE | `/api/pose6d/models/{id}/excluded/{exclusion_id}` | 恢复，重建草稿 |
 | GET | `/api/pose6d/models/{id}/excluded` | 删除列表 |
 
-`table` 预览接口每行增加 `stage`、`excluded` 字段，并可用 `include_excluded=1` 返回灰色行。
+`table` 预览接口每行增加 `stage`、`excluded` 字段，并可用 `include_excluded=1` 返回灰色行，并返回 `draft_version`（`meta.revision`，每次重建草稿换新）。
 写操作沿用现有模型接口的鉴权与生成任务互斥（任务运行中返回 409）。
 
 ## 7. 错误处理
 
 - p、q 距离超出夹爪宽度、射线找不到对侧、主抓取碰撞：preview 返回 `feasible=false` 与中文原因，保存返回 400。
 - `manual.json` / `excluded.json` 损坏：列表接口报错并提示，不影响自动表；重建草稿失败时保留旧 `draft/`。
-- 网格被替换（sha256 变化）：标注与删除记录保留，但页面提示"网格已变更，请检查标注"。
+- 网格被替换（sha256 变化）：标注与删除记录保留（两个文件都记下保存时的 `mesh_sha256`），页面提示"网格已变更"，
+  并且在删除这些旧记录之前不能启用（409）。最后一条删除时清除记下的 sha256。
 
 ## 8. 测试
 

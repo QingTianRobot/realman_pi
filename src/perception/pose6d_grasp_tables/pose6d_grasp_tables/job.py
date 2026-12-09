@@ -83,7 +83,10 @@ def run(model_dir, config_file) -> dict:
         write_table(staging, grasps, meta)
         shutil.rmtree(model_dir / AUTO_DIR, ignore_errors=True)
         os.replace(staging, model_dir / AUTO_DIR)
-        counts = rebuild_draft(model_dir, config_file)
+        try:
+            counts = rebuild_draft(model_dir, config_file)
+        except Exception as error:
+            raise RuntimeError(f"生成成功但重建草稿失败：{error}") from error
     except Exception as error:  # the job must always end in a final state the page can show
         shutil.rmtree(staging, ignore_errors=True)
         return write_job(model_dir, state="failed", message=str(error) or type(error).__name__, finished_at=_now())

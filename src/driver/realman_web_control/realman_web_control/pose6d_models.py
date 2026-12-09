@@ -43,7 +43,8 @@ UPLOAD_ENTRIES = ("mesh.obj", "model.json", "job.json", "job.log", "draft", "dra
 
 def _remove_upload_entries(directory: Path) -> None:
     """Remove what a web upload and its jobs created; anything else in the directory is left alone."""
-    for path in [directory / name for name in UPLOAD_ENTRIES] + list(directory.glob(".draft.*")):
+    leftovers = list(directory.glob(".draft.*")) + list(directory.glob(".draft-old.*"))
+    for path in [directory / name for name in UPLOAD_ENTRIES] + leftovers:
         if path.is_symlink() or path.is_file():
             path.unlink()
         elif path.is_dir():
@@ -59,6 +60,19 @@ class ModelError(Exception):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _draft_version(meta: dict) -> str:
+    """Token that changes on every draft rebuild (older drafts: their timestamps)."""
+    return str(meta.get("revision") or meta.get("rebuilt_at") or meta.get("created_at") or "")
+
+
+def _stale(state: dict, key: str, current_sha: str | None) -> bool:
+    """Edits pinned to a mesh other than the current one; an unknown pin (None) is never stale."""
+    return bool(state[key]) and state["mesh_sha256"] not in (None, current_sha)
+
+
+STALE_EDITS = "网格已更换：请先检查并删除旧的人工标注和删除记录，再启用"
 
 
 def _default_job_command(directory: Path, config_file: Path) -> list[str]:
@@ -197,7 +211,7 @@ class ModelStore:
         except (OSError, ValueError):
             manual = None
         try:
-            excluded = len(read_exclusions(directory))
+            excluded = len(read_exclusions(directory)["excluded"])
         except (OSError, ValueError):
             excluded = None
         return {"object_id": object_id, "label": label, "mesh_file": mesh_file,
@@ -380,6 +394,9 @@ class ModelStore:
                 raise ModelError(409, "还没有生成好的抓取表")
             if draft_summary["stale"]:
                 raise ModelError(409, "网格或单位已变更，请重新生成后再启用")
+            if (_stale(self._edits(directory, read_annotations), "annotations", current_sha)
+                    or _stale(self._edits(directory, read_exclusions), "excluded", current_sha)):
+                raise ModelError(409, STALE_EDITS)
             try:
                 promote(directory)
             except (OSError, ValueError) as error:
@@ -408,6 +425,7 @@ class ModelStore:
         # Use the scale the table was actually generated with; fall back to the record as a last resort.
         scale = table.meta.get("mesh_scale_to_m") or record["mesh_scale_to_m"]
         return {"which": which, "meta": table.meta, "mesh_scale_to_m": float(scale),
+                "draft_version": _draft_version(table.meta) if which == "draft" else None,
                 "rejected_by": (table.meta.get("counts") or {}).get("rejected_by", {}),
                 "grasps": [{"index": int(i), "T_O_G": grasps["T_O_G"][i].tolist(),
                             "width_m": float(grasps["contact_width_m"][i]), "score": float(grasps["score"][i]),
@@ -504,8 +522,7 @@ class ModelStore:
         object_id = self._check_id(object_id)
         state = self._edits(self._model_dir(object_id), read_annotations)
         current = mesh_sha256(self.mesh_path(object_id))
-        return {"annotations": state["annotations"],
-                "stale": bool(state["annotations"]) and state["mesh_sha256"] not in (None, current)}
+        return {"annotations": state["annotations"], "stale": _stale(state, "annotations", current)}
 
     def manual_add(self, object_id, body) -> dict:
         object_id = self._check_id(object_id)
@@ -538,7 +555,7 @@ class ModelStore:
             kept = [a for a in state["annotations"] if a["id"] != annotation_id]
             if len(kept) == len(state["annotations"]):
                 raise ModelError(404, f"没有标注 {annotation_id}")
-            write_annotations(directory, kept, state["mesh_sha256"])
+            write_annotations(directory, kept, state["mesh_sha256"] if kept else None)
             try:
                 counts = self._rebuild(object_id, directory)
             except ModelError:
@@ -549,7 +566,9 @@ class ModelStore:
 
     def excluded_list(self, object_id) -> dict:
         object_id = self._check_id(object_id)
-        return {"excluded": self._edits(self._model_dir(object_id), read_exclusions)}
+        state = self._edits(self._model_dir(object_id), read_exclusions)
+        current = mesh_sha256(self.mesh_path(object_id))
+        return {"excluded": state["excluded"], "stale": _stale(state, "excluded", current)}
 
     def exclude(self, object_id, body) -> dict:
         object_id = self._check_id(object_id)
@@ -558,6 +577,10 @@ class ModelStore:
         if (not isinstance(indices, list) or not 1 <= len(indices) <= MAX_EXCLUDE
                 or any(type(i) is not int for i in indices)):
             raise ModelError(400, f"grasp_indices 必须是 1–{MAX_EXCLUDE} 个整数")
+        seen_version = body.get("draft_version")
+        if not isinstance(seen_version, str):
+            raise ModelError(400, "缺少 draft_version：请刷新预览后重新选择")
+        current = mesh_sha256(self.mesh_path(object_id))
         with self._lock:
             self._check_idle(object_id)
             try:
@@ -566,9 +589,12 @@ class ModelStore:
                 raise ModelError(404, "还没有草稿") from error
             except (OSError, ValueError) as error:
                 raise ModelError(400, f"草稿不可用：{error}") from error
+            if _draft_version(table.meta) != seen_version:
+                raise ModelError(409, "草稿已更新，请刷新预览后重新选择")
             if any(not 0 <= i < len(table) for i in indices):
                 raise ModelError(400, "grasp_indices 超出草稿范围")
-            existing = self._edits(directory, read_exclusions)
+            state = self._edits(directory, read_exclusions)
+            existing = state["excluded"]
             added = []
             for i in dict.fromkeys(indices):
                 T = table.grasps["T_O_G"][i]
@@ -576,11 +602,12 @@ class ModelStore:
                     continue
                 added.append({"id": new_id("x"), **exclusion_record(T), "stage": str(table.grasps["stage"][i]),
                               "created_at": _now()})
-            write_exclusions(directory, existing + added)
+            sha = state["mesh_sha256"] if existing and state["mesh_sha256"] else current
+            write_exclusions(directory, existing + added, sha if existing + added else None)
             try:
                 counts = self._rebuild(object_id, directory)
             except ModelError:
-                write_exclusions(directory, existing)
+                write_exclusions(directory, existing, state["mesh_sha256"])
                 raise
         return {"added": [item["id"] for item in added], "excluded": existing + added, "counts": counts}
 
@@ -589,14 +616,15 @@ class ModelStore:
         directory = self._model_dir(object_id)
         with self._lock:
             self._check_idle(object_id)
-            existing = self._edits(directory, read_exclusions)
+            state = self._edits(directory, read_exclusions)
+            existing = state["excluded"]
             kept = [item for item in existing if item["id"] != exclusion_id]
             if len(kept) == len(existing):
                 raise ModelError(404, f"没有删除记录 {exclusion_id}")
-            write_exclusions(directory, kept)
+            write_exclusions(directory, kept, state["mesh_sha256"] if kept else None)
             try:
                 counts = self._rebuild(object_id, directory)
             except ModelError:
-                write_exclusions(directory, existing)
+                write_exclusions(directory, existing, state["mesh_sha256"])
                 raise
         return {"excluded": kept, "counts": counts}

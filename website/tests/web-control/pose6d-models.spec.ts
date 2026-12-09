@@ -131,7 +131,7 @@ async function cubeWithDraft(page: any, tableRows: () => any[], edits: { annotat
     root: "/models", pose_server_models: ["cube"], models: [summary({ mesh_scale_to_m: 1, draft: { passing: 1, rejected: 0, stale: false }, manual: edits.annotations().length, excluded: edits.excluded().length })] } }));
   await page.route("**/api/pose6d/models/cube/mesh.obj", (route: any) => route.fulfill({ body: CUBE_OBJ, contentType: "text/plain" }));
   await page.route("**/api/pose6d/models/cube/table?**", (route: any) => route.fulfill({ json: {
-    which: "draft", mesh_scale_to_m: 1, rejected_by: {}, meta: {}, grasps: tableRows() } }));
+    which: "draft", mesh_scale_to_m: 1, rejected_by: {}, meta: {}, draft_version: "v1", grasps: tableRows() } }));
   await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/manual" , async (route: any) => route.request().method() === "GET"
     ? route.fulfill({ json: { annotations: edits.annotations(), stale: false } }) : route.fallback());
   await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/excluded", async (route: any) => route.request().method() === "GET"
@@ -208,7 +208,7 @@ test("selecting a grasp deletes it, undo restores it, and a manual row offers de
   await expect(page.locator("#selection-info")).toContainText("人工");
   await expect(page.locator("#annotation-delete")).toBeVisible();
   await page.locator("#exclude-selected").click();
-  await expect.poll(() => excludeBody).toEqual({ grasp_indices: [0] });
+  await expect.poll(() => excludeBody).toEqual({ grasp_indices: [0], draft_version: "v1" });
   await expect(page.locator("#edit-summary")).toContainText("已删除 1");
   await page.locator("#exclude-undo").click();
   await expect.poll(() => deletes).toEqual(["DELETE"]);
@@ -514,4 +514,34 @@ test("switching models disables 删除所选 immediately and sends no stale POST
 
   // Still no /excluded POST should have been sent for either model
   expect(posts).toHaveLength(0);
+});
+
+test("a job finishing while its draft is open reloads the preview and sends the new draft_version", async ({ page }) => {
+  let polls = 0;
+  let tableLoads = 0;
+  let excludeBody: any;
+  await cubeWithDraft(page, () => [AUTO_ROW], { annotations: () => [], excluded: () => [] });
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models", (route: any) => route.fulfill({ json: {
+    root: "/models", pose_server_models: ["cube"], models: [summary({ mesh_scale_to_m: 1, draft: { passing: 1, rejected: 0, stale: false },
+      job: ++polls < 3 ? { state: "running", progress: 0.5, message: "生成中" } : { state: "done", progress: 1, message: "ok" } })] } }));
+  await page.route("**/api/pose6d/models/cube/table?**", (route: any) => {
+    tableLoads += 1;
+    return route.fulfill({ json: { which: "draft", mesh_scale_to_m: 1, rejected_by: {}, meta: {},
+      draft_version: polls < 3 ? "before" : "after", grasps: [AUTO_ROW] } });
+  });
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/excluded", (route: any) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    excludeBody = route.request().postDataJSON();
+    return route.fulfill({ json: { added: ["x-0000abcd"], excluded: [], counts: {} } });
+  });
+
+  await page.goto("pose6d-models.html");
+  await page.locator("#models tbody tr").first().getByRole("button", { name: "预览草稿" }).click();
+  await expect(page.locator("#model-preview")).toBeVisible();
+  await expect(page.locator("#models tbody tr").first()).toContainText("完成", { timeout: 5000 });
+  await expect.poll(() => tableLoads).toBeGreaterThanOrEqual(2);
+  await clickCanvas(page);
+  await expect(page.locator("#selection-info")).toContainText("#0");
+  await page.locator("#exclude-selected").click();
+  await expect.poll(() => excludeBody).toEqual({ grasp_indices: [0], draft_version: "after" });
 });

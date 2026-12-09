@@ -5,6 +5,9 @@ their rows are recomputed on every rebuild, so a mesh or gripper change is picke
 grasps the operator deleted, recorded by geometry so they survive regeneration. ``rebuild_draft`` writes
 ``draft/`` = auto rows + manual rows; excluded rows stay in the table with ``closure_ok=false`` and
 ``reject_reason="manual_excluded"`` so the page can show and restore them. Enabling still copies ``draft/``.
+Both edit files pin the ``mesh_sha256`` they were made on, so a replaced mesh can be detected (they are kept but
+block enabling until the operator removes them). Every rebuild stamps ``meta["revision"]``, a fresh token the page
+echoes back when it excludes rows by index, so a selection made on an older draft is refused.
 """
 
 from __future__ import annotations
@@ -32,7 +35,11 @@ ANNOTATIONS_FILE = "manual.json"
 EXCLUSIONS_FILE = "excluded.json"
 EXCLUDED_REASON = "manual_excluded"
 MATCH_DISTANCE_M = 0.002
-MATCH_ANGLE_DEG = 10.0
+# Manual neighbours are 10 deg apart about the closing axis, so the approach match must stay well under that to
+# delete one row without its neighbours; generated rows are 30 deg apart (approach_steps 12), so 5 deg still finds
+# the same grasp after regeneration.
+MATCH_AXIS_DEG = 10.0
+MATCH_APPROACH_DEG = 5.0
 ROW_KEYS = tuple(GRASP_FIELDS) + ("entry_depth_m", "source_id")
 ANNOTATION_ID = re.compile(r"^m-[0-9a-f]{8}$")
 EXCLUSION_ID = re.compile(r"^x-[0-9a-f]{8}$")
@@ -75,11 +82,13 @@ def write_annotations(model_dir, annotations, mesh_sha) -> None:
     write_json(Path(model_dir) / ANNOTATIONS_FILE, {"mesh_sha256": mesh_sha, "annotations": list(annotations)})
 
 
-def read_exclusions(model_dir) -> list:
-    """The exclusion records; [] when missing, ValueError when malformed."""
+def read_exclusions(model_dir) -> dict:
+    """{"mesh_sha256": str | None, "excluded": [...]}; empty when missing, ValueError when malformed.
+
+    Files written before the sha was kept read as mesh_sha256 None (unknown, never stale)."""
     path = Path(model_dir) / EXCLUSIONS_FILE
     if not path.exists():
-        return []
+        return {"mesh_sha256": None, "excluded": []}
     value = read_json(path)
     items = value.get("excluded") if isinstance(value, dict) else None
     if not isinstance(items, list):
@@ -89,11 +98,11 @@ def read_exclusions(model_dir) -> list:
                 or not EXCLUSION_ID.fullmatch(item["id"]) or not _vector(item.get("centre"))
                 or not _vector(item.get("axis"), nonzero=True) or not _vector(item.get("approach"), nonzero=True)):
             raise ValueError(f"{EXCLUSIONS_FILE} 含无效记录")
-    return items
+    return {"mesh_sha256": value.get("mesh_sha256"), "excluded": items}
 
 
-def write_exclusions(model_dir, items) -> None:
-    write_json(Path(model_dir) / EXCLUSIONS_FILE, {"excluded": list(items)})
+def write_exclusions(model_dir, items, mesh_sha=None) -> None:
+    write_json(Path(model_dir) / EXCLUSIONS_FILE, {"mesh_sha256": mesh_sha, "excluded": list(items)})
 
 
 def exclusion_record(T) -> dict:
@@ -102,18 +111,20 @@ def exclusion_record(T) -> dict:
 
 
 def excluded_mask(T_O_G, records) -> np.ndarray:
-    """Rows within MATCH_DISTANCE_M and MATCH_ANGLE_DEG of any record (closing axis sign ignored: both rolls)."""
+    """Rows matching any record: centre within MATCH_DISTANCE_M, closing axis within MATCH_AXIS_DEG (sign ignored:
+    both rolls) and approach within MATCH_APPROACH_DEG."""
     T = np.asarray(T_O_G, dtype=np.float64).reshape(-1, 4, 4)
     mask = np.zeros(len(T), dtype=bool)
-    cos_limit = math.cos(math.radians(MATCH_ANGLE_DEG))
+    cos_axis = math.cos(math.radians(MATCH_AXIS_DEG))
+    cos_approach = math.cos(math.radians(MATCH_APPROACH_DEG))
     for record in records:
         centre = np.asarray(record["centre"], dtype=np.float64)
         axis = np.asarray(record["axis"], dtype=np.float64)
         approach = np.asarray(record["approach"], dtype=np.float64)
         axis, approach = axis / np.linalg.norm(axis), approach / np.linalg.norm(approach)
         near = np.linalg.norm(T[:, :3, 3] - centre, axis=1) <= MATCH_DISTANCE_M + 1e-9
-        same_axis = np.abs(T[:, :3, 1] @ axis) >= cos_limit
-        same_approach = T[:, :3, 2] @ approach >= cos_limit
+        same_axis = np.abs(T[:, :3, 1] @ axis) >= cos_axis
+        same_approach = T[:, :3, 2] @ approach >= cos_approach
         mask |= near & same_axis & same_approach
     return mask
 
@@ -167,7 +178,7 @@ def rebuild_draft(model_dir, config_file) -> dict:
     gripper, params = _load_config(config_file)
     model = read_model(model_dir)
     annotations = read_annotations(model_dir)["annotations"]
-    exclusions = read_exclusions(model_dir)
+    exclusions = read_exclusions(model_dir)["excluded"]
     _migrate(model_dir)
     auto = model_dir / AUTO_DIR
     base = read_table(auto) if (auto / "meta.json").is_file() else None
@@ -193,7 +204,8 @@ def rebuild_draft(model_dir, config_file) -> dict:
     grasps = {key: np.concatenate([part[key] for part in parts]) for key in ROW_KEYS}
     grasps["stage"] = grasps["stage"].astype("<U16")
     grasps["source_id"] = grasps["source_id"].astype("<U16")
-    mask = excluded_mask(grasps["T_O_G"], exclusions)
+    # only passing rows can be deleted: rows the generator rejected keep their own reason
+    mask = excluded_mask(grasps["T_O_G"], exclusions) & grasps["closure_ok"].astype(bool)
     grasps["closure_ok"] = grasps["closure_ok"].astype(bool) & ~mask
     grasps["reject_reason"] = np.where(mask, EXCLUDED_REASON, grasps["reject_reason"]).astype("<U40")
     grasps["grasp_id"] = np.arange(len(mask), dtype=np.int64)
@@ -207,7 +219,7 @@ def rebuild_draft(model_dir, config_file) -> dict:
                   excluded=int(mask.sum()), rejected_by=rejected_by)
     meta.update(counts=counts,
                 caveats=[c for c in meta.get("caveats") or [] if not c.startswith(CAVEAT_PREFIX)] + caveats,
-                overlay={"annotations": len(annotations), "exclusions": len(exclusions)}, rebuilt_at=now())
+                overlay={"annotations": len(annotations), "exclusions": len(exclusions)}, rebuilt_at=now(), revision=uuid.uuid4().hex)
     staging = model_dir / f".draft.{uuid.uuid4().hex}"
     retired = model_dir / f".draft-old.{uuid.uuid4().hex}"
     try:

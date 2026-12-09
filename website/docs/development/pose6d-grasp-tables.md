@@ -34,7 +34,7 @@ description: 为每个物体生成并启用抓取表，替代手工标注的四�
 
 ### 生成抓取表
 
-点击「生成抓取表」按钮，后端启动 `python3 -m pose6d_grasp_tables.job <model_dir> --config <pose6d_perception.yaml>`，同一时刻只能有一个物体在生成（全局串行）。页面以 `GET /api/pose6d/models/<id>` 轮询 `job.json` 进度，实时显示进度条和阶段消息。生成结果写到 `draft_auto/`，随后由它加上人工标注、减去人工删除重建 `draft/`；`enabled/` 在生成期间不受影响——生成失败留下之前的草稿。
+点击「生成抓取表」按钮，后端启动 `python3 -m pose6d_grasp_tables.job <model_dir> --config <pose6d_perception.yaml>`，同一时刻只能有一个物体在生成（全局串行）。页面以 `GET /api/pose6d/models/<id>` 轮询 `job.json` 进度，实时显示进度条和阶段消息。生成结果写到 `draft_auto/`，随后由它加上人工标注、减去人工删除重建 `draft/`；`enabled/` 在生成期间不受影响——生成失败留下之前的草稿。若生成成功但重建草稿失败（例如 `manual.json` 损坏），任务以 failed 结束，消息为「生成成功但重建草稿失败：…」，`draft_auto/` 已是新表，`draft/` 仍是旧草稿。
 
 配置物体（已在 `pose6d_perception.yaml` 的 `models:` 中注册，如 `eu_plug_1124`）同样可以生成；启动前后端会根据当前配置和网格 sha256 重建 `model.json`，网格文件不会被移动。
 
@@ -55,13 +55,17 @@ WAPR 列显示该 ID 是否已被 WAPR 位姿服务器识别（每 30 s 探测�
 3. 页面实时显示服务端的检查结果：深绿 = 可行，红 = 不可行（原因：两侧找不到表面、宽度超出夹爪、夹爪先碰到其他表面、张开的手指与物体重叠、掌部碰到物体）；浅绿是附近另外找到的可行位姿——接近角 ±10°/±20°/±30°、中心沿指腹宽度方向 ±3 mm 的组合中可行的，按与标注的接近程度取前 8 个。
 4. 「保存标注」后，草稿立即重建：标注本身和附近位姿各出两种夹爪朝向（绕接近轴 180°），全部排在自动抓取之前。不可行的标注不能保存。
 
-`manual.json` 只记录点和方向；每次重建都按当前网格和夹爪参数重新计算。网格被替换后标注保留，但列表标出「网格已变更，请检查标注」；在新网格上不再可行的标注会被跳过，并写进草稿的 caveats。
+`manual.json` 只记录点和方向；每次重建都按当前网格和夹爪参数重新计算。在新网格上不再可行的标注会被跳过，并写进草稿的 caveats。
+
+**替换网格之后：** `manual.json` 和 `excluded.json` 各自记下保存时网格的 `mesh_sha256`。网格被替换后，旧的标注和删除记录都保留，列表分别标出「网格已变更，请检查标注」「网格已变更，请检查删除记录」，但**草稿不能启用**（409「网格已更换：请先检查并删除旧的人工标注和删除记录，再启用」）——旧网格上的标注会以最高优先级进入识别，删除记录也可能删错位置。逐条删除旧标注、恢复旧删除记录后即可启用；最后一条删掉时记下的 sha256 一并清除，之后的新编辑记下新网格。本功能之前写的 `excluded.json` 没有 sha256，视为未知（不算过期），下一次删除时补写。
 
 ### 删除不可用的抓取
 
 在草稿预览里点夹爪线框选中（Shift 多选），选中项显示来源、分数和宽度。「删除所选」把它们写进 `excluded.json`，「撤销」恢复刚才那次删除，「已删除」列表里可以逐条恢复。选中人工抓取时还可以「删除整条标注」（连同它的附近位姿）。
 
-删除按几何记录（抓取中心、闭合轴、接近方向），不按编号：中心相距 ≤ 2 mm、闭合轴夹角（不分正负）≤ 10°、接近方向夹角 ≤ 10° 的行都算同一个抓取，所以两种夹爪朝向一起删除，重新生成抓取表后也仍然删除。被删除的行留在表里，`closure_ok = false`、`reject_reason = "manual_excluded"`，识别时不使用。
+页面按行号提交选择，同时带上预览时草稿的版本（`draft_version`，每次重建草稿都会变）。如果在此期间草稿已被重建（生成任务完成、另一个标签页修改了标注或删除），服务端返回 409「草稿已更新，请刷新预览后重新选择」，不会删错行。正在预览的物体生成完成时，页面会自动重新加载预览。
+
+删除按几何记录（抓取中心、闭合轴、接近方向），不按编号：中心相距 ≤ 2 mm、闭合轴夹角（不分正负）≤ 10°、接近方向夹角 ≤ 5° 的行都算同一个抓取，所以两种夹爪朝向一起删除，重新生成抓取表后也仍然删除。接近方向只容差 5°：人工标注的附近位姿彼此相隔 10°，删除其中一个不会连带删掉相邻的；自动抓取的接近方向相隔 30°，重新生成后仍能匹配。只有通过筛选的行会被删除标记，生成时已淘汰的行保留原来的淘汰原因。被删除的行留在表里，`closure_ok = false`、`reject_reason = "manual_excluded"`，识别时不使用。
 
 人工标注和删除都只改草稿；点「启用」后下一次识别才生效。生成任务运行期间不能修改（409）。
 
@@ -81,16 +85,17 @@ WAPR 列显示该 ID 是否已被 WAPR 位姿服务器识别（每 30 s 探测�
     job.json                {state: queued|running|done|failed, progress, message, started_at, finished_at, counts, ...}
     draft_auto/             生成器输出（grasps.npz + meta.json）
     manual.json             人工标注 {mesh_sha256, annotations: [{id, p, q, approach, created_at, rows}]}
-    excluded.json           人工删除 {excluded: [{id, centre, axis, approach, stage, created_at}]}
+    excluded.json           人工删除 {mesh_sha256, excluded: [{id, centre, axis, approach, stage, created_at}]}
     draft/                  draft_auto + 人工标注行 − 人工删除（每次修改后重建）
       grasps.npz
-      meta.json             counts 含 manual / excluded；overlay = {annotations, exclusions}
+      meta.json             counts 含 manual / excluded；overlay = {annotations, exclusions}；rebuilt_at、revision（每次重建换新）
     tables/
       <时间戳>/             历史启用副本（保留最近 3 份）
         grasps.npz
         meta.json
     enabled -> tables/<时间戳>    相对软链接，原子切换
     .draft.<hex>/           写入中的暂存目录（完成后重命名，失败则删除）
+    .draft-old.<hex>/       重建时换下的旧草稿（换好后删除；替换网格时一并清理）
 ```
 
 配置物体（`eu_plug_1124` 等）的 `mesh_dir` 指向另一个路径，`model.json` / `draft` / `enabled` 写在该 `mesh_dir` 下，网格文件原地引用不移动。在本功能之前生成的 `draft/` 第一次被修改时复制为 `draft_auto/`。替换网格会删除 `draft_auto/`、`draft/`、`tables/`、`enabled`，但保留 `manual.json` 与 `excluded.json`。
@@ -509,6 +514,8 @@ python3 -m pose6d_perception.replay <bundle_dir> \
 
 **查询参数：** `which=draft|enabled`（默认 `draft`），`top=N`（默认 50，上限 500）。
 
+`draft_version`：草稿版本（`meta.revision`，旧草稿取 `rebuilt_at` / `created_at`），删除抓取时原样带回；`which=enabled` 时为 `null`。
+
 **响应**
 
 ```json
@@ -516,6 +523,7 @@ python3 -m pose6d_perception.replay <bundle_dir> \
   "which": "draft",
   "meta": {"schema": "posemarker.grasp_asset/1", "mesh_sha256": "...", "counts": {...}, ...},
   "mesh_scale_to_m": 0.001,
+  "draft_version": "3f2a…",
   "rejected_by": {"closing_blocked": 120, "finger_overlaps_object_when_open": 60},
   "grasps": [
     {"index": 0, "T_O_G": [[...]], "width_m": 0.038, "score": 0.87, "entry_depth_m": 0.012}
@@ -531,7 +539,7 @@ python3 -m pose6d_perception.replay <bundle_dir> \
 
 ### `POST /api/pose6d/models/{object_id}/enable`
 
-把 `draft/` 提升为 `enabled`（原子软链接切换）。草稿不存在、草稿已过期（网格 sha256 不符）或任务正在运行时返回 409。
+把 `draft/` 提升为 `enabled`（原子软链接切换）。草稿不存在、草稿已过期（网格 sha256 不符）、人工标注或删除记录是在旧网格上做的、或任务正在运行时返回 409。
 
 **响应：** 成功返回该物体的 summary；失败返回 `{"error": "..."}` 加对应状态码。
 
@@ -543,8 +551,8 @@ python3 -m pose6d_perception.replay <bundle_dir> \
 | GET | `/api/pose6d/models/{object_id}/manual` | `{annotations, stale}` |
 | POST | `/api/pose6d/models/{object_id}/manual` | 保存标注并重建草稿；不可行 400，生成中 409 |
 | DELETE | `/api/pose6d/models/{object_id}/manual/{annotation_id}` | 删除整条标注并重建草稿；不存在 404 |
-| GET | `/api/pose6d/models/{object_id}/excluded` | `{excluded}` |
-| POST | `/api/pose6d/models/{object_id}/excluded` | 请求 `{grasp_indices: [...]}`（草稿行号，1–500 个）；返回 `{added, excluded, counts}` |
+| GET | `/api/pose6d/models/{object_id}/excluded` | `{excluded, stale}` |
+| POST | `/api/pose6d/models/{object_id}/excluded` | 请求 `{grasp_indices: [...], draft_version}`（草稿行号，1–500 个；`draft_version` 取自 `table` 预览）；返回 `{added, excluded, counts}`；缺少 `draft_version` 400，草稿已重建 409 |
 | DELETE | `/api/pose6d/models/{object_id}/excluded/{exclusion_id}` | 恢复一条删除并重建草稿 |
 
 `GET .../table` 增加 `include_excluded=1`（把已删除行附在末尾），每行增加 `stage`、`excluded`、`source_id`。summary 增加 `manual`、`excluded`（条数；文件损坏时为 null）。写操作与上传相同，校验 Origin。

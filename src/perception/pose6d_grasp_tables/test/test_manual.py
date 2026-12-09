@@ -94,3 +94,15 @@ def test_vector_inputs_may_be_arrays(tmp_path):
     assert grasp.feasible
     grasp.T_O_G[0, 3] = 99.0
     assert evaluate(ctx, *TOP).T_O_G[0, 3] != 99.0
+
+
+@pytest.mark.parametrize("approach", [[0, 0, -1], [0, 1, -1], [0, -1, -2], [0, .3, -1], [0, -1, 0]])
+def test_excluding_the_primary_row_keeps_every_neighbour(tmp_path, approach):
+    """Neighbours sit exactly 10 deg apart, so the approach match must be tighter than that."""
+    from pose6d_grasp_tables.overlay import excluded_mask, exclusion_record
+
+    primary, neighbours = annotate(context(tmp_path, (40, 40, 40)), [.02, 0, 0], [-.02, 0, 0], approach)
+    assert primary.feasible and any(g.angle_deg != 0 for g in neighbours)
+    rows = manual_rows([primary, *neighbours], "m-0000abcd", GRIPPER)
+    mask = excluded_mask(rows["T_O_G"], [exclusion_record(rows["T_O_G"][0])])
+    assert mask.tolist() == [True, True] + [False] * (len(mask) - 2)

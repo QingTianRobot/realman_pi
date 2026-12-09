@@ -7,8 +7,8 @@ import pytest
 import yaml
 
 from pose6d_grasp_tables.fixtures import box_obj, hand_built_table
-from pose6d_grasp_tables.overlay import (EXCLUDED_REASON, exclusion_record, rebuild_draft, write_annotations,
-                                         write_exclusions)
+from pose6d_grasp_tables.overlay import (EXCLUDED_REASON, exclusion_record, read_exclusions, rebuild_draft,
+                                         write_annotations, write_exclusions)
 from pose6d_grasp_tables.table import mesh_sha256, read_table, write_json, write_table
 
 REPO_YAML = Path(__file__).resolve().parents[4] / "config/ros/pose6d_perception.yaml"
@@ -171,3 +171,38 @@ def test_rename_failure_keeps_the_old_draft(tmp_path):
     # No .draft* leftovers
     draft_files = list(directory.glob(".draft*"))
     assert len(draft_files) == 0, f"Found leftover draft files: {draft_files}"
+
+
+def test_exclusions_only_apply_to_passing_rows(tmp_path):
+    directory = model(tmp_path)
+    grasps, meta = hand_built_table([np.eye(4), shifted(.01)], widths=[.04] * 2, scores=[.9, .8],
+                                    closure_ok=[False, True], mesh_sha256=mesh_sha256(directory / "mesh.obj"))
+    meta["counts"]["rejected_by"] = {"finger_overlaps_object_when_open": 1}
+    meta["mesh_scale_to_m"] = 0.001
+    write_table(directory / "draft_auto", grasps, meta)
+    write_exclusions(directory, [{"id": "x-0000abcd", **exclusion_record(np.eye(4)), "created_at": "x"}])
+    counts = rebuild_draft(directory, config(tmp_path))
+    draft = read_table(directory / "draft")
+    assert draft.grasps["reject_reason"].tolist() == ["finger_overlaps_object_when_open", ""]
+    assert counts["excluded"] == 0 and EXCLUDED_REASON not in counts["rejected_by"]
+    assert counts["passing"] == 1 and counts["rejected"] == 1
+
+
+def test_every_rebuild_gets_a_new_revision(tmp_path):
+    directory = model(tmp_path)
+    auto_table(directory, [np.eye(4)])
+    rebuild_draft(directory, config(tmp_path))
+    first = read_table(directory / "draft").meta["revision"]
+    rebuild_draft(directory, config(tmp_path))
+    second = read_table(directory / "draft").meta["revision"]
+    assert first and second and first != second
+
+
+def test_exclusions_record_the_mesh_they_were_made_on(tmp_path):
+    directory = model(tmp_path)
+    assert read_exclusions(directory) == {"mesh_sha256": None, "excluded": []}
+    record = {"id": "x-0000abcd", **exclusion_record(np.eye(4)), "created_at": "x"}
+    write_exclusions(directory, [record], "a" * 64)
+    assert read_exclusions(directory) == {"mesh_sha256": "a" * 64, "excluded": [record]}
+    write_json(directory / "excluded.json", {"excluded": [record]})          # written before the sha was kept
+    assert read_exclusions(directory) == {"mesh_sha256": None, "excluded": [record]}

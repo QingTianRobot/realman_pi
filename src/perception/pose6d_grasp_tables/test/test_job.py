@@ -99,3 +99,16 @@ def test_job_keeps_manual_annotations_in_the_draft(tmp_path):
     draft = read_table(directory / "draft")
     assert draft.grasps["stage"][draft.passing_order()[0]] == "manual"
     assert len(draft) == len(read_table(directory / "draft_auto")) + 18
+
+
+def test_a_failed_rebuild_after_generation_says_so(tmp_path, monkeypatch):
+    directory = model(tmp_path, 40)
+
+    def broken(model_dir, config_file):
+        raise ValueError("manual.json 格式错误")
+
+    monkeypatch.setattr(job, "rebuild_draft", broken)
+    record = run(directory, config(tmp_path))
+    assert record["state"] == "failed"
+    assert record["message"] == "生成成功但重建草稿失败：manual.json 格式错误"
+    assert (directory / "draft_auto" / "grasps.npz").is_file()

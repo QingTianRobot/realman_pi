@@ -15,7 +15,7 @@ description: 为每个物体生成并启用抓取表，替代手工标注的四�
 
 ## 操作流程
 
-打开 `:8765/pose6d.html`，页面顶部出现「物体模型」面板。
+打开 `:8765/pose6d-models.html`（`/pose6d.html` 顶栏「物体模型与抓取表」按钮）。上传、生成、预览、人工标注、删除和启用都在这个页面。
 
 ### 上传网格
 
@@ -34,7 +34,7 @@ description: 为每个物体生成并启用抓取表，替代手工标注的四�
 
 ### 生成抓取表
 
-点击「生成抓取表」按钮，后端启动 `python3 -m pose6d_grasp_tables.job <model_dir> --config <pose6d_perception.yaml>`，同一时刻只能有一个物体在生成（全局串行）。页面以 `GET /api/pose6d/models/<id>` 轮询 `job.json` 进度，实时显示进度条和阶段消息。生成结果写到 `draft/`；`enabled/` 在生成期间不受影响——生成失败留下之前的草稿。
+点击「生成抓取表」按钮，后端启动 `python3 -m pose6d_grasp_tables.job <model_dir> --config <pose6d_perception.yaml>`，同一时刻只能有一个物体在生成（全局串行）。页面以 `GET /api/pose6d/models/<id>` 轮询 `job.json` 进度，实时显示进度条和阶段消息。生成结果写到 `draft_auto/`，随后由它加上人工标注、减去人工删除重建 `draft/`；`enabled/` 在生成期间不受影响——生成失败留下之前的草稿。
 
 配置物体（已在 `pose6d_perception.yaml` 的 `models:` 中注册，如 `eu_plug_1124`）同样可以生成；启动前后端会根据当前配置和网格 sha256 重建 `model.json`，网格文件不会被移动。
 
@@ -44,9 +44,30 @@ WAPR 列显示该 ID 是否已被 WAPR 位姿服务器识别（每 30 s 探测�
 
 生成完成后，点击「预览草稿」（或「预览启用」），列表下方出现全宽 3D 预览区（位于事件日志之上）：画布内物体网格与夹爪线框叠加（颜色越绿分数越高），画布下方一行显示通过数量和生成时淘汰计数。
 
+预览中自动抓取按分数着色（越绿越高），人工标注的抓取为蓝色，已删除的为灰色（取消「显示已删除」可隐藏）。
+
+### 人工标注
+
+点「人工标注」（列表行或预览上方）进入标注模式：
+
+1. 在模型表面点第一个接触点，再点第二个。两点连线就是夹爪闭合方向；接触点不必点得很准——服务端让两侧夹爪从张口最大处向内闭合，各自碰到的第一个表面才是真正的接触点。
+2. 接近方向默认取点第二个点时的视角方向（去掉沿闭合轴的分量）。用「接近角」滑条绕闭合轴旋转；转动视角后点「按当前视角」重新取默认方向。
+3. 页面实时显示服务端的检查结果：深绿 = 可行，红 = 不可行（原因：两侧找不到表面、宽度超出夹爪、夹爪先碰到其他表面、张开的手指与物体重叠、掌部碰到物体）；浅绿是附近另外找到的可行位姿——接近角 ±10°/±20°/±30°、中心沿指腹宽度方向 ±3 mm 的组合中可行的，按与标注的接近程度取前 8 个。
+4. 「保存标注」后，草稿立即重建：标注本身和附近位姿各出两种夹爪朝向（绕接近轴 180°），全部排在自动抓取之前。不可行的标注不能保存。
+
+`manual.json` 只记录点和方向；每次重建都按当前网格和夹爪参数重新计算。网格被替换后标注保留，但列表标出「网格已变更，请检查标注」；在新网格上不再可行的标注会被跳过，并写进草稿的 caveats。
+
+### 删除不可用的抓取
+
+在草稿预览里点夹爪线框选中（Shift 多选），选中项显示来源、分数和宽度。「删除所选」把它们写进 `excluded.json`，「撤销」恢复刚才那次删除，「已删除」列表里可以逐条恢复。选中人工抓取时还可以「删除整条标注」（连同它的附近位姿）。
+
+删除按几何记录（抓取中心、闭合轴、接近方向），不按编号：中心相距 ≤ 2 mm、闭合轴夹角（不分正负）≤ 10°、接近方向夹角 ≤ 10° 的行都算同一个抓取，所以两种夹爪朝向一起删除，重新生成抓取表后也仍然删除。被删除的行留在表里，`closure_ok = false`、`reject_reason = "manual_excluded"`，识别时不使用。
+
+人工标注和删除都只改草稿；点「启用」后下一次识别才生效。生成任务运行期间不能修改（409）。
+
 ### 启用
 
-预览确认后，点击「启用」：后端把 `draft/` 复制为 `tables/<时间戳>/`，然后原子地将 `enabled` 软链接切换到新目录（旧链接先写临时名再 `os.replace`）。已启用的抓取表最多保留最近 3 份。**下一次识别立即使用新表，不需要重启任何进程。**
+预览确认后，点击「启用」：后端把 `draft/` 复制为 `tables/<时间戳>/`，然后原子地将 `enabled` 软链接切换到新目录（旧链接先写临时名再 `os.replace`）。已启用的抓取表最多保留最近 3 份。**下一次识别立即使用新表，不需要重启任何进程。** 启用的是重建后的 `draft/`，人工标注与删除随之生效。
 
 ## 文件布局
 
@@ -57,19 +78,22 @@ WAPR 列显示该 ID 是否已被 WAPR 位姿服务器识别（每 30 s 探测�
   <object_id>/
     model.json              {object_id, label, mesh_file, mesh_scale_to_m, mesh_sha256, source, created_at, ...}
     mesh.obj                上传的网格（字节不变）
-    job.json                {state: queued|running|done|failed, progress, message, started_at, finished_at, ...}
-    draft/
-      grasps.npz            最新生成的抓取表
-      meta.json             表的元数据
+    job.json                {state: queued|running|done|failed, progress, message, started_at, finished_at, counts, ...}
+    draft_auto/             生成器输出（grasps.npz + meta.json）
+    manual.json             人工标注 {mesh_sha256, annotations: [{id, p, q, approach, created_at, rows}]}
+    excluded.json           人工删除 {excluded: [{id, centre, axis, approach, stage, created_at}]}
+    draft/                  draft_auto + 人工标注行 − 人工删除（每次修改后重建）
+      grasps.npz
+      meta.json             counts 含 manual / excluded；overlay = {annotations, exclusions}
     tables/
       <时间戳>/             历史启用副本（保留最近 3 份）
         grasps.npz
         meta.json
     enabled -> tables/<时间戳>    相对软链接，原子切换
-    .draft.<hex>/           生成中的暂存目录（生成完成后重命名为 draft/，失败则删除）
+    .draft.<hex>/           写入中的暂存目录（完成后重命名，失败则删除）
 ```
 
-配置物体（`eu_plug_1124` 等）的 `mesh_dir` 指向另一个路径，`model.json` / `draft` / `enabled` 写在该 `mesh_dir` 下，网格文件原地引用不移动。
+配置物体（`eu_plug_1124` 等）的 `mesh_dir` 指向另一个路径，`model.json` / `draft` / `enabled` 写在该 `mesh_dir` 下，网格文件原地引用不移动。在本功能之前生成的 `draft/` 第一次被修改时复制为 `draft_auto/`。替换网格会删除 `draft_auto/`、`draft/`、`tables/`、`enabled`，但保留 `manual.json` 与 `excluded.json`。
 
 **`pose6d_perception` 启动时的注册：** 除配置文件里的条目外，节点还扫描 `POSE6D_MODEL_DIR` 下的每个子目录，读取 `model.json` 自动注册未列出的上传物体。以 `.` 开头的隐藏目录跳过；`model.json` 中的 `object_id` 与目录名不一致时打印 WARNING 并跳过。配置文件条目优先，同 ID 不会被上传目录覆盖。
 
@@ -102,6 +126,7 @@ WAPR 列显示该 ID 是否已被 WAPR 位姿服务器识别（每 30 s 探测�
 | 字段 | 形状 | 类型 | 说明 |
 |------|------|------|------|
 | `entry_depth_m` | (N,) | float64 | 物体在夹爪柱内从抓取中心向掌部方向延伸的深度（m）；接近通道和准备位从此处往回退 |
+| `source_id` | (N,) | `<U16` | 人工标注行为标注 ID（`m-xxxxxxxx`），生成的行为空串。`stage = "manual"` 标记操作员添加的行。 |
 
 **`pad_offset_m` 在本包中已填充：** 该字段记录从指腹中心向指尖方向的接触距离（m），由 `grasp_tables.pad_offsets_m`（配置为 `[0.0, 0.010, 0.020, 0.025]`）驱动。25 mm 让接触点离指尖只剩 5 mm：传送带上平躺的插头（约 16 mm 高）需要它，较小的偏移会让指尖碰到带面。每个通过 NMS 的姿态会为每个偏移量各生成一行；相应的 TCP 位姿为 `T_O_G · Tz(−pad_offset_m)`，即夹爪整体沿接近方向后退该偏移量，使指腹更深处接触物体。
 
@@ -160,6 +185,7 @@ vendored 加载器位于 `src/perception/pose6d_grasp_tables/pose6d_grasp_tables
 | `closing_blocked` | 夹爪张开时两指腹之间（闭合行程内）有物体点 |
 | `finger_overlaps_object_when_open` | 张开的手指（23 mm 宽、`finger_thickness_m` 厚的直板，从掌面延伸到指尖）与物体重叠 |
 | `palm_object_clearance` | 掌部盒（G 系 −z 方向 0.123 m–0.250 m 之间、|x|/|y| ≤ 37.5 mm）内有物体点 |
+| `manual_excluded` | 操作员在草稿预览中手动删除（`excluded.json` 记录）；`closure_ok = false`，识别时跳过 |
 
 夹爪参数（来自 `config/ros/pose6d_perception.yaml` 的 `gripper:` 节）：
 
@@ -208,9 +234,11 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 
 `pose6d_perception` 在夹爪抓取筛选阶段（`screen`）对每个可靠位姿实例调用 `screen_table_grasps`（`pose6d_perception.table_screening`）。
 
+人工优先只在同一实例内部生效，实例之间仍按"先清上层"排序；人工行照样经过宽度、朝下角度、准备位工作空间、扫掠、料箱和 IK 检查；`table_check_limit` 在排序后截断，人工行多时会占用自动行的检查名额。
+
 ### 廉价过滤（全量通过抓取）
 
-对 `closure_ok = True` 的抓取按得分降序依次判断：
+对 `closure_ok = True` 的抓取依次判断，人工标注（`stage = "manual"`）在前，其余按得分降序：
 
 1. **宽度**：`contact_width_m ≤ max_opening_m − 2·clearance_m`，否则 `WIDTH_EXCEEDS_GRIPPER`
 2. **下压角**：准备位接近方向与重力方向夹角 ≤ `grasp_selection.maximum_down_angle_deg`，否则 `DOWN_ANGLE_EXCEEDED`
@@ -218,7 +246,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 
 ### IK 检查（Top-N）
 
-通过廉价过滤的候选先按 **10° 仰角分档**（`tilt_bin = floor(tilt_deg / 10)`）升序排列，同档内按得分降序，取前 `table_check_limit`（默认 20）个进行完整检查。对每个候选依次执行：
+通过廉价过滤的候选先按 **10° 仰角分档**（`tilt_bin = floor(tilt_deg / 10)`）升序排列，同档内按得分降序，取前 `table_check_limit`（默认 20）个进行完整检查。人工抓取整体排在自动抓取之前，组内再按 10° 倾角分档和分数排序。对每个候选依次执行：
 
 1. **夹爪扫掠**：指/掌/腕盒沿接近通道拉长后对深度图做射线检测（见 `## 堆叠场景`）
 2. **料箱墙壁碰撞**（若在配置中启用了 `bin:` 节）
@@ -507,6 +535,20 @@ python3 -m pose6d_perception.replay <bundle_dir> \
 
 **响应：** 成功返回该物体的 summary；失败返回 `{"error": "..."}` 加对应状态码。
 
+### 人工标注与删除
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/api/pose6d/models/{object_id}/manual/preview` | 请求 `{p, q, approach}`（物体系，米）；返回 `{feasible, reason, reason_text, primary, neighbours}`，不写盘 |
+| GET | `/api/pose6d/models/{object_id}/manual` | `{annotations, stale}` |
+| POST | `/api/pose6d/models/{object_id}/manual` | 保存标注并重建草稿；不可行 400，生成中 409 |
+| DELETE | `/api/pose6d/models/{object_id}/manual/{annotation_id}` | 删除整条标注并重建草稿；不存在 404 |
+| GET | `/api/pose6d/models/{object_id}/excluded` | `{excluded}` |
+| POST | `/api/pose6d/models/{object_id}/excluded` | 请求 `{grasp_indices: [...]}`（草稿行号，1–500 个）；返回 `{added, excluded, counts}` |
+| DELETE | `/api/pose6d/models/{object_id}/excluded/{exclusion_id}` | 恢复一条删除并重建草稿 |
+
+`GET .../table` 增加 `include_excluded=1`（把已删除行附在末尾），每行增加 `stage`、`excluded`、`source_id`。summary 增加 `manual`、`excluded`（条数；文件损坏时为 null）。写操作与上传相同，校验 Origin。
+
 ## 测试
 
 ### 生成器与 IO（纯 numpy，可在 Mac 运行）
@@ -515,7 +557,7 @@ python3 -m pose6d_perception.replay <bundle_dir> \
 pytest src/perception/pose6d_grasp_tables/test/
 ```
 
-覆盖：40 mm 正方体（宽度、闭合轴、无穿体）、30 mm × 100 mm 圆柱（侧面抓取、无轴向抓取）、120 mm 正方体（0 个通过：超出夹爪开口）；vendored 加载器往返读写；G 系约定（+y/+z）。真实网格集成测试需设置环境变量 `POSE6D_EU_PLUG_OBJ=<OBJ 文件路径>`，测试文件为 `test/test_eu_plug.py`（未设置时跳过）。
+覆盖：40 mm 正方体（宽度、闭合轴、无穿体）、30 mm × 100 mm 圆柱（侧面抓取、无轴向抓取）、120 mm 正方体（0 个通过：超出夹爪开口）；vendored 加载器往返读写；G 系约定（+y/+z）；`test/test_manual.py`、`test/test_overlay.py`（人工抓取几何、附近位姿、草稿重建、删除匹配）。真实网格集成测试需设置环境变量 `POSE6D_EU_PLUG_OBJ=<OBJ 文件路径>`，测试文件为 `test/test_eu_plug.py`（未设置时跳过）。
 
 ### 检测管线（无 ROS）
 
@@ -530,7 +572,7 @@ pytest src/perception/pose6d_perception/test/test_replay.py
 pytest src/perception/pose6d_perception/test/test_imports.py
 ```
 
-覆盖：过滤顺序、`table_check_limit` 上限、早停、选择规则、回落到圆盘、抓取表不可读时的 fallback；夹爪扫掠碰撞（`gripper_sweep`）；料箱墙壁碰撞（`bin_check`）；目标自身渲染与被压住检查（`object_render`）；debug bundle 写入与 depth.npz 格式（`test_debug_bundle`）；离线回放（`test_replay`）；全量 import 检查（`test_imports`）。
+覆盖：过滤顺序、`table_check_limit` 上限、早停、选择规则、回落到圆盘、抓取表不可读时的 fallback；人工抓取优先；夹爪扫掠碰撞（`gripper_sweep`）；料箱墙壁碰撞（`bin_check`）；目标自身渲染与被压住检查（`object_render`）；debug bundle 写入与 depth.npz 格式（`test_debug_bundle`）；离线回放（`test_replay`）；全量 import 检查（`test_imports`）。
 
 ### Web 接口
 
@@ -538,7 +580,7 @@ pytest src/perception/pose6d_perception/test/test_imports.py
 pytest src/driver/realman_web_control/test/test_pose6d_models.py
 ```
 
-覆盖：上传 / 生成 / 启用 / 列表端点（临时模型目录 + stub job）；配置物体的处理；替换逻辑；`model.json` 重建。
+覆盖：上传 / 生成 / 启用 / 列表端点（临时模型目录 + stub job）；配置物体的处理；替换逻辑；`model.json` 重建；人工标注与删除接口。
 
 ### Playwright 端到端测试（web-control）
 
@@ -550,4 +592,4 @@ PLAYWRIGHT_CHROME_PATH=<Chrome 路径> \
 
 `<Chrome 路径>` 为系统中 Chrome 或 Chromium 可执行文件的绝对路径（例如通过 `npx playwright install --dry-run chromium` 查看 ms-playwright 缓存路径，或使用系统 `/Applications/Google Chrome.app/...`）。
 
-覆盖：上传表单、生成进度轮询、草稿预览、启用按钮。
+覆盖：子页面路由、上传表单、生成进度轮询、草稿预览、启用按钮、点选标注、选中删除与撤销。

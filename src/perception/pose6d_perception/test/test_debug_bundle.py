@@ -39,7 +39,10 @@ def test_ok_detection_writes_report_and_overlays(tmp_path):
     assert report["depth_file"] == "depth.npz"
     with np.load(directory / "depth.npz") as data:
         assert data["depth_m"].dtype == np.float16 and data["depth_m"].shape == (40, 40)
-        assert str(data["arm_id"]) == "r" and list(data["instance_ids"]) == ["o:0"]
+        ids = list(data["instance_ids"])
+        assert str(data["arm_id"]) == "r"
+        assert len(ids) == 1 and ids[0].endswith(":0")
+        assert ids == list(trace["instances"].keys())
         assert data["mask_0"].dtype == np.uint8 and data["mask_0"].sum() == 100
 
 

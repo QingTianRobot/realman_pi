@@ -1,0 +1,70 @@
+import numpy as np
+import pytest
+
+from pose6d_grasp_tables.fixtures import box_obj
+from pose6d_perception.object_render import (DEFAULTS, covered_check, dense_samples, object_top_z, render_depth,
+                                             self_pixels, validate_clutter_config)
+from pose6d_perception.scene_fixtures import BASE_CAMERA, K, SHAPE, object_box, pose, render
+
+TARGET = (.02, .04, .03)
+CONFIG = validate_clutter_config({})
+
+
+def box_model(tmp_path, size=TARGET, sha="a" * 64):
+    path = tmp_path / f"{sha[:4]}.obj"
+    path.write_text(box_obj(*size, center=(0, 0, size[2] / 2)))     # object z from 0 (camera-facing) to size z
+    return {"model_sha256": sha, "mesh_scale_to_m": 1.0, "mesh_path": path}
+
+
+def test_config_defaults_and_validation():
+    assert CONFIG["self_mask_dilation_px"] == 5 and CONFIG["cover_minimum_pixels"] == 30
+    assert CONFIG["self_tolerance_m"] == .004 and CONFIG["cover_tolerance_m"] == .006 and CONFIG["near_plane_m"] == .05
+    assert validate_clutter_config({"depth_tolerance_m": .002})["depth_tolerance_m"] == .002
+    for key, bad in (("self_mask_dilation_px", 0), ("cover_minimum_pixels", 1.5), ("self_tolerance_m", -1),
+                     ("cover_tolerance_m", float("nan")), ("near_plane_m", 0)):
+        with pytest.raises(ValueError, match=f"grasp_collision.{key}"):
+            validate_clutter_config({key: bad})
+
+
+def test_dense_samples_are_cached_and_lie_on_the_box(tmp_path):
+    model = box_model(tmp_path)
+    samples = dense_samples(model)
+    assert dense_samples(model) is samples and samples.shape == (30000, 3)
+    assert np.all(samples.min(axis=0) >= [-.01 - 1e-9, -.02 - 1e-9, -1e-9])
+    assert np.all(samples.max(axis=0) <= [.01 + 1e-9, .02 + 1e-9, .03 + 1e-9])
+
+
+def test_render_puts_the_face_at_its_depth(tmp_path):
+    rendered = render_depth(dense_samples(box_model(tmp_path)), pose((0, 0, .5)), K, SHAPE)
+    assert abs(rendered[100, 100] - .5) < .001
+    assert np.isinf(rendered[10, 10])
+    assert np.isfinite(rendered[85:115, 92:108]).all()          # 40 x 20 mm face, gaps closed
+
+
+def test_self_pixels_follow_the_rendered_target_only(tmp_path):
+    neighbour = object_box(pose((.02, 0, .488)), (.02, .04, .042))     # touching on +x, 12 mm higher
+    depth, labels = render([object_box(pose((0, 0, .5)), TARGET), neighbour], floor_m=.53)
+    rendered = render_depth(dense_samples(box_model(tmp_path)), pose((0, 0, .5)), K, SHAPE)
+    own = self_pixels(depth, rendered, labels == 0, CONFIG)
+    assert own[labels == 0].mean() > .95
+    assert not own[labels == 1].any() and not own[labels == -1].any()
+
+
+def test_a_bar_lying_across_the_target_covers_it(tmp_path):
+    bar = object_box(pose((0, 0, .49)), (.06, .01, .01))               # 10 mm bar on the top face, across x
+    depth, labels = render([object_box(pose((0, 0, .5)), TARGET), bar], floor_m=.53)
+    rendered = render_depth(dense_samples(box_model(tmp_path)), pose((0, 0, .5)), K, SHAPE)
+    result = covered_check(depth, rendered, labels == 0, CONFIG)
+    assert result["rejected"] and result["pixels"] >= 30
+
+
+def test_a_touching_higher_neighbour_and_a_4_mm_pose_error_do_not_cover(tmp_path):
+    neighbour = object_box(pose((.02, 0, .488)), (.02, .04, .042))
+    depth, labels = render([object_box(pose((0, 0, .5)), TARGET), neighbour], floor_m=.53)
+    rendered = render_depth(dense_samples(box_model(tmp_path)), pose((.004, 0, .504)), K, SHAPE)
+    assert not covered_check(depth, rendered, labels == 0, CONFIG)["rejected"]
+
+
+def test_object_top_is_the_highest_sample_in_base(tmp_path):
+    samples = dense_samples(box_model(tmp_path))
+    assert abs(object_top_z(samples, BASE_CAMERA @ pose((0, 0, .5))) - .5) < 1e-6

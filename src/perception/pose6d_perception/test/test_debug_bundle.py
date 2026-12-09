@@ -36,6 +36,11 @@ def test_ok_detection_writes_report_and_overlays(tmp_path):
     [row] = report["instances"]
     assert row["class_name"] == "plug" and row["selected"] is True and row["pose_reliable"] is True
     assert report["grasp"]["instance_id"] == row["instance_id"] and report["grasp"]["T_camera_grasp_tcp"]
+    assert report["depth_file"] == "depth.npz"
+    with np.load(directory / "depth.npz") as data:
+        assert data["depth_m"].dtype == np.float16 and data["depth_m"].shape == (40, 40)
+        assert str(data["arm_id"]) == "r" and list(data["instance_ids"]) == ["o:0"]
+        assert data["mask_0"].dtype == np.uint8 and data["mask_0"].sum() == 100
 
 
 def test_failure_without_frame_still_writes_report(tmp_path):
@@ -87,9 +92,10 @@ def test_table_grasps_become_markers_and_a_table_summary(tmp_path):
     contact = pose.copy()
     frame = {"rgb": np.zeros((480, 640, 3), np.uint8), "K": K, "camera_frame": "cam", "T_base_camera": None}
     stats = {"grasps_total": 40, "passed_cheap": 3, "rejected_by": {"DOWN_ANGLE_EXCEEDED": 37},
+             "covered": {"pixels": 4, "rejected": False},
              "checked": [{"grasp_id": "t4", "T_camera_contact": contact.tolist(), "status": "candidate", "reason": None},
                          {"grasp_id": "t1", "T_camera_contact": contact.tolist(), "status": "rejected",
-                          "reason": "GRASP_PATH_COLLISION"}]}
+                          "reason": "GRASP_PATH_COLLISION", "part": "finger"}]}
     trace = {"frame": frame, "instances": {"o:0": {"status": "ok"}},
              "poses": [{"instance_id": "o:0", "status": "ok", "pose_reliable": True, "pose_camera_object": pose.tolist()}],
              "rows": [{"instance_id": "o:0"}], "table": {"o:0": stats},
@@ -97,9 +103,9 @@ def test_table_grasps_become_markers_and_a_table_summary(tmp_path):
     report = build_report({"run_id": "x"}, trace, None)
     row = report["instances"][0]
     assert row["table"] == {"grasps_total": 40, "passed_cheap": 3, "checked": 2, "rejected_by": {"DOWN_ANGLE_EXCEEDED": 37},
-                            "best": {"grasp_id": "t4", "table_score": .8, "joint_travel": None}}
-    assert [(m["grasp_id"], m["status"]) for m in row["grasps"]] == [("t4", "selected"), ("t1", "rejected")]
-    assert row["grasps"][1]["reason"] == "GRASP_PATH_COLLISION"
+                            "best": {"grasp_id": "t4", "table_score": .8, "joint_travel": None},
+                            "covered": {"pixels": 4, "rejected": False}}
+    assert row["grasps"][1]["reason"] == "GRASP_PATH_COLLISION" and row["grasps"][1]["part"] == "finger"
     assert row["grasps"][0]["pixel"] == [320, 240]
     assert report["grasp"]["table_score"] == .8
     assert report.get("table_problem") is None

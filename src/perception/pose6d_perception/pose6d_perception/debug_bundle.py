@@ -2,7 +2,8 @@
 
 A bundle is ``<root>/<run_id>/`` with ``report.json`` plus, when a frame was captured, ``rgb.jpg``,
 ``yolo.jpg`` (YOLO boxes), ``sam.jpg`` (SAM2 masks), ``pose.jpg`` (WAPR object axes, the gripper
-grasp / prepare points and the jaw line) and ``depth.jpg``. The :8765 /pose6d.html page lists and shows them.
+grasp / prepare points and the jaw line), ``depth.jpg`` and ``depth.npz`` (float16 depth with masks
+for offline replay). The :8765 /pose6d.html page lists and shows them.
 """
 
 from __future__ import annotations
@@ -133,6 +134,9 @@ def _table_markers(stats: dict, instance_id: str, chosen, K) -> list[dict]:
                   "status": "selected" if chosen == (instance_id, checked["grasp_id"]) else checked["status"]}
         if checked.get("reason"):
             marker["reason"] = checked["reason"]
+            for key in ("part", "wall"):
+                if checked.get(key):
+                    marker[key] = checked[key]
         markers.append(marker)
     return markers
 
@@ -160,7 +164,7 @@ def _grasp_markers(trace: dict, rows: list[dict], K) -> None:
             best_info = None
         row["table"] = {"grasps_total": stats.get("grasps_total", 0), "passed_cheap": stats.get("passed_cheap", 0),
                         "checked": len(stats.get("checked") or []), "rejected_by": dict(stats.get("rejected_by") or {}),
-                        "best": best_info}
+                        "best": best_info, "covered": stats.get("covered")}
         if K is not None:
             row["grasps"] = _table_markers(stats, row["instance_id"], chosen, K)
     annotation = trace.get("annotation") or {}
@@ -210,6 +214,52 @@ def _grasp_markers(trace: dict, rows: list[dict], K) -> None:
         row["grasps"] = markers
 
 
+BOX_EDGES = ((0, 1), (0, 2), (0, 4), (1, 3), (1, 5), (2, 3), (2, 6), (3, 7), (4, 5), (4, 6), (5, 7), (6, 7))
+
+
+def _box_outline(cv2, image, K, T_camera_frame, lo, hi, colour):
+    T = np.asarray(T_camera_frame, dtype=np.float64)
+    corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+    pixels = _project(K, corners @ T[:3, :3].T + T[:3, 3])
+    if pixels is None:
+        return
+    for a, b in BOX_EDGES:
+        cv2.line(image, pixels[a], pixels[b], colour, 1, cv2.LINE_AA)
+
+
+def _gripper_to_draw(trace, report):
+    """(T_camera_grasp, opening, offset, BGR colour) of the chosen grasp, else the first checked table grasp."""
+    grasp = report.get("grasp") or {}
+    if grasp.get("T_camera_grasp") and grasp.get("required_opening_m"):
+        return grasp["T_camera_grasp"], grasp["required_opening_m"], grasp.get("pad_offset_m") or 0.0, (0, 255, 0)
+    for stats in (trace.get("table") or {}).values():
+        for row in stats.get("checked") or []:
+            if row.get("T_camera_grasp") and row.get("opening_m"):
+                return row["T_camera_grasp"], row["opening_m"], row.get("pad_offset_m") or 0.0, (0, 0, 255)
+    return None
+
+
+def _draw_bin_and_gripper(cv2, image, K, trace, report):
+    frame = trace.get("frame") or {}
+    cfg = trace.get("bin")
+    if cfg and frame.get("T_base_camera") is not None:
+        from .bin_check import bin_frame
+
+        lx, ly, lz = cfg["inner_size_m"]
+        rim = np.array([[sx * lx / 2, sy * ly / 2, lz, 1.0] for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+        camera_bin = np.linalg.inv(np.asarray(frame["T_base_camera"], dtype=np.float64)) @ bin_frame(cfg)
+        pixels = _project(K, (rim @ camera_bin.T)[:, :3])
+        if pixels is not None:
+            cv2.polylines(image, [np.array(pixels, np.int32)], True, (255, 255, 0), 2, cv2.LINE_AA)
+    drawn = _gripper_to_draw(trace, report)
+    if drawn and trace.get("gripper"):
+        from pose6d_grasp_tables.gripper_model import GripperModel
+
+        T, opening, offset, colour = drawn
+        for lo, hi in GripperModel.from_config(trace["gripper"]).boxes_G(opening, offset).values():
+            _box_outline(cv2, image, K, T, lo, hi, colour)
+
+
 def build_report(run: dict, trace: dict, outcome: Any) -> dict:
     """The JSON half of a bundle: run metadata, per-stage timing, instances and the chosen grasp."""
     outcome_fields = dict(outcome.__dict__) if outcome is not None else {}
@@ -229,6 +279,10 @@ def build_report(run: dict, trace: dict, outcome: Any) -> dict:
             "T_camera_contact": best.get("T_camera_contact"),
             "T_camera_grasp_tcp": best.get("T_camera_grasp_tcp"),
             "T_camera_prepare_tcp": best.get("T_camera_prepare_tcp"),
+            "pad_offset_m": best.get("pad_offset_m"),
+            "object_top_z_base_m": best.get("object_top_z_base_m"),
+            "T_camera_grasp": best.get("T_camera_grasp"),
+            "required_opening_m": best.get("required_opening_m"),
         }
     frame = trace.get("frame")
     rows = _instance_rows(trace)
@@ -330,6 +384,7 @@ def render_images(trace: dict, report: dict) -> dict[str, np.ndarray]:
                     cv2.circle(pose, jaw[0], 4, (255, 0, 255), -1, cv2.LINE_AA)
         if grasp.get("T_camera_grasp_tcp"):
             _axes(cv2, pose, K, grasp["T_camera_grasp_tcp"], 0.03, 2)
+    _draw_bin_and_gripper(cv2, pose, K, trace, report)
     images["pose.jpg"] = pose
 
     depth = np.asarray(frame.get("depth_m"), dtype=np.float32) if frame.get("depth_m") is not None else None
@@ -344,6 +399,27 @@ def render_images(trace: dict, report: dict) -> dict[str, np.ndarray]:
         coloured[~valid] = 0
         images["depth.jpg"] = coloured
     return images
+
+
+def _write_depth(directory: Path, run: dict, trace: dict) -> bool:
+    """depth.npz for offline replay: float16 depth (m), K, T_base_camera, joints, ids and one uint8 mask each."""
+    frame = trace.get("frame")
+    if not frame or frame.get("depth_m") is None:
+        return False
+    pairs = [(str(iid), item["mask"]) for iid, item in (trace.get("instances") or {}).items()
+             if item.get("mask") is not None]
+    base_camera = frame.get("T_base_camera")
+    np.savez_compressed(
+        directory / "depth.npz",
+        depth_m=np.asarray(frame["depth_m"], dtype=np.float16),
+        K=np.asarray(frame["K"], dtype=np.float64),
+        T_base_camera=np.asarray(base_camera if base_camera is not None else np.full((4, 4), np.nan), dtype=np.float64),
+        joint_positions_rad=np.asarray(frame.get("joint_positions_rad") or [np.nan] * 6, dtype=np.float64),
+        arm_id=np.array(str(run.get("arm_id", ""))),
+        object_id=np.array(str(trace.get("object_id") or run.get("object_id", ""))),
+        instance_ids=np.array([iid for iid, _ in pairs], dtype=str),
+        **{f"mask_{index}": np.asarray(mask, dtype=np.uint8) for index, (_, mask) in enumerate(pairs)})
+    return True
 
 
 def write_bundle(root: str | Path, run_id: str, run: dict, trace: dict, outcome: Any, *, keep_runs: int = 50) -> Path:
@@ -363,6 +439,11 @@ def write_bundle(root: str | Path, run_id: str, run: dict, trace: dict, outcome:
     for name, image in images.items():
         if cv2.imwrite(str(directory / name), image, [cv2.IMWRITE_JPEG_QUALITY, 85]):
             report["images"].append(name)
+    try:
+        if _write_depth(directory, run, trace):
+            report["depth_file"] = "depth.npz"
+    except Exception as error:  # noqa: BLE001 - the report is still worth keeping
+        report["depth_error"] = f"{type(error).__name__}: {error}"
     temporary = directory / ".report.json.tmp"
     temporary.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     temporary.replace(directory / "report.json")

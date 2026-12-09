@@ -8,6 +8,7 @@ from pose6d_grasp_tables.fixtures import box_obj, hand_built_table
 from pose6d_grasp_tables import job
 from pose6d_grasp_tables.job import main, run
 from pose6d_grasp_tables.table import mesh_sha256, read_job, read_table, write_json, write_table
+from pose6d_grasp_tables.overlay import write_annotations
 
 REPO_YAML = Path(__file__).resolve().parents[4] / "config/ros/pose6d_perception.yaml"
 
@@ -86,3 +87,15 @@ def test_a_failed_table_write_leaves_the_previous_draft_and_no_staging(tmp_path,
     assert record["state"] == "failed" and "disk full" in record["message"]
     assert (directory / "draft" / "grasps.npz").read_bytes() == before
     assert not list(directory.glob(".draft.*"))
+
+
+def test_job_keeps_manual_annotations_in_the_draft(tmp_path):
+    directory = model(tmp_path, 40)
+    write_annotations(directory, [{"id": "m-0000abcd", "p": [.02, 0, 0], "q": [-.02, 0, 0],
+                                   "approach": [0, 0, -1], "created_at": "x"}], None)
+    record = run(directory, config(tmp_path))
+    assert record["state"] == "done" and "人工" in record["message"] and record["counts"]["manual"] == 18
+    assert (directory / "draft_auto" / "grasps.npz").is_file()
+    draft = read_table(directory / "draft")
+    assert draft.grasps["stage"][draft.passing_order()[0]] == "manual"
+    assert len(draft) == len(read_table(directory / "draft_auto")) + 18

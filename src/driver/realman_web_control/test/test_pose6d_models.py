@@ -338,3 +338,120 @@ def test_a_draft_generated_at_another_scale_is_stale_and_cannot_be_enabled(tmp_p
     with pytest.raises(ModelError) as error:
         s.enable("cube")
     assert error.value.status == 409 and "单位" in error.value.message
+
+from pathlib import Path
+
+REPO_YAML = Path(__file__).resolve().parents[4] / "config/ros/pose6d_perception.yaml"
+TOP = {"p": [.02, 0, 0], "q": [-.02, 0, 0], "approach": [0, 0, -1]}
+
+
+def manual_store(tmp_path, script=DONE):
+    raw = yaml.safe_load(REPO_YAML.read_text(encoding="utf-8"))
+    raw["models"] = {}
+    raw["vision"] = {"pose_ws_uri": "ws://127.0.0.1:9"}
+    raw["grasp_tables"].update(n_samples=600, n_dense=4000, max_pairs=200, approach_steps=6)
+    path = tmp_path / "pose6d_perception.yaml"
+    path.write_text(yaml.safe_dump(raw, allow_unicode=True), encoding="utf-8")
+    root = tmp_path / "models"
+    root.mkdir()
+    s = ModelStore(root, path, job_command=stub(script))
+    s.create("cube", "方块", "mm", box_obj(40, 40, 40).encode(), False)
+    return s
+
+
+def auto_draft(s, poses):
+    directory = s.root / "cube"
+    grasps, meta = hand_built_table(poses, widths=[.04] * len(poses), scores=[.9] * len(poses),
+                                    mesh_sha256=mesh_sha256(directory / "mesh.obj"))
+    meta["mesh_scale_to_m"] = .001
+    write_table(directory / "draft", grasps, meta)
+
+
+def test_manual_preview_reports_the_grasp_and_neighbours_without_writing(tmp_path):
+    s = manual_store(tmp_path)
+    payload = s.manual_preview("cube", TOP)
+    assert payload["feasible"] is True and payload["reason_text"] == ""
+    assert abs(payload["primary"]["width_m"] - .04) < 1e-6 and len(payload["neighbours"]) == 8
+    assert np.allclose(np.asarray(payload["primary"]["T_O_G"])[:3, 2], [0, 0, -1])
+    assert not (s.root / "cube" / "manual.json").exists()
+
+
+@pytest.mark.parametrize("body, text", [
+    ({"p": [0, 0], "q": [-.02, 0, 0], "approach": [0, 0, -1]}, "p"),
+    ("not an object", "JSON"),
+    ({**TOP, "approach": [1, 0, 0]}, "平行"),
+])
+def test_manual_preview_rejects_bad_input(tmp_path, body, text):
+    s = manual_store(tmp_path)
+    with pytest.raises(ModelError) as error:
+        s.manual_preview("cube", body)
+    assert error.value.status == 400 and text in error.value.message
+
+
+def test_saving_and_deleting_an_annotation_rebuilds_the_draft(tmp_path):
+    s = manual_store(tmp_path)
+    saved = s.manual_add("cube", TOP)
+    annotation_id = saved["annotation"]["id"]
+    assert annotation_id.startswith("m-") and saved["counts"]["manual"] == 18 and saved["stale"] is False
+    preview = s.table_preview("cube", "draft", 5)
+    assert preview["grasps"][0]["stage"] == "manual" and preview["grasps"][0]["source_id"] == annotation_id
+    assert s.summary("cube")["manual"] == 1 and s.summary("cube")["draft"]["passing"] == 18
+    deleted = s.manual_delete("cube", annotation_id)
+    assert deleted["annotations"] == [] and deleted["counts"]["manual"] == 0
+    assert s.summary("cube")["draft"] is None
+    with pytest.raises(ModelError) as error:
+        s.manual_delete("cube", annotation_id)
+    assert error.value.status == 404
+
+
+def test_an_infeasible_annotation_is_not_saved(tmp_path):
+    s = manual_store(tmp_path)
+    with pytest.raises(ModelError) as error:
+        # beside the cube: the jaws close on empty space (clicks far *across* the cube would still find it)
+        s.manual_add("cube", {"p": [.2, .2, 0], "q": [.1, .2, 0], "approach": [0, 0, -1]})
+    assert error.value.status == 400 and "表面" in error.value.message
+    assert s.manual_list("cube")["annotations"] == []
+
+
+def test_excluding_and_restoring_grasps(tmp_path):
+    s = manual_store(tmp_path)
+    moved = np.eye(4)
+    moved[2, 3] = .01
+    auto_draft(s, [np.eye(4), moved])
+    result = s.exclude("cube", {"grasp_indices": [0, 0]})
+    assert len(result["added"]) == 1 and result["counts"]["excluded"] == 1
+    preview = s.table_preview("cube", "draft", 10, include_excluded=True)
+    assert [(g["index"], g["excluded"]) for g in preview["grasps"]] == [(1, False), (0, True)]
+    assert len(s.table_preview("cube", "draft", 10)["grasps"]) == 1
+    assert s.exclude("cube", {"grasp_indices": [0]})["added"] == []          # already excluded
+    restored = s.restore("cube", result["added"][0])
+    assert restored["excluded"] == [] and len(s.table_preview("cube", "draft", 10)["grasps"]) == 2
+    assert s.summary("cube")["excluded"] == 0
+
+
+@pytest.mark.parametrize("body", [{"grasp_indices": []}, {"grasp_indices": [99]}, {"grasp_indices": ["0"]}, None])
+def test_exclude_validates_indices(tmp_path, body):
+    s = manual_store(tmp_path)
+    auto_draft(s, [np.eye(4)])
+    with pytest.raises(ModelError) as error:
+        s.exclude("cube", body)
+    assert error.value.status == 400
+
+
+def test_exclude_without_a_draft_is_404(tmp_path):
+    s = manual_store(tmp_path)
+    with pytest.raises(ModelError) as error:
+        s.exclude("cube", {"grasp_indices": [0]})
+    assert error.value.status == 404
+
+
+def test_edits_wait_for_a_running_job(tmp_path):
+    s = manual_store(tmp_path, script="import time; time.sleep(2)")
+    s.start_job("cube")
+    try:
+        with pytest.raises(ModelError) as error:
+            s.manual_add("cube", TOP)
+        assert error.value.status == 409
+    finally:
+        s._process.terminate()
+        s._process.wait(timeout=5)

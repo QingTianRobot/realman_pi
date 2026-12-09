@@ -100,9 +100,10 @@ grasp_selection:
 # Grasp-table objects: the finger, palm and wrist boxes, each stretched back along the approach to the
 # prepare pose, are ray-tested against the depth pixels they cover; a pixel with valid depth at or in front
 # of a box's far side (+ depth_tolerance_m) is a hit, 8-connected clusters >= minimum_cluster_pixels reject
-# the grasp, and less than minimum_observed_fraction valid depth over the finger + palm is
-# DEPTH_MISSING_OR_OCCLUDED. The target's own pixels never count (self_* keys below), and an object lying on
-# the target rejects it OBJECT_COVERED before any grasp is checked (cover_* keys below).
+# the grasp, and less than minimum_observed_fraction valid depth over the finger + palm (or only the fingertips,
+# observed_tip_length_m below) is DEPTH_MISSING_OR_OCCLUDED. The target's own pixels never count (self_* keys
+# below), and an object lying on the target rejects it OBJECT_COVERED before any grasp is checked (cover_*
+# keys below).
 # Contact-disc objects only: a corridor along the outward normal from start_distance_m to end_distance_m,
 # as wide as the open gripper span (max_opening_m + 2 x finger_thickness_m); the fingers' path beside the
 # object, below the contact surface, is not checked there.
@@ -122,10 +123,23 @@ grasp_collision:
   # treated as the robot itself, never an obstacle (0 = off). Keep it well below the capture distance.
   self_view_max_depth_m: 0.25
   self_mask_dilation_px: 5
-  self_tolerance_m: 0.004
+  # The posed mesh is ~10 mm off the measured plug surface on SJD (WAPR depth error), so 4 mm marked the
+  # plug's own top as an obstacle next to the fingers (2026-12-09 replays).
+  self_tolerance_m: 0.012
   cover_tolerance_m: 0.006
   cover_minimum_pixels: 30
   near_plane_m: 0.05
+  # Clutter on a dark belt (measured on SJD 2026-12-09): the wrist depth scatters +-20 mm on the plain belt and
+  # smears an object's height ~5-11 px outward, and the palm's sweep back to the prepare pose looks at large
+  # depth holes. So: one plane is fitted to the frame (the belt, detected objects left out) and a fingertip
+  # corner less than support_clearance_m above it is GRASP_PATH_COLLISION:support (0 = off); pixels up to
+  # self_edge_px outside the posed target, no nearer than its top and at least self_edge_min_height_m above the
+  # belt plane, are the target's own (0 = off; other detected instances never are); and only the last
+  # observed_tip_length_m of the fingers must have depth for minimum_observed_fraction (0 = finger + palm).
+  support_clearance_m: 0.003
+  self_edge_px: 12
+  self_edge_min_height_m: 0.008
+  observed_tip_length_m: 0.05
 
 # Parallel gripper geometry. Values follow the Changingtek AG2F90-C model in end_effectors.yaml (fingers on
 # the gripper base +-Y, mounted on the flange with rpy 0, so the jaws close along TCP Y); measure the

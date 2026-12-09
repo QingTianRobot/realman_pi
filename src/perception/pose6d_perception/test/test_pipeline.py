@@ -453,6 +453,18 @@ def test_fingertips_on_the_floor_take_the_offset_row(tmp_path):
     assert outcome.reason == "ok" and outcome.grasp_id == "t1"
 
 
+def test_fingertips_below_the_fitted_belt_are_a_support_collision(tmp_path):
+    frame_, vision = scene_frame(floor=.53)                             # the plug rests on the belt
+    s = table_settings(tmp_path, annotation=None)                       # offset 0 only: tips 10 mm into it
+    s.raw["grasp_collision"].update(support_clearance_m=.003, observed_tip_length_m=.03)
+    trace = {}
+    outcome = detect(frame_, "plug", s, vision, ik(), trace=trace)
+    assert outcome.reason == "no_candidate" and "带面" in outcome.message
+    stats = next(iter(trace["table"].values()))
+    assert stats["rejected_by"] == {"GRASP_PATH_COLLISION:support": 1}
+    assert abs(stats["support_plane"]["offset"] - .53) < .002
+
+
 def test_neighbour_in_the_finger_path_explains_the_part(tmp_path):
     neighbour = object_box(pose((0, .03, .49)), (.06, .02, .04))
     frame_, vision = scene_frame(neighbour)

@@ -11,6 +11,7 @@ from .selection import batch_rejection_summary, select_highest_grasp_candidate
 from .table_screening import screen_table_grasps, select_table_candidate
 from .vision import VisionError
 from .object_render import covered_check, dense_samples, object_top_z, render_depth, self_pixels, validate_clutter_config
+from .support_plane import fit_support_plane, supports
 from pose6d_grasp_tables.table import TableCache
 
 TABLES = TableCache()
@@ -70,6 +71,15 @@ def _instance_mask(obs, instance_id, shape):
     return np.zeros(shape, np.uint8) if mask is None else np.asarray(mask, np.uint8)
 
 
+def _other_instances(obs, instance_id, shape):
+    """Union of every other detected instance's mask: never the target's own, never fitted as the belt."""
+    others = np.zeros(shape, bool)
+    for key, other in (obs.get("instances") or {}).items():
+        if str(key) != str(instance_id) and other.get("mask") is not None:
+            others |= np.asarray(other["mask"], bool)
+    return others
+
+
 def _screen_table_instance(item, obs, table, settings, ik_port, model):
     """Return (candidates, rejection rows, stats) for one reliable WAPR pose against the enabled table.
 
@@ -92,6 +102,16 @@ def _screen_table_instance(item, obs, table, settings, ik_port, model):
     covered = covered_check(depth, rendered, mask, clutter)
     if covered["rejected"]:
         return [], [_discard("*", "OBJECT_COVERED", pixels=covered["pixels"])], {**empty, "covered": covered}
+    others = _other_instances(obs, item.get("instance_id"), depth.shape)
+    plane = None
+    if clutter["support_clearance_m"] > 0 or clutter["self_edge_px"] > 0:
+        import cv2
+
+        objects = cv2.dilate((others | (mask > 0) | np.isfinite(rendered)).astype(np.uint8),
+                             np.ones((41, 41), np.uint8)) > 0
+        plane = fit_support_plane(depth, obs["K"], objects, clutter["self_view_max_depth_m"])
+        if plane is not None and not supports(plane, depth, obs["K"], mask > 0):
+            plane = None                        # fitted something else (a wall, the floor beside the belt)
     candidates, rejected, stats = screen_table_grasps(
         obs, camera_object, table,
         motion_config={**raw["grasp_target"], "workspace_m": settings.profile["workspace_m"]},
@@ -99,8 +119,11 @@ def _screen_table_instance(item, obs, table, settings, ik_port, model):
         T_flange_tcp=settings.T_flange_tcp, joint_reference_degrees=np.rad2deg(obs["joint_positions_rad"]).tolist(),
         joint_limits_degrees=settings.joint_limits_degrees, selection_config=settings.selection,
         check_limit=settings.grasp_tables["table_check_limit"], base_frame=settings.profile["base_frame"],
-        self_mask=self_pixels(depth, rendered, mask, clutter), bin_config=settings.profile.get("bin"))
+        self_mask=self_pixels(depth, rendered, mask, clutter, K=obs["K"], support_plane=plane, others=others),
+        bin_config=settings.profile.get("bin"),
+        support_plane=plane if clutter["support_clearance_m"] > 0 else None)
     stats["covered"] = covered
+    stats["support_plane"] = plane
     top = object_top_z(samples, base_camera @ camera_object)
     kept = []
     for grasp in candidates:

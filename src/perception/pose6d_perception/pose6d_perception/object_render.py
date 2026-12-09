@@ -17,7 +17,8 @@ from pose6d_grasp_tables.posemarker.io import load_obj
 
 DEFAULTS = {"self_mask_dilation_px": 5, "self_tolerance_m": 0.004, "cover_tolerance_m": 0.006,
             "cover_minimum_pixels": 30, "near_plane_m": 0.05,
-            "self_view_max_depth_m": 0.0}
+            "self_view_max_depth_m": 0.0, "self_edge_px": 0, "self_edge_min_height_m": 0.008,
+            "observed_tip_length_m": 0.0, "support_clearance_m": 0.0}
 _SAMPLES: dict = {}
 
 
@@ -32,10 +33,17 @@ def validate_clutter_config(section) -> dict:
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
             raise ValueError(f"grasp_collision.{key} must be a positive finite number")
         values[key] = float(value)
-    value = values["self_view_max_depth_m"]
-    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
-        raise ValueError("grasp_collision.self_view_max_depth_m must be a finite number >= 0 (0 = off)")
-    values["self_view_max_depth_m"] = float(value)
+    for key in ("self_view_max_depth_m", "observed_tip_length_m", "support_clearance_m"):
+        value = values[key]
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"grasp_collision.{key} must be a finite number >= 0 (0 = off)")
+        values[key] = float(value)
+    if type(values["self_edge_px"]) is not int or values["self_edge_px"] < 0:
+        raise ValueError("grasp_collision.self_edge_px must be an integer >= 0 (0 = off)")
+    value = values["self_edge_min_height_m"]
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+        raise ValueError("grasp_collision.self_edge_min_height_m must be a positive finite number")
+    values["self_edge_min_height_m"] = float(value)
     return values
 
 
@@ -71,15 +79,38 @@ def render_depth(samples_O, T_camera_object, K, shape) -> np.ndarray:
     return depth
 
 
-def self_pixels(depth_m, rendered, mask, config) -> np.ndarray:
-    """Pixels near the target's mask whose measured depth matches the rendered surface."""
+def self_pixels(depth_m, rendered, mask, config, *, K=None, support_plane=None, others=None) -> np.ndarray:
+    """Pixels near the target's mask whose measured depth matches the rendered surface.
+
+    With ``self_edge_px`` > 0, a ``support_plane`` and ``K``, pixels up to that far outside the rendered target
+    (or its mask) count too when they are no nearer than the target's rendered top (- self_tolerance_m) and at
+    least ``self_edge_min_height_m`` above the support: the depth camera smears an object's height a few pixels
+    outward, so the belt right beside the target reads as tall as the target. ``others`` (the other detected
+    instances' masks) are never the target's own."""
     import cv2
 
     size = 2 * int(config["self_mask_dilation_px"]) + 1
     near_mask = cv2.dilate(np.asarray(mask, np.uint8), np.ones((size, size), np.uint8)) > 0
     depth = np.asarray(depth_m, dtype=np.float64)
-    return (near_mask & np.isfinite(rendered) & (depth > 0.001)
-            & (np.abs(depth - rendered) <= config["self_tolerance_m"]))
+    drawn = np.isfinite(rendered)
+    valid = depth > 0.001
+    own = near_mask & drawn & valid & (np.abs(depth - np.where(drawn, rendered, 0.0)) <= config["self_tolerance_m"])
+    edge = int(config.get("self_edge_px", 0))
+    if edge > 0 and support_plane is not None and K is not None and drawn.any():
+        size = 2 * edge + 1
+        band = (cv2.dilate((drawn | np.asarray(mask, bool)).astype(np.uint8), np.ones((size, size), np.uint8)) > 0)
+        band &= ~drawn & valid & (depth >= float(rendered[drawn].min()) - config["self_tolerance_m"])
+        vs, us = np.nonzero(band)
+        if len(vs):
+            K = np.asarray(K, dtype=np.float64)
+            z = depth[vs, us]
+            points = np.stack([(us - K[0, 2]) / K[0, 0] * z, (vs - K[1, 2]) / K[1, 1] * z, z], -1)
+            heights = points @ np.asarray(support_plane["normal"], dtype=np.float64) + support_plane["offset"]
+            raised = heights >= config["self_edge_min_height_m"]
+            own[vs[raised], us[raised]] = True
+    if others is not None:
+        own &= ~np.asarray(others, bool)
+    return own
 
 
 def _hull(cv2, mask) -> np.ndarray:

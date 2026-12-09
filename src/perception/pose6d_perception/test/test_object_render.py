@@ -21,10 +21,14 @@ def test_config_defaults_and_validation():
     assert CONFIG["self_tolerance_m"] == .004 and CONFIG["cover_tolerance_m"] == .006 and CONFIG["near_plane_m"] == .05
     assert validate_clutter_config({"depth_tolerance_m": .002})["depth_tolerance_m"] == .002
     assert CONFIG["self_view_max_depth_m"] == 0.0             # off unless a camera sees the robot itself
+    assert CONFIG["self_edge_px"] == 0 and CONFIG["self_edge_min_height_m"] == .008
+    assert CONFIG["observed_tip_length_m"] == 0.0 and CONFIG["support_clearance_m"] == 0.0
     assert validate_clutter_config({"self_view_max_depth_m": .25})["self_view_max_depth_m"] == .25
     for key, bad in (("self_mask_dilation_px", 0), ("cover_minimum_pixels", 1.5), ("self_tolerance_m", -1),
                      ("cover_tolerance_m", float("nan")), ("near_plane_m", 0),
-                     ("self_view_max_depth_m", -.1), ("self_view_max_depth_m", float("inf"))):
+                     ("self_view_max_depth_m", -.1), ("self_view_max_depth_m", float("inf")),
+                     ("self_edge_px", -1), ("self_edge_px", 2.5), ("self_edge_min_height_m", 0),
+                     ("observed_tip_length_m", -.01), ("support_clearance_m", float("nan"))):
         with pytest.raises(ValueError, match=f"grasp_collision.{key}"):
             validate_clutter_config({key: bad})
 
@@ -53,6 +57,31 @@ def test_self_pixels_follow_the_rendered_target_only(tmp_path):
     neighbour_top = (labels == 1) & (depth < .495)                      # its top face, 12 mm above the target's
     assert neighbour_top.sum() > 500 and not own[neighbour_top].any()
     assert not own[labels == -1].any()
+
+
+def test_the_targets_smeared_edge_is_its_own_but_not_the_belt_or_a_neighbour(tmp_path):
+    import cv2
+
+    neighbour = object_box(pose((.035, 0, .51)), (.02, .04, .04))      # 15 mm gap on +x
+    depth, labels = render([object_box(pose((0, 0, .5)), TARGET), neighbour], floor_m=.53)
+    target = labels == 0
+    ring = (cv2.dilate(target.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0) & ~target
+    depth[ring] = .51                                   # the depth camera smears the target 3 px outward
+    rendered = render_depth(dense_samples(box_model(tmp_path)), pose((0, 0, .5)), K, SHAPE)
+    belt = {"normal": [0.0, 0.0, -1.0], "offset": .53}
+    config = validate_clutter_config({"self_edge_px": 5, "self_edge_min_height_m": .008})
+    outside = ring & ~np.isfinite(rendered)
+    assert outside.sum() > 100
+    assert not self_pixels(depth, rendered, target, config)[outside].any()          # needs the belt plane
+    own = self_pixels(depth, rendered, target, config, K=K, support_plane=belt, others=labels == 1)
+    assert own[outside].mean() > .95
+    band = (cv2.dilate(target.astype(np.uint8), np.ones((11, 11), np.uint8)) > 0) & (labels == -1) & ~ring
+    assert band.sum() > 100 and not own[band].any()                                  # the belt beside it
+    assert not own[labels == 1].any()
+    smeared_neighbour = labels == 1
+    depth2 = np.where(smeared_neighbour, np.float32(.495), depth)                    # within the target's band
+    own2 = self_pixels(depth2, rendered, target, config, K=K, support_plane=belt, others=smeared_neighbour)
+    assert not own2[smeared_neighbour].any()
 
 
 def test_a_bar_lying_across_the_target_covers_it(tmp_path):

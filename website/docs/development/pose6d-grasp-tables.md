@@ -330,7 +330,9 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 2. ROI 内每个像素的相机射线与每个盒做 slab 求交，得到进入/离开距离 `near`、`far`。只有 `far > max(near, near_plane_m)` 的射线算穿过该盒：盒在相机后方或离相机不到 `near_plane_m` 的部分被裁掉（看不见，类似腕部离开画面）。
 3. 穿过盒的像素若有有效深度 `d` 且 `d ≤ far + depth_tolerance_m`，即为命中：盒前方的任何东西都算，包括站在相机和盒之间、并不在接近通道里的物体。目标自身像素（见下节）永远不算命中；离相机不到 `self_view_max_depth_m` 的像素也不算：腕部相机总能在画面底部看到机器人自己的夹爪和支架（SJD 实测 7–21 cm），它们挡在腕部和掌部扫掠体前面，会让所有抓取都被判为碰撞。这些像素按目标自身像素处理，也计入可观测比例。
 4. 按部件（`finger` / `palm` / `wrist`）分别对命中像素做 8 连通聚类；最大簇 ≥ `minimum_cluster_pixels` 时判为碰撞，`part` 取最大簇所在的部件。
-5. 没有碰撞时检查可观测性：手指和掌部盒覆盖的像素中，有有效深度或属于目标自身的比例须 ≥ `minimum_observed_fraction`，否则拒绝为 `DEPTH_MISSING_OR_OCCLUDED`。腕部不参与这一比例。
+5. 没有碰撞时检查可观测性：观测区域内有有效深度或属于目标自身的像素比例须 ≥ `minimum_observed_fraction`，否则拒绝为 `DEPTH_MISSING_OR_OCCLUDED`。`observed_tip_length_m` > 0 时观测区域只是手指盒靠指尖的这一段（配置 0.05 m）；为 0 时是整个手指和掌部扫掠区。腕部不参与这一比例。只看指尖是因为掌部一路拉回准备位，在深色传送带上大片落在没有深度的区域（SJD 实测只有 36–41% 有深度），而插头附近 10 px 内深度缺失不到 1%。
+
+在这之前还有一步带面检查：配置了 `support_clearance_m`（> 0）且这一帧拟合出了带面平面（见下文「带面平面」）时，抓取位姿下任一指尖角点高出平面不到 `support_clearance_m`，直接判为碰撞，`part` 为 `support`（拒绝原因 `GRASP_PATH_COLLISION:support`，提示「夹爪指尖会碰到带面」），结果里的 `support_clearance_m` 记录指尖最低点的高度。
 
 | 配置键 | 位置 | 说明 |
 |--------|------|------|
@@ -340,17 +342,27 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 | `grasp_collision.depth_tolerance_m` | — | 命中判定 `d ≤ far + depth_tolerance_m` 的容差（m） |
 | `grasp_collision.minimum_cluster_pixels` | — | 触发碰撞所需的 8 连通命中像素数 |
 | `grasp_collision.minimum_observed_fraction` | — | 有效观测覆盖率下限 |
+| `grasp_collision.observed_tip_length_m` | — | 只要求手指靠指尖这一段有深度（m，0 = 整个手指和掌部；配置 0.05） |
+| `grasp_collision.support_clearance_m` | — | 指尖最低点须高出带面平面的距离（m，0 = 不做带面检查；配置 0.003） |
 
-拒绝原因格式为 `GRASP_PATH_COLLISION:part`，其中 `part` 固定为 `finger`、`palm` 或 `wrist` 三者之一（所有腕部盒都归为 `wrist`，不使用 `wrist_boxes` 里的 `name`）。
+拒绝原因格式为 `GRASP_PATH_COLLISION:part`，其中 `part` 为 `finger`、`palm`、`wrist` 或 `support`（指尖低于带面平面）之一（所有腕部盒都归为 `wrist`，不使用 `wrist_boxes` 里的 `name`）。
 
 ### 目标自身像素
 
-为避免把物体自身的点云误判为阻挡，系统用网格渲染（z-buffer）找出属于目标的深度像素：对 SAM 掩码膨胀 `self_mask_dilation_px` 像素后，深度值与渲染值之差小于 `self_tolerance_m` 的像素视为物体自身，不参与碰撞计数。
+为避免把物体自身的点云误判为阻挡，系统用网格渲染（z-buffer）找出属于目标的深度像素：对 SAM 掩码膨胀 `self_mask_dilation_px` 像素后，深度值与渲染值之差小于 `self_tolerance_m` 的像素视为物体自身，不参与碰撞计数。SJD 上按估计位姿渲染的网格和实测插头表面相差约 10 mm，所以配置为 0.012。
+
+深度相机还会把物体的高度向外「渗」几个像素：插头轮廓外 5–11 px 的空带面读数和插头一样高，正好落在贴着插头下降的手指通道里。`self_edge_px` > 0 且这一帧有带面平面时，渲染轮廓（或 SAM 掩码）外 `self_edge_px` 像素以内、深度不比目标渲染顶面更近（减去 `self_tolerance_m`）、并且高出带面平面至少 `self_edge_min_height_m` 的像素也算目标自身。带面本身（高度不足）不算，所以指尖压到插头旁边的带面仍然是碰撞。其他检测出的实例的掩码永远不算目标自身，紧挨着的邻居仍是障碍。
 
 | 配置键 | 说明 |
 |--------|------|
 | `grasp_collision.self_mask_dilation_px` | SAM 掩码膨胀量（像素）；被压住检查的渲染最小值滤波也用它作半径 |
 | `grasp_collision.self_tolerance_m` | 渲染深度匹配容差（m） |
+| `grasp_collision.self_edge_px` | 轮廓外算作目标边缘的像素宽度（0 = 关闭；配置 12） |
+| `grasp_collision.self_edge_min_height_m` | 边缘像素须高出带面平面的最小高度（m，配置 0.008） |
+
+### 带面平面
+
+腕部相机在深色传送带上的深度很花：远离物体的空带面，高度在 ±20 mm 之间（5–95 分位），3–6% 的像素高出 20 mm 以上（SJD 2026-12-09 三次拍摄）。插头自身只高 12–23 mm，单个像素分不清带面和插头，也判断不了指尖离带面差几毫米。所以每个实例筛选前对整帧拟合一个平面（`support_plane.py`）：去掉所有检测实例及其周围 20 px、去掉离相机不到 `self_view_max_depth_m` 的像素，在每 4 个像素取一个的网格上做 RANSAC（内点带 15 mm），再用内点最小二乘重拟合。内点不足采样点的 15%（SJD 腕部画面里带面约占 30%），或平面法线与相机光轴夹角超过 60°，或目标掩码像素的中位高度不在平面上方 −1 到 +8 cm 之间（拟合到的是墙、带子旁的地面等，不在目标下面），就当作没有平面：带面检查和边缘规则都不生效，其余检查照旧。拟合结果记在 trace 的 `support_plane`（法线、偏移、内点数和比例）。只有 `support_clearance_m` 或 `self_edge_px` 大于 0 时才拟合。
 
 ### 被压住（OBJECT_COVERED）
 

@@ -42,7 +42,7 @@ def _solve(ik_port, T_base_camera, T_camera_tcp, T_flange_tcp, q_ref, minimum, m
 
 def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, collision_config, ik_port,
                         T_flange_tcp, joint_reference_degrees, joint_limits_degrees, selection_config, check_limit,
-                        base_frame="base", self_mask=None, bin_config=None):
+                        base_frame="base", self_mask=None, bin_config=None, support_plane=None):
     selection = validate_grasp_selection_config(selection_config)
     gripper = validate_gripper_config(gripper)
     # Grasp tables assume +y is the closing axis.  Any other configuration means the table was generated
@@ -117,7 +117,8 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
 
     for item in cheap[:check_limit]:
         boxes = swept_boxes(model, item["opening"], item["offset"], item["back"], gripper.get("wrist_boxes", []))
-        sweep = check_sweep(obs["depth_m"], obs["K"], item["camera_grasp"], boxes, self_mask, collision_config)
+        sweep = check_sweep(obs["depth_m"], obs["K"], item["camera_grasp"], boxes, self_mask, collision_config,
+                            support_plane=support_plane)
         if sweep["status"] == "collision":
             reject(item, "GRASP_PATH_COLLISION", f"GRASP_PATH_COLLISION:{sweep['part']}",
                    grasp_collision=sweep, part=sweep["part"])

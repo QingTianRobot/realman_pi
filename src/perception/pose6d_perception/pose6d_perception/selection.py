@@ -1,6 +1,6 @@
 """Pick the gripper target from screened WAPR batch results (no cooldown, no agitation)."""
 
-PART_TEXTS = {"finger": "手指", "palm": "掌部", "wrist": "腕部"}
+PART_TEXTS = {"finger": "手指", "palm": "掌部", "wrist": "腕部", "support": "指尖"}
 WALL_TEXTS = {"floor": "箱底", "wall_x_neg": "x− 箱壁", "wall_x_pos": "x+ 箱壁", "wall_y_neg": "y− 箱壁",
               "wall_y_pos": "y+ 箱壁", "prepare_outside_bin": "准备位不在箱口内"}
 
@@ -54,7 +54,11 @@ def batch_rejection_summary(results):
             elif reason_code == "GRASP_PATH_COLLISION":
                 collision = rejection.get("grasp_collision") or {}
                 part = PART_TEXTS.get(rejection.get("part"))
-                if part:
+                if rejection.get("part") == "support":
+                    clearance = collision.get("support_clearance_m")
+                    depth = f"（指尖最低点离带面 {clearance * 1000:.0f} mm）" if type(clearance) in (int, float) else ""
+                    reason = f"夹爪指尖会碰到带面{depth}"
+                elif part:
                     reason = f"夹爪{part}路径有障碍（{collision.get('pixels', '?')} 像素）"
                 else:
                     reason = f"夹爪接近通道碰撞（{collision.get('reason') or '检测到障碍物'}）"
@@ -109,6 +113,8 @@ def batch_rejection_summary(results):
                 def text(key, texts=texts):
                     code, _, detail = key.partition(":")
                     if code == "GRASP_PATH_COLLISION":
+                        if detail == "support":
+                            return "夹爪指尖碰带面"
                         return f"夹爪{PART_TEXTS.get(detail, detail)}碰撞"
                     if code == "BIN_COLLISION":
                         return f"料箱碰撞（{WALL_TEXTS.get(detail, detail)}）"

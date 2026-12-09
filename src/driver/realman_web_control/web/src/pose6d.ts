@@ -352,6 +352,7 @@ function graspVerdict(marker: Record<string, any>) {
   if (marker.status !== "rejected") return "—";
   if (marker.reason === "DOWN_ANGLE_EXCEEDED") return `下压角 ${fmt(marker.down_angle_deg, 1)}° > ${fmt(marker.maximum_down_angle_deg, 0)}°`;
   const PARTS: Record<string, string> = { finger: "手指", palm: "掌部", wrist: "腕部" };
+  if (marker.reason === "GRASP_PATH_COLLISION" && marker.part === "support") return "夹爪指尖会碰到带面";
   if (marker.reason === "GRASP_PATH_COLLISION" && marker.part) return `夹爪${PARTS[marker.part] ?? marker.part}路径有障碍`;
   if (marker.reason === "BIN_COLLISION" && marker.wall) return `料箱碰撞（${BIN_WALL_TEXT[marker.wall] ?? marker.wall}）`;
   return GRASP_REASON_TEXT[marker.reason] ?? String(marker.reason ?? "淘汰");

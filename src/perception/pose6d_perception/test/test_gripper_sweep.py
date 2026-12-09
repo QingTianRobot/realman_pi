@@ -75,6 +75,35 @@ def test_a_real_obstacle_beyond_the_self_view_depth_still_collides():
     assert result["status"] == "collision" and result["part"] == "palm"
 
 
+def beside_the_fingertips(depth):
+    """Keep depth only in a strip around the target and the fingertips (closing along image v)."""
+    kept = np.zeros(depth.shape, bool)
+    kept[40:161, 80:121] = True
+    return np.where(kept, depth, 0)
+
+
+def test_only_the_fingertip_end_needs_depth():
+    depth, own = scene()
+    depth = beside_the_fingertips(depth)                # holes where the palm and the approach look
+    assert check_sweep(depth, K, grasp(), boxes(back=.1), own)["status"] == "unobserved"
+    result = check_sweep(depth, K, grasp(), boxes(back=.1), own, {"observed_tip_length_m": .03})
+    assert result["status"] == "clear" and result["observed_fraction"] >= .8
+
+
+def test_fingertips_below_the_support_plane_are_a_support_collision():
+    depth, own = scene(floor=.53)
+    depth = beside_the_fingertips(depth)
+    belt = {"normal": [0.0, 0.0, -1.0], "offset": .53}
+    config = {"observed_tip_length_m": .03, "support_clearance_m": .003}
+    result = check_sweep(depth, K, grasp(), boxes(0.0), own, config, support_plane=belt)   # tips at 0.54
+    assert result["status"] == "collision" and result["part"] == "support"
+    assert abs(result["support_clearance_m"] + .01) < 1e-6
+    result = check_sweep(depth, K, grasp(), boxes(.02), own, config, support_plane=belt)   # tips at 0.52
+    assert result["status"] == "clear" and abs(result["support_clearance_m"] - .01) < 1e-6
+    tight = {**config, "support_clearance_m": .015}
+    assert check_sweep(depth, K, grasp(), boxes(.02), own, tight, support_plane=belt)["part"] == "support"
+
+
 def test_missing_depth_over_the_fingers_is_unobserved():
     depth, own = scene()
     depth[~own] = 0

@@ -8,6 +8,11 @@ pixel is the target's own surface. Box parts nearer than ``near_plane_m`` (or be
 observable and are ignored, like the wrist when it leaves the image. A wrist camera also sees the robot's own
 jaws and bracket a few centimetres away: pixels nearer than ``self_view_max_depth_m`` (0 = off) are treated
 like the target's own pixels, never a hit and counted as observed.
+
+With ``observed_tip_length_m`` > 0 only that fingertip end of the finger boxes must have depth (the palm and
+the back of the approach often look at holes in a dark belt); 0 checks the whole finger and palm sweep. Given a
+``support_plane`` (``support_plane.fit_support_plane``), a fingertip corner less than ``support_clearance_m``
+above it is a ``support`` collision whatever the depth pixels say: the belt's own depth is too noisy for that.
 """
 
 from __future__ import annotations
@@ -18,7 +23,8 @@ import math
 import numpy as np
 
 DEFAULTS = {"depth_tolerance_m": 0.002, "minimum_cluster_pixels": 3, "minimum_observed_fraction": 0.8,
-            "maximum_roi_pixels": 100000, "near_plane_m": 0.05, "self_view_max_depth_m": 0.0}
+            "maximum_roi_pixels": 100000, "near_plane_m": 0.05, "self_view_max_depth_m": 0.0,
+            "observed_tip_length_m": 0.0, "support_clearance_m": 0.0}
 OBSERVED_PARTS = ("finger", "palm")
 
 
@@ -78,6 +84,17 @@ def _roi(K, T, boxes, near_plane, shape):
     return v0, v1, u0, u1
 
 
+def fingertip_clearance(T_camera_grasp, boxes, plane):
+    """Height (m) of the lowest fingertip corner above ``plane`` at the grasp pose, or None without fingers.
+
+    The fingertip face of each finger box is its +z face (``swept_boxes`` stretches boxes toward -z only)."""
+    T = np.asarray(T_camera_grasp, dtype=np.float64)
+    normal = np.asarray(plane["normal"], dtype=np.float64)
+    heights = [float(normal @ (T[:3, :3] @ np.array([x, y, hi[2]]) + T[:3, 3]) + plane["offset"])
+               for part, lo, hi in boxes if part == "finger" for x in (lo[0], hi[0]) for y in (lo[1], hi[1])]
+    return min(heights) if heights else None
+
+
 def _largest_cluster(cv2, hit) -> int:
     if not hit.any():
         return 0
@@ -85,13 +102,14 @@ def _largest_cluster(cv2, hit) -> int:
     return int(stats[1:, cv2.CC_STAT_AREA].max())
 
 
-def check_sweep(depth_m, K, T_camera_grasp, boxes, self_mask=None, config=None) -> dict:
+def check_sweep(depth_m, K, T_camera_grasp, boxes, self_mask=None, config=None, support_plane=None) -> dict:
     """Ray-test the swept ``boxes`` (from ``swept_boxes``) at grasp pose ``T_camera_grasp`` against ``depth_m``.
 
     ``self_mask`` (H, W bool) marks the target's own pixels, which never count; nor do pixels nearer than
     ``self_view_max_depth_m`` (the robot itself in a wrist camera). Returns ``status`` clear,
     collision (``part`` = the part with the largest hit cluster, ``pixels`` its size) or unobserved (too little
-    valid depth over the finger and palm silhouettes)."""
+    valid depth over the observed silhouette). With ``support_plane``, a fingertip below the support's clearance is
+    a ``support`` collision first, and ``support_clearance_m`` reports the lowest fingertip corner's height."""
     import cv2
 
     cfg = {**DEFAULTS, **(config or {})}
@@ -101,6 +119,11 @@ def check_sweep(depth_m, K, T_camera_grasp, boxes, self_mask=None, config=None) 
     near_plane = float(cfg["near_plane_m"])
     result = {"status": "unobserved", "part": None, "pixels": 0, "observed_fraction": 0.0,
               "reason": "DEPTH_MISSING_OR_OCCLUDED"}
+    if support_plane is not None:
+        clearance = fingertip_clearance(T, boxes, support_plane)
+        result["support_clearance_m"] = clearance
+        if clearance is not None and clearance < float(cfg["support_clearance_m"]):
+            return {**result, "status": "collision", "part": "support", "reason": "GRASP_PATH_COLLISION"}
     roi = _roi(K, T, boxes, near_plane, depth.shape)
     if roi is None:
         return result
@@ -118,12 +141,18 @@ def check_sweep(depth_m, K, T_camera_grasp, boxes, self_mask=None, config=None) 
     origin = -R.T @ T[:3, 3]                    # camera centre in G
     directions = rays @ R                       # R^T r for every ray (row form)
     tolerance = float(cfg["depth_tolerance_m"])
-    hits, crossed = {}, {}
+    tip_length = float(cfg["observed_tip_length_m"])
+    hits, crossed, tips = {}, {}, np.zeros(d.shape, bool)
     for part, lo, hi in boxes:
         near, far = ray_box_intervals(origin, directions, lo, hi)
         through = far > np.maximum(near, near_plane)
         hits[part] = hits.get(part, np.zeros(d.shape, bool)) | (through & valid & ~own & (d <= far + tolerance))
         crossed[part] = crossed.get(part, np.zeros(d.shape, bool)) | through
+        if part == "finger" and tip_length > 0:
+            tip_lo = np.array(lo, dtype=np.float64)
+            tip_lo[2] = max(tip_lo[2], float(hi[2]) - tip_length)
+            tip_near, tip_far = ray_box_intervals(origin, directions, tip_lo, hi)
+            tips |= tip_far > np.maximum(tip_near, near_plane)
     sizes = {part: _largest_cluster(cv2, hit) for part, hit in hits.items()}
     part = max(sizes, key=sizes.get, default=None)
     if part is not None and sizes[part] >= cfg["minimum_cluster_pixels"]:
@@ -131,6 +160,8 @@ def check_sweep(depth_m, K, T_camera_grasp, boxes, self_mask=None, config=None) 
     silhouette = np.zeros(d.shape, bool)
     for name in OBSERVED_PARTS:
         silhouette |= crossed.get(name, False)
+    if tip_length > 0:
+        silhouette = tips
     total = int(silhouette.sum())
     fraction = float((silhouette & (valid | own)).sum()) / total if total else 0.0
     result["observed_fraction"] = fraction

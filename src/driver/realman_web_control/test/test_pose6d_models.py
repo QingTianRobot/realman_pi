@@ -529,3 +529,54 @@ def test_old_exclusion_files_without_a_mesh_are_not_stale(tmp_path):
     assert s.excluded_list("cube")["stale"] is False
     s.exclude("cube", {"grasp_indices": [0], "draft_version": version(s)})
     assert read_json(s.root / "cube" / "excluded.json")["mesh_sha256"] == mesh_sha256(s.root / "cube" / "mesh.obj")
+
+
+def test_manual_add_refuses_when_stale_then_allows_after_delete(tmp_path):
+    """Replace mesh → manual_add refuses 409 → delete old → manual_add works → enable succeeds."""
+    s = manual_store(tmp_path)
+    saved = s.manual_add("cube", TOP)
+    annotation_id = saved["annotation"]["id"]
+    # Replace the mesh — manual.json is now stale
+    s.create("cube", "方块", "mm", box_obj(30, 30, 30).encode(), True)
+    assert s.manual_list("cube")["stale"] is True
+    # manual_add must refuse with 409
+    with pytest.raises(ModelError) as error:
+        s.manual_add("cube", TOP)
+    assert error.value.status == 409 and "网格已更换" in error.value.message and "人工标注" in error.value.message
+    # Remove the old annotation
+    s.manual_delete("cube", annotation_id)
+    assert s.manual_list("cube")["stale"] is False
+    # Now manual_add works and pins the new sha
+    new_sha = mesh_sha256(s.root / "cube" / "mesh.obj")
+    result = s.manual_add("cube", TOP)
+    assert result["stale"] is False
+    assert read_json(s.root / "cube" / "manual.json")["mesh_sha256"] == new_sha
+    # Enable should work once a fresh draft exists
+    auto_draft(s, [np.eye(4)])
+    assert s.enable("cube")["enabled"] is not None
+
+
+def test_exclude_refuses_when_stale_then_allows_after_restore(tmp_path):
+    """Replace mesh → exclude refuses 409 → restore old exclusion → exclude works → enable succeeds."""
+    s = manual_store(tmp_path)
+    auto_draft(s, [np.eye(4)])
+    result = s.exclude("cube", {"grasp_indices": [0], "draft_version": version(s)})
+    exclusion_id = result["added"][0]
+    assert s.excluded_list("cube")["stale"] is False
+    # Replace the mesh — excluded.json is now stale
+    s.create("cube", "方块", "mm", box_obj(30, 30, 30).encode(), True)
+    auto_draft(s, [np.eye(4)])
+    assert s.excluded_list("cube")["stale"] is True
+    # exclude must refuse with 409
+    with pytest.raises(ModelError) as error:
+        s.exclude("cube", {"grasp_indices": [0], "draft_version": version(s)})
+    assert error.value.status == 409 and "网格已更换" in error.value.message and "删除记录" in error.value.message
+    # Restore the old exclusion record
+    s.restore("cube", exclusion_id)
+    assert s.excluded_list("cube")["stale"] is False
+    # Now exclude works and pins the new sha
+    new_sha = mesh_sha256(s.root / "cube" / "mesh.obj")
+    s.exclude("cube", {"grasp_indices": [0], "draft_version": version(s)})
+    assert read_json(s.root / "cube" / "excluded.json")["mesh_sha256"] == new_sha
+    # Enable should work
+    assert s.enable("cube")["enabled"] is not None

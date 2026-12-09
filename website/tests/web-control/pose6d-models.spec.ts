@@ -545,3 +545,51 @@ test("a job finishing while its draft is open reloads the preview and sends the 
   await page.locator("#exclude-selected").click();
   await expect.poll(() => excludeBody).toEqual({ grasp_indices: [0], draft_version: "after" });
 });
+
+test("save button is disabled when manual list reports stale:true", async ({ page }) => {
+  let previewBody: any;
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models", (route: any) => route.fulfill({ json: {
+    root: "/models", pose_server_models: ["cube"], models: [summary({ mesh_scale_to_m: 1, draft: { passing: 1, rejected: 0, stale: false } })] } }));
+  await page.route("**/api/pose6d/models/cube/mesh.obj", (route: any) => route.fulfill({ body: CUBE_OBJ, contentType: "text/plain" }));
+  await page.route("**/api/pose6d/models/cube/table?**", (route: any) => route.fulfill({ json: {
+    which: "draft", mesh_scale_to_m: 1, rejected_by: {}, meta: {}, draft_version: "v1", grasps: [AUTO_ROW] } }));
+  // manual list reports stale — mesh was replaced
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/manual", (route: any) => route.request().method() === "GET"
+    ? route.fulfill({ json: { annotations: [{ id: "m-old" }], stale: true } }) : route.fallback());
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/manual/preview", (route: any) => {
+    previewBody = route.request().postDataJSON();
+    return route.fulfill({ json: { feasible: true, reason: "", reason_text: "",
+      primary: { T_O_G: IDENTITY, width_m: 0.04, pad_offset_m: 0, feasible: true, reason: "", reason_text: "" }, neighbours: [] } });
+  });
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/excluded", (route: any) => route.fulfill({ json: { excluded: [], stale: false } }));
+
+  await page.goto("pose6d-models.html");
+  await page.locator("#models tbody tr").first().getByRole("button", { name: "人工标注" }).click();
+  await expect(page.locator("#annotate-bar")).toBeVisible();
+  // Click two surface points so the preview fires and the feasible result arrives
+  await clickCanvas(page);
+  await clickCanvas(page, 20, 12);
+  // Wait for the preview server call to arrive (feasible=true), but save must still be disabled
+  await expect.poll(() => previewBody).not.toBeNull();
+  await expect(page.locator("#annotate-save")).toBeDisabled();
+  // The stale hint should be visible in the edit summary
+  await expect(page.locator("#edit-summary")).toContainText("网格已变更");
+});
+
+test("删除所选 is disabled when excluded list reports stale:true", async ({ page }) => {
+  await cubeWithDraft(page, () => [AUTO_ROW], { annotations: () => [], excluded: () => [] });
+  // Override the excluded route to report stale
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/excluded", (route: any) => route.request().method() === "GET"
+    ? route.fulfill({ json: { excluded: [{ id: "x-old" }], stale: true } }) : route.fallback());
+
+  await page.goto("pose6d-models.html");
+  await page.locator("#models tbody tr").first().getByRole("button", { name: "预览草稿" }).click();
+  await expect(page.locator("#model-preview")).toBeVisible();
+  // Select a grasp
+  await clickCanvas(page);
+  await expect(page.locator("#selection-info")).not.toContainText("选择");
+  // 删除所选 must be disabled despite a grasp being selected
+  await expect(page.locator("#exclude-selected")).toBeDisabled();
+  // The stale hint should be visible
+  await expect(page.locator("#edit-summary")).toContainText("网格已变更");
+});

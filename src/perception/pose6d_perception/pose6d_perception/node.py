@@ -263,9 +263,17 @@ class Pose6dPerceptionNode(Node):
             goal_handle.canceled()
         else:
             goal_handle.succeed()
-        level = self.get_logger().info if outcome.reason in ("ok", "no_object", "no_candidate") else self.get_logger().warning
-        level(f"detection {outcome.reason}: {outcome.message}")
+        self._log_outcome(outcome)
         return result
+
+    def _log_outcome(self, outcome):
+        # Two call sites: rclpy refuses one call site logging at different severities
+        # ("Logger severity cannot be changed between calls"), which failed every goal after the first warning.
+        text = f"detection {outcome.reason}: {outcome.message}"
+        if outcome.reason in ("ok", "no_object", "no_candidate"):
+            self.get_logger().info(text)
+        else:
+            self.get_logger().warning(text)
 
     def _run(self, goal_handle, trace=None):
         goal = goal_handle.request

@@ -15,7 +15,7 @@ from realman_msgs.action import DetectGraspTarget  # noqa: E402
 from realman_msgs.srv import SolveIk  # noqa: E402
 
 from pose6d_perception.node import Pose6dPerceptionNode  # noqa: E402
-from pose6d_perception.pipeline import Canceled  # noqa: E402
+from pose6d_perception.pipeline import Canceled, DetectionOutcome  # noqa: E402
 from test_config import config_tree  # noqa: E402  (reuses the Task 3 fixture builder)
 
 
@@ -98,6 +98,13 @@ def test_left_arm_goal_uses_the_left_channel(graph):
     result = wait_result(handle)
     assert result.reason == "capture_failed" and "missing" in result.message
     del keep
+
+
+def test_outcomes_of_both_severities_can_be_logged_in_turn(graph):
+    # 2026-12-09 SJD: a warning outcome followed by an info one raised inside the action callback.
+    node, _ = graph
+    for reason in ("invalid_goal", "ok", "capture_failed", "no_candidate"):
+        node._log_outcome(DetectionOutcome(reason, "test"))
 
 
 def test_bad_timeout_is_invalid_goal(graph):

@@ -526,7 +526,8 @@ class ModelStore:
             except ModelError:
                 write_annotations(directory, state["annotations"], state["mesh_sha256"])
                 raise
-        return {"annotation": annotation, **self.manual_list(object_id), "counts": counts}
+            manual_list_result = self.manual_list(object_id)
+        return {"annotation": annotation, **manual_list_result, "counts": counts}
 
     def manual_delete(self, object_id, annotation_id) -> dict:
         object_id = self._check_id(object_id)
@@ -543,7 +544,8 @@ class ModelStore:
             except ModelError:
                 write_annotations(directory, state["annotations"], state["mesh_sha256"])
                 raise
-        return {**self.manual_list(object_id), "counts": counts}
+            manual_list_result = self.manual_list(object_id)
+        return {**manual_list_result, "counts": counts}
 
     def excluded_list(self, object_id) -> dict:
         object_id = self._check_id(object_id)

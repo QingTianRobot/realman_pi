@@ -225,3 +225,225 @@ test("the enabled table preview has no editing controls", async ({ page }) => {
   await expect(page.locator("#edit-bar")).toBeHidden();
   await expect(page.locator("#edit-lists")).toBeHidden();
 });
+
+// ---- Round-1 review findings -------------------------------------------------------------------
+
+test("a canvas drag sends no pick and no request", async ({ page }) => {
+  const requests: string[] = [];
+  await cubeWithDraft(page, () => [AUTO_ROW], { annotations: () => [], excluded: () => [] });
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/excluded", (route: any) => {
+    // Only track non-GET requests; GET is called by loadEdits() on every preview refresh
+    if (route.request().method() !== "GET") requests.push(route.request().method());
+    return route.fallback();
+  });
+
+  await page.goto("pose6d-models.html");
+  await page.locator("#models tbody tr").first().getByRole("button", { name: "预览草稿" }).click();
+  await expect(page.locator("#model-preview")).toBeVisible();
+
+  // Drag > 20 px in select mode — no selection change, no POST
+  const box = (await page.locator("#preview-canvas").boundingBox())!;
+  const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx + 25, cy);
+  await page.mouse.up();
+  await expect(page.locator("#selection-info")).toContainText("点击夹爪线框");
+  expect(requests).toHaveLength(0);
+
+  // Drag > 20 px in annotate mode — step stays at first point
+  await page.locator("#annotate-start").click();
+  await expect(page.locator("#annotate-step")).toContainText("第一个");
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx + 25, cy);
+  await page.mouse.up();
+  await expect(page.locator("#annotate-step")).toContainText("第一个");
+});
+
+test("a single click in annotate mode sets the first point exactly once", async ({ page }) => {
+  await cubeWithDraft(page, () => [AUTO_ROW], { annotations: () => [], excluded: () => [] });
+  await page.goto("pose6d-models.html");
+  await page.locator("#models tbody tr").first().getByRole("button", { name: "人工标注" }).click();
+  await expect(page.locator("#annotate-step")).toContainText("第一个");
+
+  // One click sets p; a double-fire would immediately also set q and advance to "调整"
+  await clickCanvas(page);
+  await expect(page.locator("#annotate-step")).toContainText("第二个");
+  await expect(page.locator("#annotate-step")).not.toContainText("调整");
+});
+
+// Grasp 1 is shifted +4 cm in world X.  At the default camera (pos ≈ [0.139, 0.111, 0.166],
+// vFOV 40°) the wireframe centre projects ≈ +92 px right and +35 px down from the canvas
+// centre in BOTH the 1440 px-wide desktop and 412 px-wide mobile viewports.
+const T_RIGHT: number[][] = [[1, 0, 0, 0.04], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
+const AUTO_ROW_RIGHT = { index: 1, T_O_G: T_RIGHT, width_m: 0.04, score: 0.8, entry_depth_m: 0, pad_offset_m: 0, stage: "antipodal", excluded: false, source_id: "" };
+
+test("shift multi-select selects two grasps and 删除所选 posts both indices", async ({ page }) => {
+  let postBody: any;
+  await cubeWithDraft(page, () => [AUTO_ROW, AUTO_ROW_RIGHT], { annotations: () => [], excluded: () => [] });
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/excluded", (route: any) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    postBody = route.request().postDataJSON();
+    return route.fulfill({ json: { added: ["x-0", "x-1"], excluded: [], counts: {} } });
+  });
+
+  await page.goto("pose6d-models.html");
+  await page.locator("#models tbody tr").first().getByRole("button", { name: "预览草稿" }).click();
+  await expect(page.locator("#model-preview")).toBeVisible();
+
+  // Click centre to select grasp 0 (at world origin)
+  await clickCanvas(page);
+  await expect(page.locator("#selection-info")).toContainText("#0");
+
+  // Shift-click at the projected screen position of grasp 1 (+92 px right, +35 px down)
+  const box = (await page.locator("#preview-canvas").boundingBox())!;
+  const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+  await page.keyboard.down("Shift");
+  await page.mouse.click(cx + 92, cy + 35);
+  await page.keyboard.up("Shift");
+  await expect(page.locator("#selection-info")).toContainText("已选 2");
+
+  await page.locator("#exclude-selected").click();
+  await expect.poll(() => postBody).not.toBeUndefined();
+  expect(new Set(postBody.grasp_indices)).toEqual(new Set([0, 1]));
+});
+
+test("删除整条标注 sends DELETE to /manual/{id} and restore-list sends DELETE to /excluded/{id}", async ({ page }) => {
+  const manualDeletes: string[] = [];
+  const restoreDeletes: string[] = [];
+  // Mutable array: the GET /excluded route (from cubeWithDraft) calls excluded() on each
+  // request, so clearing it here makes subsequent loadEdits() calls return an empty list.
+  const excludedItems: Array<{ id: string; stage: string; created_at: string }> = [
+    { id: "x-prev", stage: "antipodal", created_at: "2026-12-09T00:00:00+00:00" },
+  ];
+  await cubeWithDraft(
+    page,
+    () => [MANUAL_ROW],
+    { annotations: () => [{ id: "m-0000abcd", created_at: "2026-12-09T00:00:00+00:00", rows: 1 }], excluded: () => excludedItems },
+  );
+  await page.route("**/api/pose6d/models/cube/manual/m-0000abcd", (route) => {
+    manualDeletes.push(route.request().method());
+    return route.fulfill({ json: { annotations: [], stale: false, counts: { manual: 0 } } });
+  });
+  await page.route("**/api/pose6d/models/cube/excluded/x-prev", (route) => {
+    restoreDeletes.push(route.request().method());
+    excludedItems.length = 0; // next loadEdits() GET returns []
+    return route.fulfill({ json: { excluded: [], counts: {} } });
+  });
+
+  await page.goto("pose6d-models.html");
+  await page.locator("#models tbody tr").first().getByRole("button", { name: "预览草稿" }).click();
+  await expect(page.locator("#model-preview")).toBeVisible();
+
+  // Open the edit lists to see the restore button
+  await page.locator("#edit-lists").click();
+  await expect(page.locator("#excluded-list button[data-exclusion='x-prev']")).toBeVisible();
+  await page.locator("#excluded-list button[data-exclusion='x-prev']").click();
+  await expect.poll(() => restoreDeletes).toEqual(["DELETE"]);
+  // Wait for afterEdit() → loadEdits() to finish: edit-summary reflects the new zero count.
+  // This prevents the click below from landing before showPreview() clears the selection.
+  await expect(page.locator("#edit-summary")).toContainText("已删除 0");
+
+  // Click on the canvas to select the manual grasp so #annotation-delete becomes visible
+  await clickCanvas(page);
+  await expect(page.locator("#annotation-delete")).toBeVisible();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.locator("#annotation-delete").click();
+  await expect.poll(() => manualDeletes).toEqual(["DELETE"]);
+});
+
+test("the save request body contains p, q and an approach orthogonal to the closing axis", async ({ page }) => {
+  let saveBody: any;
+  await cubeWithDraft(page, () => [AUTO_ROW], { annotations: () => [], excluded: () => [] });
+  await page.route("**/api/pose6d/models/cube/manual/preview", (route) =>
+    route.fulfill({ json: { feasible: true, reason: "", reason_text: "",
+      primary: { T_O_G: IDENTITY, width_m: 0.04, pad_offset_m: 0, feasible: true, reason: "", reason_text: "" }, neighbours: [] } }),
+  );
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/manual", (route: any) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    saveBody = route.request().postDataJSON();
+    return route.fulfill({ json: { annotation: { id: "m-new" }, annotations: [{ id: "m-new" }], stale: false, counts: { manual: 1 } } });
+  });
+
+  await page.goto("pose6d-models.html");
+  await page.locator("#models tbody tr").first().getByRole("button", { name: "人工标注" }).click();
+  await expect(page.locator("#annotate-bar")).toBeVisible(); // wait for async showPreview()
+  await clickCanvas(page);           // first surface point
+  await clickCanvas(page, 20, 12);   // second surface point
+  await expect(page.locator("#annotate-result")).toContainText("可行");
+  await page.locator("#annotate-save").click();
+  await expect.poll(() => saveBody).not.toBeUndefined();
+
+  const { p, q, approach } = saveBody as { p: number[]; q: number[]; approach: number[] };
+  expect(p).toHaveLength(3);
+  expect(q).toHaveLength(3);
+  expect(approach).toHaveLength(3);
+  expect(Math.hypot(...(approach as [number, number, number]))).toBeCloseTo(1, 5);
+  const axis = p.map((v, i) => v - q[i]);
+  const dot = axis.reduce((s, v, i) => s + v * approach[i], 0);
+  expect(Math.abs(dot)).toBeLessThan(1e-5);
+});
+
+test("a stale preview response for a previous model does not replace the current model", async ({ page }) => {
+  // Set up two models: cube and cube2
+  let releaseCubeTable: (() => void) | undefined;
+  const cubeTableReady = new Promise<void>((resolve) => { releaseCubeTable = resolve; });
+
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models", (route: any) =>
+    route.fulfill({ json: { root: "/models", pose_server_models: ["cube", "cube2"], models: [
+      summary({ object_id: "cube",  label: "方块",   mesh_scale_to_m: 1, draft: { passing: 1, rejected: 0, stale: false } }),
+      summary({ object_id: "cube2", label: "方块2",  mesh_scale_to_m: 1, draft: { passing: 2, rejected: 0, stale: false } }),
+    ] } }),
+  );
+  await page.route("**/api/pose6d/models/cube/mesh.obj",  (route: any) => route.fulfill({ body: CUBE_OBJ, contentType: "text/plain" }));
+  await page.route("**/api/pose6d/models/cube2/mesh.obj", (route: any) => route.fulfill({ body: CUBE_OBJ, contentType: "text/plain" }));
+
+  // cube table is delayed until we release it
+  await page.route("**/api/pose6d/models/cube/table?**", async (route: any) => {
+    await cubeTableReady;
+    return route.fulfill({ json: { which: "draft", mesh_scale_to_m: 1, rejected_by: {}, meta: {}, grasps: [AUTO_ROW] } });
+  });
+  await page.route("**/api/pose6d/models/cube2/table?**", (route: any) =>
+    route.fulfill({ json: { which: "draft", mesh_scale_to_m: 1, rejected_by: {}, meta: {}, grasps: [{ ...AUTO_ROW, index: 0, score: 0.5 }] } }),
+  );
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/manual",  (route: any) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { annotations: [], stale: false } }) : route.fallback());
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube2/manual", (route: any) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { annotations: [], stale: false } }) : route.fallback());
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube/excluded",  (route: any) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { excluded: [] } }) : route.fallback());
+  await page.route((url: URL) => url.pathname === "/api/pose6d/models/cube2/excluded", (route: any) =>
+    route.request().method() === "GET" ? route.fulfill({ json: { excluded: [] } }) : route.fallback());
+
+  await page.goto("pose6d-models.html");
+  const rows = page.locator("#models tbody tr");
+
+  // Start loading cube (table is blocked)
+  await rows.first().getByRole("button", { name: "预览草稿" }).click();
+
+  // Before cube resolves, switch to cube2
+  await rows.nth(1).getByRole("button", { name: "预览草稿" }).click();
+  await expect(page.locator("#preview-title")).toContainText("cube2");
+
+  // Now release the blocked cube table response
+  releaseCubeTable!();
+
+  // Give any stale response a chance to land
+  await page.waitForTimeout(300);
+
+  // The preview must still show cube2, not be replaced by cube
+  await expect(page.locator("#preview-title")).toContainText("cube2");
+  await expect(page.locator("#preview-title")).not.toContainText("cube ·");
+
+  // An exclude POST must target cube2, not cube
+  let postUrl: string | undefined;
+  await page.route((url: URL) => url.pathname.startsWith("/api/pose6d/models/cube"), (route: any) => {
+    if (route.request().method() === "POST") postUrl = route.request().url();
+    return route.fallback();
+  });
+  await clickCanvas(page);
+  await expect(page.locator("#exclude-selected")).toBeEnabled({ timeout: 3000 });
+  await page.locator("#exclude-selected").click();
+  await expect.poll(() => postUrl).toMatch(/\/cube2\/excluded$/);
+});

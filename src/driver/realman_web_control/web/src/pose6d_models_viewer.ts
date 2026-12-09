@@ -6,7 +6,7 @@ import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
 
 export type Vec3 = [number, number, number];
 export type Mat4 = number[][];
-export type ViewGrasp = { key: number; T_O_G: Mat4; width_m: number; pad_offset_m?: number; color: string; opacity?: number };
+export type ViewGrasp = { key: number; T_O_G: Mat4; width_m: number; pad_offset_m?: number; color: string; opacity?: number; pickable?: boolean };
 
 const PAD_WIDTH = 0.023, PAD_LENGTH = 0.06, FINGER = 0.012, PALM_FACE = 0.123, CLEARANCE = 0.005;
 
@@ -141,11 +141,12 @@ export class PreviewScene {
 
   setGrasps(grasps: ViewGrasp[]) {
     this.clear(this.graspLayer);
-    this.pickable = grasps.map((grasp) => {
+    this.pickable = [];
+    for (const grasp of grasps) {
       const { group, points } = this.lines(grasp);
       this.graspLayer.add(group);
-      return { key: grasp.key, points };
-    });
+      if (grasp.pickable !== false) this.pickable.push({ key: grasp.key, points });
+    }
     this.render();
   }
 

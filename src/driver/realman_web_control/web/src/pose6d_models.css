@@ -25,6 +25,7 @@
 .annotate-bar { padding: 8px 10px; border: 1px solid var(--line); border-left: 4px solid var(--accent-bar); border-radius: 10px; background: var(--card-sub); }
 .annotate-bar label { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
 .annotate-bar p { flex-basis: 100%; margin: 0; }
+.edit-bar p { flex-basis: 100%; margin: 0; }
 #annotate-angle { width: 180px; }
 .edit-lists { margin-top: 8px; font-size: 12px; }
 .edit-lists summary { cursor: pointer; color: var(--text-2); }

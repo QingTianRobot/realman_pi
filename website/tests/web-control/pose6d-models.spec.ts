@@ -54,7 +54,7 @@ test("models panel uploads, generates with progress, previews and enables", asyn
     which: "draft", mesh_scale_to_m: 1, rejected_by: { finger_overlaps_object_when_open: 30 }, meta: {},
     grasps: [{ index: 0, T_O_G: IDENTITY, width_m: 0.04, score: 0.9, entry_depth_m: 0.01 }] } }));
 
-  await page.goto("pose6d.html");
+  await page.goto("pose6d-models.html");
   const rows = page.locator("#models tbody tr");
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0)).toContainText("欧规插头");
@@ -86,7 +86,7 @@ test("models panel shows upload errors from the server", async ({ page }) => {
   await page.route((url) => url.pathname === "/api/pose6d/models", (route) => route.request().method() === "POST"
     ? route.fulfill({ status: 400, json: { error: "OBJ 解析失败：bad" } })
     : route.fulfill({ json: { root: "/models", pose_server_models: null, models: [] } }));
-  await page.goto("pose6d.html");
+  await page.goto("pose6d-models.html");
   await page.locator("#model-file").setInputFiles({ name: "x.obj", mimeType: "text/plain", buffer: Buffer.from("junk") });
   await page.locator("#model-id").fill("x");
   await page.locator("#model-upload button[type=submit]").click();
@@ -99,7 +99,7 @@ test("XSS in label and job state renders as escaped text, not HTML", async ({ pa
     route.fulfill({ json: { root: "/models", pose_server_models: null, models: [
       summary({ label: xss, job: { state: xss, message: "ok" } }),
     ] } }));
-  await page.goto("pose6d.html");
+  await page.goto("pose6d-models.html");
   const rows = page.locator("#models tbody tr");
   await expect(rows).toHaveCount(1);
   // The raw XSS string must appear as text content in the row
@@ -108,4 +108,17 @@ test("XSS in label and job state renders as escaped text, not HTML", async ({ pa
   await expect(page.locator("img[src=x]")).toHaveCount(0);
   // The onerror handler must never have executed
   expect(await page.evaluate(() => (window as any).__xss)).toBeUndefined();
+});
+
+test("pose6d.html links to the object models page instead of embedding it", async ({ page }) => {
+  await page.route((url) => url.pathname === "/api/pose6d/models", (route) =>
+    route.fulfill({ json: { root: "/models", pose_server_models: null, models: [] } }));
+  await page.goto("pose6d.html");
+  await expect(page.locator("#models-panel")).toHaveCount(0);
+  const link = page.locator('.topbar a[href="/pose6d-models.html"]');
+  await expect(link).toHaveText("物体模型与抓取表");
+  await link.click();
+  await expect(page).toHaveURL(/pose6d-models\.html$/);
+  await expect(page.locator("#models-panel")).toBeVisible();
+  await expect(page.locator('.topbar a[href="/pose6d.html"]')).toBeVisible();
 });

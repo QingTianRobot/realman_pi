@@ -332,7 +332,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 4. 按部件（`finger` / `palm` / `wrist`）分别对命中像素做 8 连通聚类；最大簇 ≥ `minimum_cluster_pixels` 时判为碰撞，`part` 取最大簇所在的部件。
 5. 没有碰撞时检查可观测性：观测区域内有有效深度或属于目标自身的像素比例须 ≥ `minimum_observed_fraction`，否则拒绝为 `DEPTH_MISSING_OR_OCCLUDED`。`observed_tip_length_m` > 0 时观测区域只是手指盒靠指尖的这一段（配置 0.05 m）；为 0 时是整个手指和掌部扫掠区。腕部不参与这一比例。只看指尖是因为掌部一路拉回准备位，在深色传送带上大片落在没有深度的区域（SJD 实测只有 36–41% 有深度），而插头附近 10 px 内深度缺失不到 1%。
 
-在这之前还有一步带面检查：配置了 `support_clearance_m`（> 0）且这一帧拟合出了带面平面（见下文「带面平面」）时，抓取位姿下任一指尖角点高出平面不到 `support_clearance_m`，直接判为碰撞，`part` 为 `support`（拒绝原因 `GRASP_PATH_COLLISION:support`，提示「夹爪指尖会碰到带面」），结果里的 `support_clearance_m` 记录指尖最低点的高度。
+带面检查不在这里，而在初筛阶段（和下压角、准备位工作区一起）：配置了 `support_clearance_m`（> 0）且这一帧拟合出了带面平面（见下文「带面平面」）时，抓取位姿下任一指尖角点高出平面不到 `support_clearance_m`，计为 `GRASP_PATH_COLLISION:support`（提示「夹爪指尖碰带面」）。它只算几个角点，不碰像素，所以放在初筛：SJD 实测排在最前面的 66–140 个抓取都是指尖压进带面的，放在逐个检查里会把 `table_check_limit`（20）的名额全部用掉。`check_sweep` 仍接受 `support_plane` 参数，单独调用时同样会判 `support` 碰撞。
 
 | 配置键 | 位置 | 说明 |
 |--------|------|------|

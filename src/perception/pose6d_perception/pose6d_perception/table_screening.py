@@ -18,7 +18,7 @@ from .bin_check import check_bin, wall_boxes
 from .geometry import angle_to_vertical_down_degrees, configured_transform, rigid, tcp_targets
 from .grasp_screening import (_discard, gripper_envelope, validate_gripper_config,
                               validate_grasp_selection_config, weighted_joint_travel)
-from .gripper_sweep import check_sweep, swept_boxes
+from .gripper_sweep import check_sweep, fingertip_clearance, swept_boxes
 from .scoring import assess_prepare_pose
 
 TILT_BIN_DEG = 10.0
@@ -93,10 +93,19 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
         if assessment.get("workspace_valid") is not True:
             _count(stats, "PREPARE_WORKSPACE_INVALID")
             continue
+        opening = min(width + 2 * gripper["clearance_m"], gripper["max_opening_m"])
+        if support_plane is not None:
+            # A few corner heights, no pixels: done here so grasps into the belt never use up check_limit.
+            fingers = [("finger", lo, hi) for name, (lo, hi) in model.boxes_G(opening, offset).items()
+                       if name.startswith("finger")]
+            clearance = fingertip_clearance(camera_grasp, fingers, support_plane)
+            if clearance is not None and clearance < float(collision_config["support_clearance_m"]):
+                _count(stats, "GRASP_PATH_COLLISION:support")
+                continue
         cheap.append({"index": int(index), "grasp_id": f"t{int(grasps['grasp_id'][index])}", "width": width,
                       "score": float(grasps["score"][index]), "camera_grasp": camera_grasp, "entry": entry,
                       "prepare_contact": prepare_contact, "prepare_tcp": prepare_tcp, "down_angle": down_angle,
-                      "offset": offset, "opening": min(width + 2 * gripper["clearance_m"], gripper["max_opening_m"]),
+                      "offset": offset, "opening": opening,
                       "back": entry_depth + prepare_distance})
     stats["passed_cheap"] = len(cheap)
     # passing_order() is highest score first; a stable sort keeps that order inside each tilt bin.
@@ -117,8 +126,7 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
 
     for item in cheap[:check_limit]:
         boxes = swept_boxes(model, item["opening"], item["offset"], item["back"], gripper.get("wrist_boxes", []))
-        sweep = check_sweep(obs["depth_m"], obs["K"], item["camera_grasp"], boxes, self_mask, collision_config,
-                            support_plane=support_plane)
+        sweep = check_sweep(obs["depth_m"], obs["K"], item["camera_grasp"], boxes, self_mask, collision_config)
         if sweep["status"] == "collision":
             reject(item, "GRASP_PATH_COLLISION", f"GRASP_PATH_COLLISION:{sweep['part']}",
                    grasp_collision=sweep, part=sweep["part"])

@@ -11,8 +11,10 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from .bin_check import validate_bin_config
 from .frames import from_pose, transform
 from .grasp_screening import validate_gripper_config, validate_grasp_selection_config
+from .object_render import validate_clutter_config
 from pose6d_grasp_tables.generator import GeneratorParams
 from pose6d_grasp_tables.table import read_model
 
@@ -172,6 +174,7 @@ def _load_one_model(object_id: str, spec: dict, model_root: Path) -> dict:
             "grasp_enabled": spec.get("grasp_enabled", True) is True,
             "model_sha256": hashlib.sha256(mesh_path.read_bytes()).hexdigest(),
             "mesh_scale_to_m": float(scale),
+            "mesh_path": mesh_path,
             "table_dir": mesh_dir / "enabled"}
 
 
@@ -211,6 +214,8 @@ def _profile(raw: dict, name) -> dict:
         raise ValueError(f"profile {name} workspace_m must be [[xmin, ymin, zmin], [xmax, ymax, zmax]] "
                          f"in {profile['base_frame']} with min < max")
     profile["workspace_m"] = bounds.tolist()
+    if profile.get("bin") is not None:
+        profile["bin"] = validate_bin_config(profile["bin"], name)
     profile["name"] = name
     return profile
 
@@ -233,6 +238,7 @@ def served_profile_names(raw: dict) -> list:
 
 
 def _validate_common(raw: dict) -> np.ndarray:
+    raw["grasp_collision"] = validate_clutter_config(raw.get("grasp_collision"))
     for key in ("capture_timeout_sec", "maximum_pair_skew_sec", "maximum_capture_age_sec", "settle_sec",
                 "maximum_joint_velocity_rad_sec", "maximum_joint_state_age_sec"):
         _positive(raw.get("capture", {}), key, "capture")

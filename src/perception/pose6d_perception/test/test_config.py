@@ -240,3 +240,28 @@ def test_uploaded_model_mesh_scale_to_m_is_stored(tmp_path):
     assert settings.models["thing"]["mesh_scale_to_m"] == 0.001
     # Configured models carry scale too (eu_plug has no explicit scale in config_tree → defaults to 1.0)
     assert settings.models["eu_plug"]["mesh_scale_to_m"] == pytest.approx(1.0)
+
+
+def test_clutter_keys_wrist_boxes_bin_and_mesh_path(tmp_path):
+    def mutate(raw):
+        raw["gripper"]["wrist_boxes"] = [{"name": "wrist", "center_m": [0, 0, -.28], "size_m": [.17, .17, .08]}]
+        raw["profiles"]["right_wrist"]["bin"] = {"pose_base": {"x": .4, "y": 0, "z": -.1, "yaw_deg": 0},
+                                                 "inner_size_m": [.3, .2, .15], "wall_thickness_m": .01}
+    root, models, _ = config_tree(tmp_path, mutate=mutate)
+    settings = load_settings(root, models)
+    assert settings.gripper["wrist_boxes"][0]["size_m"] == [.17, .17, .08]
+    assert settings.profile["bin"]["margin_m"] == .01
+    assert settings.raw["grasp_collision"]["cover_minimum_pixels"] == 30
+    assert all(model["mesh_path"].is_file() for model in settings.models.values())
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (lambda raw: raw["gripper"].update(wrist_boxes=[{"name": "w", "center_m": [0, 0], "size_m": [1, 1, 1]}]),
+     "wrist_boxes"),
+    (lambda raw: raw["profiles"]["right_wrist"].update(bin={"inner_size_m": [1, 1, 1]}), "bin.pose_base"),
+    (lambda raw: raw["grasp_collision"].update(cover_minimum_pixels=0), "cover_minimum_pixels"),
+])
+def test_bad_clutter_config_fails_at_start(tmp_path, mutate, message):
+    root, models, _ = config_tree(tmp_path, mutate=mutate)
+    with pytest.raises(ValueError, match=message):
+        load_settings(root, models)

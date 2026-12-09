@@ -71,3 +71,45 @@ def test_prepare_pose_must_be_inside_the_opening_and_above_the_rim():
     boxes = swept_boxes(MODEL, .03, .02, .12)
     assert check_bin(grasp_at(.5, 0, .05), boxes, prepare_at(.5, 0, .10), BIN)["wall"] == "prepare_outside_bin"
     assert check_bin(grasp_at(.5, 0, .05), boxes, prepare_at(.5, .095, .2), BIN)["wall"] == "prepare_outside_bin"
+
+
+def test_obb_overlap_needs_cross_product_axes():
+    """Two unit boxes where separation is detected only by a cross-product axis."""
+    a = np.eye(4)
+    # B rotated by ry=0.3927, rz=0.3927 and translated to (2.0, 2.05, -0.2)
+    # This configuration overlaps when checked against face normals alone, but is separated
+    # when the full 15-axis SAT including cross-products is used.
+    Ry = np.array([[np.cos(0.3927), 0, np.sin(0.3927)],
+                   [0, 1, 0],
+                   [-np.sin(0.3927), 0, np.cos(0.3927)]])
+    Rz = np.array([[np.cos(0.3927), -np.sin(0.3927), 0],
+                   [np.sin(0.3927), np.cos(0.3927), 0],
+                   [0, 0, 1]])
+    b = np.eye(4)
+    b[:3, :3] = Ry @ Rz
+    b[:3, 3] = [2.0, 2.05, -0.2]
+    # With cross-product axes: separated
+    assert not obb_overlap(a, np.ones(3), b, np.ones(3))
+    # Without cross-product axes: would show overlap (verify by the removal/restoration test)
+
+
+def test_yawed_bin_moves_walls_and_opening():
+    """Bin rotated 90° about z rotates the opening and walls accordingly."""
+    # Bin at x=0.5 with 90° yaw: bin x-axis (0.30 m width) → base -y, bin y-axis (0.20 m depth) → base +x
+    # So in base coords: opening extends x ∈ [0.40, 0.60] (the depth), y ∈ [-0.15, 0.15] (the width)
+    # wall_y_neg is perpendicular to bin y → perpendicular to base x → wall at base x ≈ 0.605
+    yawed_bin = validate_bin_config({"pose_base": {"x": .5, "y": 0, "z": 0, "yaw_deg": 90},
+                                     "inner_size_m": [.30, .20, .15], "wall_thickness_m": .01}, "right_wrist")
+    boxes = swept_boxes(MODEL, .03, .02, .12)
+
+    # Grasp at (.5 + .08, 0, .05) = (0.58, 0, 0.05): x is close to wall_y_neg (at ~0.605)
+    # and should collide with that wall due to gripper extent
+    verdict = check_bin(grasp_at(.58, 0, .05), boxes, prepare_at(.58, 0, .2), yawed_bin)
+    assert verdict["status"] == "collision" and verdict["wall"] == "wall_y_neg"
+
+    # Prepare at (.5, .12, .2): bin frame position [0.12, 0, 0.2], which is inside x ± 0.14,
+    # inside y ± 0.09, and above floor (0.2 > 0.15) → inside the opening
+    assert check_bin(grasp_at(.5, 0, .05), boxes, prepare_at(.5, .12, .2), yawed_bin)["status"] == "clear"
+
+    # Prepare at (.62, 0, .2): bin frame position [0, -0.12, 0.2], which has |y| = 0.12 > 0.09 → prepare_outside_bin
+    assert check_bin(grasp_at(.5, 0, .05), boxes, prepare_at(.62, 0, .2), yawed_bin)["wall"] == "prepare_outside_bin"

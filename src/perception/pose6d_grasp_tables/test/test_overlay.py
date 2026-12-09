@@ -1,4 +1,6 @@
 from pathlib import Path
+import os
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -135,3 +137,37 @@ def test_malformed_edits_raise_and_keep_the_draft(tmp_path):
     with pytest.raises(ValueError):
         rebuild_draft(directory, config(tmp_path))
     assert len(read_table(directory / "draft")) == 1
+
+
+def test_rename_failure_keeps_the_old_draft(tmp_path):
+    """When the final rename fails, the old draft survives and no .draft* leftovers remain."""
+    directory = model(tmp_path)
+    auto_table(directory, [np.eye(4)])
+    rebuild_draft(directory, config(tmp_path))
+    old_draft = read_table(directory / "draft")
+    old_grasps_bytes = (directory / "draft" / "grasps.npz").read_bytes()
+
+    # Add an exclusion so the rebuild would change the draft
+    write_exclusions(directory, [{"id": "x-0000abcd", **exclusion_record(np.eye(4)), "created_at": "x"}])
+
+    # Monkeypatch os.replace to fail only when moving staging to draft
+    original_replace = os.replace
+    def failing_replace(src, dst):
+        src_path = Path(src)
+        dst_path = Path(dst)
+        if dst_path.name == "draft" and src_path.name.startswith(".draft."):
+            raise OSError("Simulated rename failure")
+        return original_replace(src, dst)
+
+    with patch("os.replace", side_effect=failing_replace):
+        with pytest.raises(OSError, match="Simulated rename failure"):
+            rebuild_draft(directory, config(tmp_path))
+
+    # Old draft should be intact
+    assert (directory / "draft" / "grasps.npz").read_bytes() == old_grasps_bytes
+    draft_after_fail = read_table(directory / "draft")
+    assert len(draft_after_fail) == len(old_draft) and draft_after_fail.grasps["closure_ok"].tolist() == old_draft.grasps["closure_ok"].tolist()
+
+    # No .draft* leftovers
+    draft_files = list(directory.glob(".draft*"))
+    assert len(draft_files) == 0, f"Found leftover draft files: {draft_files}"

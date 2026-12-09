@@ -189,7 +189,7 @@ def rebuild_draft(model_dir, config_file) -> dict:
     draft = model_dir / "draft"
     if sum(len(part["grasp_id"]) for part in parts) == 0:
         shutil.rmtree(draft, ignore_errors=True)
-        return {"passing": 0, "rejected": 0, "manual": 0, "excluded": 0, "rejected_by": {}}
+        return {"passing": 0, "rejected": 0, "manual": 0, "excluded": 0, "pairs": {}, "rejected_by": {}}
     grasps = {key: np.concatenate([part[key] for part in parts]) for key in ROW_KEYS}
     grasps["stage"] = grasps["stage"].astype("<U16")
     grasps["source_id"] = grasps["source_id"].astype("<U16")
@@ -209,10 +209,18 @@ def rebuild_draft(model_dir, config_file) -> dict:
                 caveats=[c for c in meta.get("caveats") or [] if not c.startswith(CAVEAT_PREFIX)] + caveats,
                 overlay={"annotations": len(annotations), "exclusions": len(exclusions)}, rebuilt_at=now())
     staging = model_dir / f".draft.{uuid.uuid4().hex}"
+    retired = model_dir / f".draft-old.{uuid.uuid4().hex}"
     try:
         write_table(staging, grasps, meta)
-        shutil.rmtree(draft, ignore_errors=True)
-        os.replace(staging, draft)
+        if draft.exists():
+            os.replace(draft, retired)
+        try:
+            os.replace(staging, draft)
+        except OSError:
+            if retired.exists():
+                os.replace(retired, draft)
+            raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(retired, ignore_errors=True)
     return counts

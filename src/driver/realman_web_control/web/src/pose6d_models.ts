@@ -1,23 +1,34 @@
-// /pose6d.html "物体模型" panel: upload an OBJ, generate its grasp table on the server, preview the table in
-// 3D and enable it for detection. API: /api/pose6d/models (realman_web_control/pose6d_models.py).
-import * as THREE from "three";
-import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { OBJLoader } from "three/examples/jsm/loaders/OBJLoader.js";
+// /pose6d-models.html panel: upload an OBJ, generate its grasp table on the server, preview it in 3D, annotate grasps
+// by hand (two surface clicks + approach), delete unusable grasps and enable the table for detection.
+// API: /api/pose6d/models (realman_web_control/pose6d_models.py).
+import { PreviewScene, approachFrom, type Mat4, type Vec3, type ViewGrasp } from "./pose6d_models_viewer";
+
+export { gripperSegments } from "./pose6d_models_viewer";
 
 type TableSummary = { passing: number; rejected: number; created_at?: string; stale?: boolean } | null;
 type Job = { state: string; progress?: number; message?: string } | null;
 type ModelSummary = {
   object_id: string; label: string; mesh_scale_to_m: number; configured: boolean; registered: boolean; mesh_present: boolean;
-  job: Job; draft: TableSummary; enabled: TableSummary;
+  job: Job; draft: TableSummary; enabled: TableSummary; manual?: number | null; excluded?: number | null;
 };
 type ModelList = { root: string; models: ModelSummary[]; pose_server_models: string[] | null };
-type PreviewGrasp = { index: number; T_O_G: number[][]; width_m: number; score: number; entry_depth_m: number; pad_offset_m?: number };
+type PreviewGrasp = {
+  index: number; T_O_G: Mat4; width_m: number; score: number; entry_depth_m: number; pad_offset_m?: number;
+  stage?: string; excluded?: boolean; source_id?: string;
+};
 type Preview = { which: string; mesh_scale_to_m: number; rejected_by: Record<string, number>; grasps: PreviewGrasp[] };
+type ManualGrasp = { T_O_G: Mat4; width_m: number; pad_offset_m: number; feasible: boolean; reason: string; reason_text: string };
+type ManualPreview = { feasible: boolean; reason_text: string; primary: ManualGrasp; neighbours: ManualGrasp[] };
+type Annotation = { id: string; created_at?: string; rows?: number };
+type Exclusion = { id: string; stage?: string; created_at?: string };
 
 const REJECT_TEXT: Record<string, string> = {
   closing_blocked: "夹爪先碰到其他表面", finger_overlaps_object_when_open: "张开的手指与物体重叠", palm_object_clearance: "掌部碰到物体",
+  manual_excluded: "人工删除",
 };
 const JOB_TEXT: Record<string, string> = { queued: "排队", running: "生成中", done: "完成", failed: "失败" };
+const MANUAL_COLOR = "#2f80ed", SELECTED_COLOR = "#d6336c", EXCLUDED_COLOR = "#9aa4b2";
+const HINT_SELECT = "点击夹爪线框选中，Shift 多选。";
 
 export const MODELS_PANEL_HTML = `
   <section class="panel models-panel" id="models-panel">
@@ -30,34 +41,35 @@ export const MODELS_PANEL_HTML = `
       <label class="check"><input id="model-replace" type="checkbox" />替换网格</label>
       <button class="button primary" type="submit">上传</button>
     </form>
-    <p id="model-message" class="hint">上传 OBJ 后点"生成抓取表"，预览确认后"启用"，下一次识别即使用。YOLO 与 WAPR 只认启动时注册的物体：新物体还需另行训练 YOLO、在 WAPR 注册网格并重启 pose6d_perception。</p>
+    <p id="model-message" class="hint">上传 OBJ 后点"生成抓取表"，可以人工标注或删除抓取，预览确认后"启用"，下一次识别即使用。YOLO 与 WAPR 只认启动时注册的物体：新物体还需另行训练 YOLO、在 WAPR 注册网格并重启 pose6d_perception。</p>
     <div class="table-wrap"><table id="models"><thead><tr><th>物体</th><th>WAPR</th><th>生成</th><th>草稿</th><th>启用</th><th></th></tr></thead><tbody><tr><td colspan="6" class="hint">读取中…</td></tr></tbody></table></div>
     <div id="model-preview" class="model-preview" hidden>
-      <div class="preview-head"><strong id="preview-title"></strong><label>显示前 <input id="preview-top" type="range" min="1" max="200" value="30" /> <span id="preview-top-value">30</span> 个</label></div>
+      <div class="preview-head"><strong id="preview-title"></strong>
+        <label>显示前 <input id="preview-top" type="range" min="1" max="500" value="200" /> <span id="preview-top-value">200</span> 个</label>
+        <label class="check"><input id="show-excluded" type="checkbox" checked />显示已删除</label></div>
+      <div id="edit-bar" class="edit-bar">
+        <button id="annotate-start" class="button ghost" type="button">人工标注</button>
+        <span id="selection-info" class="hint">${HINT_SELECT}</span>
+        <button id="exclude-selected" class="button ghost" type="button" disabled>删除所选</button>
+        <button id="annotation-delete" class="button ghost" type="button" hidden>删除整条标注</button>
+        <button id="exclude-undo" class="button ghost" type="button" disabled>撤销</button>
+      </div>
+      <div id="annotate-bar" class="annotate-bar" hidden>
+        <strong id="annotate-step"></strong>
+        <label>接近角 <input id="annotate-angle" type="range" min="-180" max="180" step="5" value="0" /> <span id="annotate-angle-value">0°</span></label>
+        <button id="annotate-view" class="button ghost" type="button">按当前视角</button>
+        <button id="annotate-reset" class="button ghost" type="button">重选</button>
+        <button id="annotate-save" class="button primary" type="button" disabled>保存标注</button>
+        <button id="annotate-exit" class="button ghost" type="button">退出标注</button>
+        <p id="annotate-result" class="hint"></p>
+      </div>
       <canvas id="preview-canvas"></canvas>
       <p id="preview-stats" class="hint"></p>
+      <details id="edit-lists" class="edit-lists"><summary id="edit-summary">人工标注 0 · 已删除 0</summary>
+        <div class="edit-columns"><div><h3>人工标注</h3><ul id="annotation-list"></ul></div><div><h3>已删除</h3><ul id="excluded-list"></ul></div></div>
+      </details>
     </div>
   </section>`;
-
-const PAD_WIDTH = 0.023, PAD_LENGTH = 0.06, FINGER = 0.012, PALM_FACE = 0.123, CLEARANCE = 0.005;
-
-/** Line segments of the AG2F90-C in its grasp frame G (+y closing toward contact 0, +z approach).
- *  Draws the pre-grasp open jaw: pad faces at ±(width/2 + CLEARANCE), finger outer edges at ±(width/2 + CLEARANCE + FINGER). */
-export function gripperSegments(width: number): number[][] {
-  const segments: number[][] = [];
-  const box = (lo: number[], hi: number[]) => {
-    const c = [0, 1].flatMap((i) => [0, 1].flatMap((j) => [0, 1].map((k) => [i ? hi[0] : lo[0], j ? hi[1] : lo[1], k ? hi[2] : lo[2]])));
-    for (const [a, b] of [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]]) segments.push(c[a], c[b]);
-  };
-  const half = width / 2, hx = PAD_WIDTH / 2;
-  for (const sign of [1, -1]) {
-    const inner = sign * (half + CLEARANCE), outer = sign * (half + CLEARANCE + FINGER);
-    box([-hx, Math.min(inner, outer), -PALM_FACE], [hx, Math.max(inner, outer), PAD_LENGTH / 2]);
-  }
-  box([-hx, -(half + CLEARANCE + FINGER), -PALM_FACE - 0.012], [hx, half + CLEARANCE + FINGER, -PALM_FACE]);
-  segments.push([0, 0, -PALM_FACE - 0.012], [0, 0, -PALM_FACE - 0.06]);
-  return segments;
-}
 
 export function mountModelsPanel(log: (message: string) => void) {
   const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
@@ -66,35 +78,61 @@ export function mountModelsPanel(log: (message: string) => void) {
   const preview = $<HTMLDivElement>("#model-preview");
   const canvas = $<HTMLCanvasElement>("#preview-canvas");
   const topInput = $<HTMLInputElement>("#preview-top");
+  const showExcluded = $<HTMLInputElement>("#show-excluded");
+  const editBar = $<HTMLDivElement>("#edit-bar");
+  const selectionInfo = $<HTMLSpanElement>("#selection-info");
+  const excludeButton = $<HTMLButtonElement>("#exclude-selected");
+  const undoButton = $<HTMLButtonElement>("#exclude-undo");
+  const annotationDelete = $<HTMLButtonElement>("#annotation-delete");
+  const annotateBar = $<HTMLDivElement>("#annotate-bar");
+  const annotateStep = $<HTMLElement>("#annotate-step");
+  const angleInput = $<HTMLInputElement>("#annotate-angle");
+  const saveButton = $<HTMLButtonElement>("#annotate-save");
+  const resultText = $<HTMLParagraphElement>("#annotate-result");
+  const editLists = $<HTMLDetailsElement>("#edit-lists");
+  const annotationList = $<HTMLUListElement>("#annotation-list");
+  const excludedList = $<HTMLUListElement>("#excluded-list");
+
   let pollTimer: number | undefined;
+  let listing: ModelList | undefined;
   let current: { id: string; which: string } | undefined;
-  let renderer: THREE.WebGLRenderer | undefined;
-  let activeControls: OrbitControls | undefined;
-  let activeScene: THREE.Scene | undefined;
+  let scene: PreviewScene | undefined;
+  let sceneId: string | undefined;
   let meshCache: { id: string; text: string } | undefined;
+  let table: Preview | undefined;
+  const selected = new Set<number>();
+  let lastExcluded: string[] = [];
+  let annotation: { p?: Vec3; q?: Vec3; view?: Vec3 } | undefined;
+  let annotationVersion = 0;
+  let previewTimer: number | undefined;
 
   const escape = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
   async function api(path: string, init?: RequestInit) {
     const response = await fetch(path, { cache: "no-store", ...init });
     const payload = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+    if (!response.ok) throw Object.assign(new Error(payload.error || `HTTP ${response.status}`), { status: response.status });
     return payload;
   }
+  const post = (path: string, payload: unknown) => api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  const remove = (path: string) => api(path, { method: "DELETE" });
   const tableText = (table: TableSummary, prefix = "") => table ? `${prefix}${table.passing} 通过${table.stale ? "（网格已变更）" : ""}` : "—";
 
   function render(list: ModelList) {
+    listing = list;
     const running = list.models.some((m) => m.job && (m.job.state === "queued" || m.job.state === "running"));
     body.innerHTML = list.models.length ? list.models.map((model) => {
       const wapr = list.pose_server_models === null ? `<span class="status">未知</span>`
         : list.pose_server_models.includes(model.object_id) ? `<span class="status ready">已注册</span>` : `<span class="status warn">未注册</span>`;
       const job = model.job ? `${JOB_TEXT[model.job.state] ?? escape(model.job.state)}${model.job.state === "running" ? ` ${Math.round((model.job.progress ?? 0) * 100)}%` : ""}<br><small>${escape(model.job.message)}</small>` : "—";
+      const edits = [model.manual ? `人工标注 ${model.manual} 条` : "", model.excluded ? `已删除 ${model.excluded} 个` : ""].filter(Boolean).join(" · ");
       const actions = [
         `<button class="button ghost" data-action="generate" ${running || !model.mesh_present ? "disabled" : ""}>生成抓取表</button>`,
+        `<button class="button ghost" data-action="annotate" ${!model.mesh_present ? "disabled" : ""}>人工标注</button>`,
         model.draft ? `<button class="button ghost" data-action="preview" data-which="draft">预览草稿</button>` : "",
         model.draft && !model.draft.stale ? `<button class="button primary" data-action="enable">启用</button>` : "",
         model.enabled ? `<button class="button ghost" data-action="preview" data-which="enabled">预览启用</button>` : "",
       ].join("");
-      return `<tr data-id="${escape(model.object_id)}"><td><strong>${escape(model.label)}</strong><br><small>${escape(model.object_id)}${model.configured ? " · 配置文件" : ""}</small></td><td>${wapr}</td><td>${job}</td><td>${tableText(model.draft)}</td><td>${tableText(model.enabled, "启用中 ")}</td><td class="actions">${actions}</td></tr>`;
+      return `<tr data-id="${escape(model.object_id)}"><td><strong>${escape(model.label)}</strong><br><small>${escape(model.object_id)}${model.configured ? " · 配置文件" : ""}</small></td><td>${wapr}</td><td>${job}</td><td>${tableText(model.draft)}${edits ? `<br><small>${edits}</small>` : ""}</td><td>${tableText(model.enabled, "启用中 ")}</td><td class="actions">${actions}</td></tr>`;
     }).join("") : `<tr><td colspan="6" class="hint">${escape(list.root)} 里还没有模型。</td></tr>`;
     window.clearTimeout(pollTimer);
     if (running) pollTimer = window.setTimeout(refresh, 1000);
@@ -113,7 +151,7 @@ export function mountModelsPanel(log: (message: string) => void) {
       unit: $<HTMLSelectElement>("#model-unit").value, replace: $<HTMLInputElement>("#model-replace").checked ? "1" : "0" });
     try {
       await api(`/api/pose6d/models?${query}`, { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } });
-      if (meshCache?.id === query.get("object_id")) meshCache = undefined;   // a replaced mesh must be refetched
+      if (meshCache?.id === query.get("object_id")) { meshCache = undefined; sceneId = undefined; }   // a replaced mesh must be refetched
       message.textContent = `已上传 ${query.get("object_id")}，可以生成抓取表。`;
       log(`上传模型 ${query.get("object_id")}`);
       await refresh();
@@ -134,92 +172,294 @@ export function mountModelsPanel(log: (message: string) => void) {
         await api(`/api/pose6d/models/${id}/enable`, { method: "POST" });
         log(`已启用 ${id} 的抓取表`);
         await refresh();
-      } else if (button.dataset.action === "preview") {
-        current = { id, which: button.dataset.which ?? "draft" };
+      } else if (button.dataset.action === "preview" || button.dataset.action === "annotate") {
+        if (current?.id !== id) lastExcluded = [];
+        current = { id, which: button.dataset.action === "annotate" ? "draft" : (button.dataset.which ?? "draft") };
+        stopAnnotation();
         await showPreview();
+        if (button.dataset.action === "annotate") startAnnotation();
       }
     } catch (error) { message.textContent = `${button.textContent}失败：${(error as Error).message}`; }
   });
 
   topInput.addEventListener("input", () => { $("#preview-top-value").textContent = topInput.value; void showPreview(); });
+  showExcluded.addEventListener("change", () => void showPreview());
   $("#models-refresh").addEventListener("click", () => void refresh());
+  window.addEventListener("resize", () => { scene?.resize(); scene?.render(); });
+
+  // -- preview ----------------------------------------------------------------------------------------
+  async function loadTable(): Promise<Preview> {
+    const { id, which } = current!;
+    try {
+      return await api(`/api/pose6d/models/${id}/table?which=${which}&top=${topInput.value}&include_excluded=${showExcluded.checked ? 1 : 0}`);
+    } catch (error) {
+      if ((error as { status?: number }).status === 404) return { which, mesh_scale_to_m: NaN, rejected_by: {}, grasps: [] };
+      throw error;
+    }
+  }
 
   async function showPreview() {
     if (!current) return;
     const { id, which } = current;
-    const meshPromise = meshCache?.id === id
-      ? Promise.resolve(meshCache.text)
-      : fetch(`/api/pose6d/models/${id}/mesh.obj`, { cache: "no-store" }).then((r) => r.text());
-    const [meshText, table] = await Promise.all([
-      meshPromise,
-      api(`/api/pose6d/models/${id}/table?which=${which}&top=${topInput.value}`) as Promise<Preview>,
-    ]);
-    if (meshCache?.id !== id) meshCache = { id, text: meshText };
-    preview.hidden = false;
-    $("#preview-title").textContent = `${id} · ${which === "draft" ? "草稿" : "启用中"}`;
-    const rejected = Object.entries(table.rejected_by).map(([key, count]) => `${REJECT_TEXT[key] ?? key} ${count}`).join("，");
-    $("#preview-stats").textContent = `显示 ${table.grasps.length} 个抓取（颜色越绿分数越高）。生成时淘汰：${rejected || "无"}。`;
-    draw(meshText, table);
+    try {
+      const meshPromise = meshCache?.id === id ? Promise.resolve(meshCache.text)
+        : fetch(`/api/pose6d/models/${id}/mesh.obj`, { cache: "no-store" }).then((r) => { if (!r.ok) throw new Error(`网格 HTTP ${r.status}`); return r.text(); });
+      const [meshText, loaded] = await Promise.all([meshPromise, loadTable()]);
+      meshCache = { id, text: meshText };
+      table = loaded;
+      selected.clear();
+      preview.hidden = false;
+      canvas.scrollIntoView({ behavior: "instant", block: "nearest" });
+      const editable = which === "draft";
+      editBar.hidden = !editable;
+      editLists.hidden = !editable;
+      $("#preview-title").textContent = `${id} · ${editable ? "草稿" : "启用中"}`;
+      const shown = table.grasps.filter((g) => !g.excluded).length;
+      const rejected = Object.entries(table.rejected_by).map(([key, count]) => `${REJECT_TEXT[key] ?? key} ${count}`).join("，");
+      $("#preview-stats").textContent = table.grasps.length
+        ? `显示 ${shown} 个抓取（颜色越绿分数越高，蓝色为人工标注${showExcluded.checked ? "，灰色为已删除" : ""}）。生成时淘汰：${rejected || "无"}。`
+        : `还没有草稿：可以先人工标注，或点“生成抓取表”。`;
+      scene ??= new PreviewScene(canvas);
+      if (!scene.webgl) $("#preview-stats").textContent += " 浏览器不支持 WebGL，无法显示 3D 预览（仍可点选）。";
+      if (sceneId !== id) {
+        const scale = Number.isFinite(table.mesh_scale_to_m) ? table.mesh_scale_to_m
+          : listing?.models.find((m) => m.object_id === id)?.mesh_scale_to_m ?? 1;
+        scene.setMesh(meshText, scale);
+        sceneId = id;
+      }
+      drawGrasps();
+      updateSelection();
+      if (editable) await loadEdits();
+    } catch (error) { message.textContent = `预览失败：${(error as Error).message}`; }
   }
 
-  function draw(meshText: string, table: Preview) {
-    const width = canvas.clientWidth || 640, height = 360;
-    // Dispose previous OrbitControls so old event listeners are removed.
-    if (activeControls) { activeControls.dispose(); activeControls = undefined; }
-    // Dispose previous scene geometries and materials to prevent memory growth.
-    if (activeScene) {
-      activeScene.traverse((obj) => {
-        const mesh = obj as THREE.Mesh;
-        if (mesh.geometry) mesh.geometry.dispose();
-        if (mesh.material) {
-          if (Array.isArray(mesh.material)) mesh.material.forEach((m) => m.dispose());
-          else mesh.material.dispose();
-        }
-      });
-      activeScene = undefined;
+  function drawGrasps() {
+    if (!scene || !table) return;
+    const automatic = table.grasps.filter((g) => !g.excluded && g.stage !== "manual");
+    const best = automatic[0]?.score ?? 1, worst = automatic[automatic.length - 1]?.score ?? 0;
+    scene.setGrasps(table.grasps.map((grasp): ViewGrasp => {
+      let color: string;
+      if (selected.has(grasp.index)) color = SELECTED_COLOR;
+      else if (grasp.excluded) color = EXCLUDED_COLOR;
+      else if (grasp.stage === "manual") color = MANUAL_COLOR;
+      else color = `hsl(${Math.round(119 * (best > worst ? (grasp.score - worst) / (best - worst) : 1))}, 80%, 45%)`;
+      return { key: grasp.index, T_O_G: grasp.T_O_G, width_m: grasp.width_m, pad_offset_m: grasp.pad_offset_m, color, opacity: grasp.excluded ? 0.35 : 1 };
+    }));
+  }
+
+  async function loadEdits() {
+    if (!current) return;
+    const id = current.id;
+    const [manual, excluded] = await Promise.all([api(`/api/pose6d/models/${id}/manual`), api(`/api/pose6d/models/${id}/excluded`)]) as
+      [{ annotations: Annotation[]; stale: boolean }, { excluded: Exclusion[] }];
+    $("#edit-summary").textContent = `人工标注 ${manual.annotations.length} · 已删除 ${excluded.excluded.length}${manual.stale ? " · 网格已变更，请检查标注" : ""}`;
+    annotationList.innerHTML = manual.annotations.map((a) => `<li><span>${escape(a.id)} <small>${escape(a.created_at)}</small></span><button class="button ghost" type="button" data-annotation="${escape(a.id)}">删除</button></li>`).join("") || `<li class="hint">无</li>`;
+    excludedList.innerHTML = excluded.excluded.map((x) => `<li><span>${escape(x.id)} <small>${x.stage === "manual" ? "人工" : "自动"} · ${escape(x.created_at)}</small></span><button class="button ghost" type="button" data-exclusion="${escape(x.id)}">恢复</button></li>`).join("") || `<li class="hint">无</li>`;
+  }
+
+  async function afterEdit() {
+    await showPreview();
+    await refresh();
+  }
+
+  // -- selection and deletion -------------------------------------------------------------------------
+  function updateSelection() {
+    const rows = table?.grasps.filter((g) => selected.has(g.index)) ?? [];
+    excludeButton.disabled = rows.length === 0;
+    undoButton.disabled = lastExcluded.length === 0;
+    const manualIds = [...new Set(rows.filter((g) => g.stage === "manual" && g.source_id).map((g) => g.source_id!))];
+    annotationDelete.hidden = manualIds.length !== 1;
+    annotationDelete.dataset.id = manualIds.length === 1 ? manualIds[0] : "";
+    if (rows.length === 0) selectionInfo.textContent = HINT_SELECT;
+    else if (rows.length === 1) {
+      const g = rows[0];
+      selectionInfo.textContent = `#${g.index} · ${g.stage === "manual" ? `人工 ${g.source_id}` : "自动"} · 分数 ${g.score.toFixed(2)} · 宽度 ${(g.width_m * 1000).toFixed(1)} mm`;
+    } else selectionInfo.textContent = `已选 ${rows.length} 个抓取`;
+  }
+
+  function pickGrasp(x: number, y: number, additive: boolean) {
+    if (current?.which !== "draft" || !table || !scene) return;
+    const key = scene.pickGrasp(x, y);
+    const grasp = key === null ? undefined : table.grasps.find((g) => g.index === key);
+    if (!additive) selected.clear();
+    if (grasp && !grasp.excluded) {
+      if (additive && selected.has(grasp.index)) selected.delete(grasp.index);
+      else selected.add(grasp.index);
     }
+    drawGrasps();
+    updateSelection();
+  }
+
+  excludeButton.addEventListener("click", async () => {
+    if (!current || selected.size === 0) return;
     try {
-      renderer ??= new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-    } catch {
-      $("#preview-stats").textContent += " 浏览器不支持 WebGL，无法显示 3D 预览。";
+      const result = await post(`/api/pose6d/models/${current.id}/excluded`, { grasp_indices: [...selected] });
+      lastExcluded = result.added;
+      log(`删除 ${current.id} 的 ${result.added.length} 个抓取`);
+      await afterEdit();
+    } catch (error) { message.textContent = `删除失败：${(error as Error).message}`; }
+  });
+
+  undoButton.addEventListener("click", async () => {
+    if (!current || lastExcluded.length === 0) return;
+    try {
+      for (const id of lastExcluded) await remove(`/api/pose6d/models/${current.id}/excluded/${id}`);
+      log(`撤销删除 ${lastExcluded.join(", ")}`);
+      lastExcluded = [];
+      await afterEdit();
+    } catch (error) { message.textContent = `撤销失败：${(error as Error).message}`; }
+  });
+
+  async function deleteAnnotation(annotationId: string) {
+    if (!current || !annotationId) return;
+    if (!window.confirm(`删除人工标注 ${annotationId}（含它的全部附近位姿）？`)) return;
+    try {
+      await remove(`/api/pose6d/models/${current.id}/manual/${annotationId}`);
+      log(`删除人工标注 ${annotationId}`);
+      await afterEdit();
+    } catch (error) { message.textContent = `删除标注失败：${(error as Error).message}`; }
+  }
+
+  annotationDelete.addEventListener("click", () => void deleteAnnotation(annotationDelete.dataset.id ?? ""));
+  annotationList.addEventListener("click", (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-annotation]");
+    if (button) void deleteAnnotation(button.dataset.annotation ?? "");
+  });
+  excludedList.addEventListener("click", async (event) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-exclusion]");
+    if (!button || !current) return;
+    try {
+      await remove(`/api/pose6d/models/${current.id}/excluded/${button.dataset.exclusion}`);
+      log(`恢复 ${button.dataset.exclusion}`);
+      lastExcluded = lastExcluded.filter((id) => id !== button.dataset.exclusion);
+      await afterEdit();
+    } catch (error) { message.textContent = `恢复失败：${(error as Error).message}`; }
+  });
+
+  // -- annotation -------------------------------------------------------------------------------------
+  const updateAngleText = () => { $("#annotate-angle-value").textContent = `${angleInput.value}°`; };
+
+  function startAnnotation() {
+    if (current?.which !== "draft") return;
+    annotation = {};
+    selected.clear();
+    drawGrasps();
+    updateSelection();
+    annotateBar.hidden = false;
+    angleInput.value = "0";
+    updateAngleText();
+    refreshAnnotation();
+  }
+
+  function stopAnnotation() {
+    annotation = undefined;
+    annotationVersion += 1;
+    annotateBar.hidden = true;
+    scene?.setOverlay([]);
+    scene?.setMarkers([]);
+  }
+
+  function approach(): Vec3 | undefined {
+    const a = annotation;
+    return a?.p && a.q && a.view ? approachFrom(a.p, a.q, a.view, Number(angleInput.value)) : undefined;
+  }
+
+  function pickPoint(x: number, y: number) {
+    const point = scene?.pickSurface(x, y);
+    if (!point || !annotation) return;
+    if (!annotation.p || annotation.q) annotation = { p: point };
+    else annotation = { ...annotation, q: point, view: scene!.viewDirection() };
+    refreshAnnotation();
+  }
+
+  function refreshAnnotation() {
+    const a = annotation;
+    if (!a) return;
+    annotationVersion += 1;
+    scene?.setMarkers([a.p, a.q].filter((point): point is Vec3 => point !== undefined));
+    saveButton.disabled = true;
+    window.clearTimeout(previewTimer);
+    if (!a.p || !a.q) {
+      annotateStep.textContent = a.p ? "点击模型表面选第二个接触点" : "点击模型表面选第一个接触点";
+      resultText.textContent = "两个点的连线是夹爪闭合方向；接近方向默认取当前视角。";
+      scene?.setOverlay([]);
       return;
     }
-    renderer.setSize(width, height, false);
-    const scene = new THREE.Scene();
-    scene.add(new THREE.AmbientLight(0xffffff, 0.7));
-    const light = new THREE.DirectionalLight(0xffffff, 0.8);
-    light.position.set(1, 1, 2);
-    scene.add(light);
-    const object = new OBJLoader().parse(meshText);
-    object.scale.setScalar(table.mesh_scale_to_m);
-    object.traverse((child) => { if ((child as THREE.Mesh).isMesh) (child as THREE.Mesh).material = new THREE.MeshStandardMaterial({ color: 0x9aa4b2, transparent: true, opacity: 0.85 }); });
-    scene.add(object);
-    const best = table.grasps[0]?.score ?? 1, worst = table.grasps[table.grasps.length - 1]?.score ?? 0;
-    for (const grasp of table.grasps) {
-      const points = gripperSegments(grasp.width_m).map(([x, y, z]) => new THREE.Vector3(x, y, z));
-      const t = best > worst ? (grasp.score - worst) / (best - worst) : 1;
-      const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(points),
-        new THREE.LineBasicMaterial({ color: new THREE.Color().setHSL(0.33 * t, 0.8, 0.45) }));
-      const m = grasp.T_O_G, o = grasp.pad_offset_m ?? 0;
-      lines.matrixAutoUpdate = false;
-      // The gripper body sits pad_offset_m back along the approach (-z of G): translate by -o * z axis.
-      lines.matrix.set(m[0][0], m[0][1], m[0][2], m[0][3] - o * m[0][2], m[1][0], m[1][1], m[1][2], m[1][3] - o * m[1][2],
-        m[2][0], m[2][1], m[2][2], m[2][3] - o * m[2][2], 0, 0, 0, 1);
-      scene.add(lines);
-    }
-    const bounds = new THREE.Box3().setFromObject(object);
-    const sphere = bounds.getBoundingSphere(new THREE.Sphere());
-    const camera = new THREE.PerspectiveCamera(40, width / height, 0.001, 10);
-    camera.position.copy(sphere.center).add(new THREE.Vector3(1, 0.8, 1.2).multiplyScalar(Math.max(sphere.radius, 0.02) * 4));
-    const controls = new OrbitControls(camera, canvas);
-    controls.target.copy(sphere.center);
-    controls.update();
-    activeScene = scene;
-    activeControls = controls;
-    const frame = () => renderer!.render(scene, camera);
-    controls.addEventListener("change", frame);
-    frame();
+    annotateStep.textContent = "调整接近角，确认后保存";
+    previewTimer = window.setTimeout(() => void requestManualPreview(annotationVersion), 150);
   }
+
+  async function requestManualPreview(version: number) {
+    const a = annotation, direction = approach();
+    if (!a?.p || !a.q || !direction || !current) return;
+    try {
+      const result = await post(`/api/pose6d/models/${current.id}/manual/preview`, { p: a.p, q: a.q, approach: direction }) as ManualPreview;
+      if (version !== annotationVersion) return;      // the points or the angle changed meanwhile
+      scene?.setOverlay([
+        ...result.neighbours.map((g, i): ViewGrasp => ({ key: -2 - i, T_O_G: g.T_O_G, width_m: g.width_m, pad_offset_m: g.pad_offset_m, color: "#7fd07f", opacity: 0.6 })),
+        { key: -1, T_O_G: result.primary.T_O_G, width_m: result.primary.width_m || 0.04, pad_offset_m: result.primary.pad_offset_m, color: result.feasible ? "#1a9e3a" : "#e5484d" },
+      ]);
+      resultText.textContent = result.feasible
+        ? `可行：宽度 ${(result.primary.width_m * 1000).toFixed(1)} mm，附近另有 ${result.neighbours.length} 个可行位姿（保存后每个位姿含两种夹爪朝向）。`
+        : `不可行：${result.reason_text}`;
+      saveButton.disabled = !result.feasible;
+    } catch (error) {
+      if (version === annotationVersion) resultText.textContent = `不可行：${(error as Error).message}`;
+    }
+  }
+
+  $("#annotate-start").addEventListener("click", () => startAnnotation());
+  $("#annotate-exit").addEventListener("click", () => stopAnnotation());
+  $("#annotate-reset").addEventListener("click", () => { if (annotation) { annotation = {}; refreshAnnotation(); } });
+  $("#annotate-view").addEventListener("click", () => {
+    if (!annotation?.q || !scene) return;
+    annotation = { ...annotation, view: scene.viewDirection() };
+    angleInput.value = "0";
+    updateAngleText();
+    refreshAnnotation();
+  });
+  angleInput.addEventListener("input", () => { updateAngleText(); refreshAnnotation(); });
+
+  saveButton.addEventListener("click", async () => {
+    const a = annotation, direction = approach();
+    if (!a?.p || !a.q || !direction || !current) return;
+    saveButton.disabled = true;
+    try {
+      const result = await post(`/api/pose6d/models/${current.id}/manual`, { p: a.p, q: a.q, approach: direction });
+      log(`保存 ${current.id} 的人工标注 ${result.annotation.id}`);
+      annotation = {};
+      angleInput.value = "0";
+      updateAngleText();
+      await afterEdit();
+      refreshAnnotation();
+    } catch (error) {
+      resultText.textContent = `保存失败：${(error as Error).message}`;
+      saveButton.disabled = false;
+    }
+  });
+
+  // A click (pointer barely moved) picks; a drag orbits the camera.
+  // We use both pointerup (desktop) and click (mobile / touch-enabled test environments) for reliability.
+  let down: { x: number; y: number } | undefined;
+  let lastPick = 0;
+  const doPick = (clientX: number, clientY: number, shiftKey: boolean) => {
+    lastPick = Date.now();
+    if (annotation) pickPoint(clientX, clientY);
+    else pickGrasp(clientX, clientY, shiftKey);
+  };
+  canvas.addEventListener("pointerdown", (event) => { down = { x: event.clientX, y: event.clientY }; });
+  canvas.addEventListener("pointerup", (event) => {
+    const start = down;
+    down = undefined;
+    if (!start || Math.hypot(event.clientX - start.x, event.clientY - start.y) > 4) return;
+    doPick(event.clientX, event.clientY, event.shiftKey);
+  });
+  // Fallback for mobile/touch environments (hasTouch:true in Playwright) where pointerup may not fire
+  // before OrbitControls processes the touch. The click event fires last in the sequence, after any orbiting.
+  canvas.addEventListener("click", (event) => {
+    if (Date.now() - lastPick < 50) return;   // pointerup already handled it; skip duplicate
+    doPick(event.clientX, event.clientY, event.shiftKey);
+  });
 
   void refresh();
 }

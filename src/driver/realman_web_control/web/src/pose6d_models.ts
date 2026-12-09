@@ -194,7 +194,7 @@ export function mountModelsPanel(log: (message: string) => void) {
         current = { id, which: button.dataset.action === "annotate" ? "draft" : (button.dataset.which ?? "draft") };
         stopAnnotation();
         await showPreview();
-        // Fix 2: only start annotation if the model hasn't changed while showPreview was awaited
+        // Start annotating only if the model did not change while the preview loaded.
         if (button.dataset.action === "annotate" && current?.id === id) startAnnotation();
       }
     } catch (error) { message.textContent = `${button.textContent}失败：${(error as Error).message}`; }
@@ -334,9 +334,11 @@ export function mountModelsPanel(log: (message: string) => void) {
   undoButton.addEventListener("click", async () => {
     if (!current || lastExcluded.length === 0) return;
     editResult.textContent = "";
+    const ownId = current.id;
     try {
       for (const xid of [...lastExcluded]) {
-        await remove(`/api/pose6d/models/${current.id}/excluded/${xid}`);
+        if (current?.id !== ownId) return;
+        await remove(`/api/pose6d/models/${ownId}/excluded/${xid}`);
         lastExcluded = lastExcluded.filter((x) => x !== xid);
       }
       log(`撤销删除`);
@@ -482,18 +484,19 @@ export function mountModelsPanel(log: (message: string) => void) {
   let down: { x: number; y: number; pointerId: number } | undefined;
   let suppressNextClick = false;
   canvas.addEventListener("pointerdown", (event) => {
-    // Fix 5: reset suppression so a touch drag that sent no click won't swallow the next tap.
+    // A touch drag may send no click, so a stale suppression must not swallow the next tap.
     suppressNextClick = false;
     if (down !== undefined) {
-      // Fix 4: second pointer down (pinch start) — cancel pick for both fingers.
+      // A second pointer (pinch) cancels the pick for both fingers, including any trailing click.
       down = undefined;
+      suppressNextClick = true;
       return;
     }
     down = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
   });
   canvas.addEventListener("pointerup", (event) => {
     const start = down;
-    // Fix 4: ignore pointerup from a different finger than the one that started the down.
+    // Only the finger that started the gesture can pick.
     if (!start || start.pointerId !== event.pointerId) return;
     down = undefined;
     suppressNextClick = true;   // always suppress: either we pick here, or it was a drag — either way, skip click

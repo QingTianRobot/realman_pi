@@ -136,7 +136,10 @@ grasp_collision:
   # self_edge_px outside the posed target, no nearer than its top and at least self_edge_min_height_m above the
   # belt plane, are the target's own (0 = off; other detected instances never are); and only the last
   # observed_tip_length_m of the fingers must have depth for minimum_observed_fraction (0 = finger + palm).
-  support_clearance_m: 0.003
+  # 15 mm since 2026-12-10: the first r grasp in a pile planned the fingertips ~9 mm above the fitted belt and
+  # still hit it while closing (calibration, depth and arm errors exceed a few mm; the AG2F90-C pads also drop
+  # ~20 mm on their arc when closed from fully open, so open only to required_opening_m before the descent).
+  support_clearance_m: 0.015
   self_edge_px: 12
   self_edge_min_height_m: 0.008
   observed_tip_length_m: 0.05

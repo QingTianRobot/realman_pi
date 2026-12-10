@@ -96,7 +96,7 @@ def test_ok_returns_base_poses_and_joints():
     # Object surface at camera z 0.5 = base z 0.5; the outward normal points up towards the camera.
     assert np.isclose(outcome.prepare_position_m[2], .5 + .04)   # prepare_distance_m above the surface
     assert np.isclose(outcome.grasp_position_m[2], .5 - .015)    # grasp_depth_m below the surface
-    assert np.isclose(outcome.object_width_m, .02)
+    assert np.isclose(outcome.object_width_m, .02) and np.isclose(outcome.required_opening_m, .03)
     # Jaws close along TCP Y, which must lie along object Y (camera Y = base -Y): the narrow side.
     w, x, y, z = outcome.grasp_quaternion_wxyz
     tcp_y = np.array([2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)])
@@ -241,7 +241,7 @@ def test_enabled_table_is_used_before_contact_discs(tmp_path):
     assert outcome.reason == "ok" and outcome.grasp_id == "t0"
     stats = next(iter(trace["table"].values()))
     assert stats["grasps_total"] == 1 and stats["checked"][0]["status"] == "candidate"
-    assert np.isclose(outcome.object_width_m, .02)
+    assert np.isclose(outcome.object_width_m, .02) and np.isclose(outcome.required_opening_m, .03)
 
 
 def test_table_for_another_mesh_falls_back_to_discs(tmp_path):

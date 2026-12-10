@@ -52,13 +52,16 @@ bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
       bt_core::OutputPort<std::string>("grasp_pose", "Grasp TCP pose x,y,z,qw,qx,qy,qz in base (m), tool tcpgrip"),
       bt_core::OutputPort<std::string>("grasp_joint_degrees", "Grasp joints a,b,c,d,e,f (deg), MoveJ format"),
       bt_core::OutputPort<std::string>("grasp_width_m", "Object width between the jaws (m); open the gripper wider than this"),
+      bt_core::OutputPort<std::string>("required_opening_m",
+                                       "Jaw gap to open to before the descent (m); the pads drop ~20 mm closing from fully open"),
       bt_core::OutputPort<std::string>("reason", "Action result reason; vision_failed when the server is missing, times out or does not succeed"));
 }
 
 void DetectPose6dTargetNode::writeOutputs(const std::string& prepare_pose, const std::string& prepare_joints,
                                           const std::string& grasp_pose, const std::string& grasp_joints,
                                           const std::string& grasp_width, const std::string& transit_pose,
-                                          const std::string& transit_joints, const std::string& arm_clearance) {
+                                          const std::string& transit_joints, const std::string& arm_clearance,
+                                          const std::string& required_opening) {
   setOutput<std::string>("transit_pose", transit_pose);
   setOutput<std::string>("transit_joint_degrees", transit_joints);
   setOutput<std::string>("arm_clearance_m", arm_clearance);
@@ -67,6 +70,7 @@ void DetectPose6dTargetNode::writeOutputs(const std::string& prepare_pose, const
   setOutput<std::string>("grasp_pose", grasp_pose);
   setOutput<std::string>("grasp_joint_degrees", grasp_joints);
   setOutput<std::string>("grasp_width_m", grasp_width);
+  setOutput<std::string>("required_opening_m", required_opening);
 }
 
 bt_core::NodeStatus DetectPose6dTargetNode::fail(const std::string& reason) {
@@ -152,7 +156,8 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
                    formatJoints(result.grasp_joint_degrees), join(std::array<double, 1>{result.object_width_m}),
                    result.motion_checked ? formatPose(result.transit_position_m, result.transit_quaternion_wxyz) : "",
                    result.motion_checked ? formatJoints(result.transit_joint_degrees) : "",
-                   result.motion_checked ? join(std::array<double, 1>{result.arm_clearance_m}) : "");
+                   result.motion_checked ? join(std::array<double, 1>{result.arm_clearance_m}) : "",
+                   join(std::array<double, 1>{result.required_opening_m}));
       const std::string detail = "target " + result.instance_id + " / " + result.grasp_id + ": " + result.message;
       recordPolicyEvent(blackboard(), "INFO", name(), "detect", detail);
       RCLCPP_INFO(ros_node_->get_logger(), "[%s] %s", name().c_str(), detail.c_str());

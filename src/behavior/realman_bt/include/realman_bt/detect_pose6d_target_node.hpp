@@ -55,7 +55,8 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
   void writeOutputs(const std::string& prepare_pose, const std::string& prepare_joints,
                     const std::string& grasp_pose, const std::string& grasp_joints,
                     const std::string& grasp_width, const std::string& transit_pose = "",
-                    const std::string& transit_joints = "", const std::string& arm_clearance = "");
+                    const std::string& transit_joints = "", const std::string& arm_clearance = "",
+                    const std::string& required_opening = "");
   void cancelGoal();
   void reset();
 

@@ -284,6 +284,7 @@ function renderGrasp(report: Report) {
       <div><dt>WAPR 得分</dt><dd>${fmt(outcome.score)}</dd></div>
       <div><dt>夹爪朝向 roll</dt><dd>${fmt(chosen.roll_degrees, 1)}°</dd></div>
       <div><dt>物体宽度 (夹爪间)</dt><dd>${fmt((chosen.object_width_m ?? NaN) * 1000, 1)} mm</dd></div>
+      <div><dt>下降前张开到</dt><dd>${fmt((chosen.required_opening_m ?? NaN) * 1000, 0)} mm（不要全开）</dd></div>
       <div><dt>接触点高度 (base z)</dt><dd>${fmt((chosen.contact_z_base_m ?? NaN) * 1000, 1)} mm</dd></div>
       <div class="wide"><dt>路径检查</dt><dd>${outcome.motion_checked
         ? `采集位 → 过渡位 → 预备点 → 直线到抓取点，与其他臂最小间隙 ${fmt((outcome.arm_clearance_m ?? NaN) * 1000, 0)} mm`

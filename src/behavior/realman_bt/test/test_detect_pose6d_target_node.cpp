@@ -33,6 +33,7 @@ struct Fixture {
     result.port_remap = {{"prepare_pose", "prepare_pose"}, {"prepare_joint_degrees", "prepare_joints"},
                          {"grasp_pose", "grasp_pose"}, {"grasp_joint_degrees", "grasp_joints"},
                          {"grasp_width_m", "grasp_width"}, {"reason", "detect_reason"},
+                         {"required_opening_m", "required_opening"},
                          {"transit_pose", "transit_pose"}, {"transit_joint_degrees", "transit_joints"},
                          {"arm_clearance_m", "arm_clearance"}};
     return result;
@@ -190,6 +191,7 @@ int main(int argc, char** argv) {
             result->grasp_quaternion_wxyz = {0, 1, 0, 0};
             result->grasp_joint_degrees = {6, 5, 4, 3, 2, 1};
             result->object_width_m = 0.031;
+            result->required_opening_m = 0.041;
             // mode 5: a target pose6d did not check (motion_plan disabled).
             result->motion_checked = state.mode != 5;
             if (result->motion_checked) {
@@ -215,6 +217,7 @@ int main(int argc, char** argv) {
     assert(f.read("grasp_pose") == "0.1,0.2,0.25,0,1,0,0");
     assert(f.read("grasp_joints") == "6,5,4,3,2,1");
     assert(f.read("grasp_width") == "0.031");
+    assert(f.read("required_opening") == "0.041");
     assert(f.read("transit_pose") == "0.1,0.2,0.45,1,0,0,0");
     assert(f.read("transit_joints") == "1,1,1,1,1,1");
     assert(f.read("arm_clearance") == "0.05");

@@ -146,6 +146,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `grasp_quaternion_wxyz` | `float64[4]` | 抓取位 TCP 姿态，WXYZ 顺序；TCP +Z 为接近方向，`gripper.closing_axis` 轴为夹爪闭合方向 |
 | `grasp_joint_degrees` | `float64[6]` | 抓取位关节角；`motion_checked` 时为准备位→抓取位直线上逐点种子链 IK 的终点，与准备位同一 IK 分支 |
 | `object_width_m` | `float64` | 两指之间的物体宽度（网格在指深范围内沿闭合方向的跨度）；夹爪开口须大于它 |
+| `required_opening_m` | `float64` | 下降前夹爪应张开到的间距：物体宽度加两侧 `gripper.clearance_m`。筛选只按这个开口检查了指尖与带面、邻近物体的碰撞，**不要全开**再下降（见下文「夹爪的弧形行程」） |
 | `candidate_count` | `int32` | 通过全部筛选的候选数 |
 | `instance_count` | `int32` | 有效分割实例数 |
 | `motion_checked` | `bool` | 是否已做过渡位、直线接近和机械臂间隙检查（见 [运动路径检查](#运动路径检查-motion-plan)）；为 false 时不得运动 |
@@ -196,6 +197,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `grasp_pose` | out | `string` | | 抓取位 TCP，同 `prepare_pose` 格式 |
 | `grasp_joint_degrees` | out | `string` | | 抓取位关节角，同 `prepare_joint_degrees` 格式 |
 | `grasp_width_m` | out | `string` | | 两指之间的物体宽度（m）；夹爪需张开到大于它 |
+| `required_opening_m` | out | `string` | | 下降前夹爪张开到的间距（m）；不要全开 |
 | `reason` | out | `string` | | goal 以 SUCCEEDED 结束时为 action result 的 `reason`（如 `ok`、`no_candidate`、`tool_mismatch`、`capture_failed`）；action server 不在、超时、没有结果或 goal 未以 SUCCEEDED 结束时为 `vision_failed` |
 
 ### 返回状态
@@ -211,7 +213,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 ### XML 示例
 
-> **警告：只有 `l` 臂在真机上抓成功过一次（2026-12-09 SJD，手动按过渡位 → 准备位 → 直线下到抓取位执行）。** `m` 的 TCP 长度（仍是 0.25 m）和夹爪几何还没核对，`r` 已改为 0.212 m 但还没实抓过；行为树里还没有 MoveL 叶子，下面的示例只说明端口如何连接，不要直接用于运动。
+> **警告：真机只手动抓过两次（2026-12-09 `l`、2026-12-10 `r` 在一堆 5 个插头里，都按过渡位 → 准备位 → 直线下到抓取位执行）。** `r` 那次夹爪全开下降，合拢时指尖碰到带面（见下文「夹爪的弧形行程」）。`m` 的 TCP 长度（仍是 0.25 m）和夹爪几何还没核对；行为树里还没有 MoveL 叶子，下面的示例只说明端口如何连接，不要直接用于运动。
 >
 > 另外，示例在 `dry_run=true` 下会失败：`DetectPose6dTarget` 演练时只把输出写成空串，`MoveJ` 无法解析空的 `joint_degrees`，于是返回 FAILURE。演练只能单独运行识别叶子。
 
@@ -229,6 +231,15 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 ```
 
 必须先到过渡位再到准备位：服务端只检查了「采集位 → 过渡位 → 准备位 → 抓取位」这一条路径，直接 `MoveJ` 到准备位的路径没检查过（2026-12-09 的碰撞就是这样发生的）。从准备位到抓取位应走直线（MoveL，TCP 为 `tcpgrip`）；关节空间插值会偏离直线约 2–3 cm。行为树还没有 MoveL 叶子，本次不提供。
+
+### 夹爪的弧形行程
+
+AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开越大指尖越靠近法兰。按 `ctag2f90c.urdf` 正解（加 14 mm 安装偏移），指尖到法兰的距离为：全闭 243 mm、开口 40 mm 时 241 mm、约 72 mm 时 232 mm、全开 96.5 mm 时 222 mm。也就是从全开合拢到抓取宽度，指尖要往下走约 20 mm，同时向内扫过比筛选时宽得多的范围。
+
+2026-12-10 `r` 臂第一次实抓就是全开下降：合拢到约 1/4 行程就因力矩到位停下（指尖压到带面），`grasp_check` 误报抓到；抬起后夹爪继续合拢，夹住了插头的插脚。所以：
+
+- 下降前把夹爪张开到 `required_opening_m`，不要全开。筛选按这个开口做碰撞检查，此时指尖已接近最终高度，合拢只再下移几毫米。
+- `grasp_collision.support_clearance_m` 从 3 mm 提到 15 mm。这次的计划按拟合带面算，指尖离带面约 9 mm，仍然压到了带面，说明手眼标定、深度和机械臂定位误差加起来超过了几毫米。
 
 ## 配置
 

@@ -26,6 +26,9 @@ float64[3] grasp_position_m          # gripper TCP at the grasp, grasp_depth_m b
 float64[4] grasp_quaternion_wxyz
 float64[6] grasp_joint_degrees       # same IK branch as prepare when motion_checked (approach is a MoveL)
 float64 object_width_m               # mesh width between the jaws within finger depth (opening needed)
+float64 required_opening_m           # open the jaws to this gap (object width + 2 x gripper.clearance_m) BEFORE
+                                     # the descent, not fully: the AG2F90-C pads ride a four-bar arc and drop
+                                     # ~20 mm while closing from fully open; screening checked this opening only
 int32 candidate_count                # instances with a screened, reachable grasp candidate
 int32 instance_count                 # segmented instances with enough valid depth
 bool motion_checked                  # transit + approach + arm clearance were checked (false: do not move)

@@ -42,6 +42,7 @@ class DetectionOutcome:
     grasp_quaternion_wxyz: list = field(default_factory=lambda: [1.0, 0.0, 0.0, 0.0])
     grasp_joint_degrees: list = field(default_factory=lambda: [0.0] * 6)
     object_width_m: float = 0.0
+    required_opening_m: float = 0.0
     candidate_count: int = 0
     instance_count: int = 0
     # The checked path capture -> transit -> prepare -> grasp (motion_plan); zeros when the check did not run.
@@ -354,7 +355,7 @@ def _outcome(oid, item, best, obs, instance_count, candidate_count) -> Detection
     base_object = base_camera @ np.asarray(item["pose_camera_object"], dtype=np.float64)
     return DetectionOutcome(
         "ok", f"instance {item['instance_id']} grasp {best['grasp_id']} roll {best['roll_degrees']} deg, "
-              f"width {best['object_width_m'] * 1000:.1f} mm, contact z {best['contact_z_base_m'] * 1000:.1f} mm in base"
+              f"width {best['object_width_m'] * 1000:.1f} mm (open to {best['required_opening_m'] * 1000:.0f} mm), contact z {best['contact_z_base_m'] * 1000:.1f} mm in base"
         + (f", arm clearance {best['motion_plan']['arm_clearance_m'] * 1000:.0f} mm via transit"
            if best.get("motion_plan") else ", arm path NOT checked"),
         observation_id=oid, instance_id=str(item["instance_id"]), grasp_id=str(best["grasp_id"]),
@@ -364,6 +365,7 @@ def _outcome(oid, item, best, obs, instance_count, candidate_count) -> Detection
         grasp_position_m=_floats(grasp_position), grasp_quaternion_wxyz=_floats(grasp_quaternion),
         grasp_joint_degrees=_floats(best["grasp_ik"]["joint_solution_degrees"]),
         object_width_m=float(best["object_width_m"]),
+        required_opening_m=float(best["required_opening_m"]),
         candidate_count=candidate_count, instance_count=instance_count, **_motion_fields(best.get("motion_plan")))
 
 

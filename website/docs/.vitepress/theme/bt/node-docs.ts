@@ -275,7 +275,7 @@ export const nodeDocs: Record<string, NodeDoc> = {
     failure: "motion_unchecked：服务端没做路径检查且 require_motion_check=true；no_object / no_candidate：场景里没有可抓的目标（正常结束循环，不写 policy_failure_reason）；服务端以其他 reason 成功返回（tool_mismatch、capture_failed、calibration_unavailable、ik_unavailable 等）时 reason 端口照写该 reason；服务不在、超时或 goal 未以 SUCCEEDED 结束时 reason 为 vision_failed；这些失败都会写 policy_failure_reason",
     running: "等待识别结果（不超过 timeout_sec + 2 s）",
     halt: "取消识别 goal，不等结果",
-    blackboard: "transit_pose / prepare_pose / grasp_pose 为 x,y,z,qw,qx,qy,qz；transit_joint_degrees / prepare_joint_degrees / grasp_joint_degrees 可直接接 MoveJ joint_degrees（先过渡位再准备位）；arm_clearance_m 为路径上与其他臂的最小间隙（m）；grasp_width_m 为两指间物体宽度（m）；每次运行开头先清空",
+    blackboard: "transit_pose / prepare_pose / grasp_pose 为 x,y,z,qw,qx,qy,qz；transit_joint_degrees / prepare_joint_degrees / grasp_joint_degrees 可直接接 MoveJ joint_degrees（先过渡位再准备位）；arm_clearance_m 为路径上与其他臂的最小间隙（m）；grasp_width_m 为两指间物体宽度（m）；required_opening_m 为下降前夹爪应张开到的间距（m，不要全开）；每次运行开头先清空",
     page: "./pose6d-perception#行为树叶子-detectpose6dtarget",
   },
   WhileGraspHeld: {

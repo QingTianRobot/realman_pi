@@ -9,6 +9,9 @@
 string arm_id            # l, m or r; must match the configured camera profile's arm
 string object_id         # empty = default_object_id in config/ros/pose6d_perception.yaml
 float64 timeout_sec      # whole detection budget, > 0
+float64[] avoid_positions_m  # x,y,z triples in <arm>/base_link (m): skip every instance whose object origin lies within
+                             # avoid_radius_m of one, e.g. objects a grasp already failed on; empty = skip none
+float64 avoid_radius_m       # 0 = 0.025 m; must be >= 0
 ---
 # ok | no_object | no_candidate | vision_failed | calibration_unavailable | capture_failed |
 # tool_mismatch | ik_unavailable | invalid_goal | canceled

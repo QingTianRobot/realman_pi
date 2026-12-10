@@ -113,6 +113,15 @@ def test_bad_timeout_is_invalid_goal(graph):
     assert wait_result(handle).reason == "invalid_goal"
 
 
+@pytest.mark.parametrize("fields", [{"avoid_positions_m": [0.1, 0.2]},
+                                    {"avoid_positions_m": [0.1, 0.2, float("nan")]},
+                                    {"avoid_radius_m": -0.01}])
+def test_bad_avoid_list_is_invalid_goal(graph, fields):
+    _, helper = graph
+    _, handle = send(helper, {"arm_id": "r", "object_id": "", "timeout_sec": 5.0, **fields})
+    assert wait_result(handle).reason == "invalid_goal"
+
+
 def test_wrong_tool_does_not_block_capture(graph):
     # The tool is checked inside detect() right before grasp IK, so perception (and its debug bundle)
     # still runs with another tool; without camera input this goal therefore ends in capture_failed.

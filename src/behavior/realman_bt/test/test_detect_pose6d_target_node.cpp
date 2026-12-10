@@ -4,7 +4,9 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <stdexcept>
 #include <thread>
+#include <vector>
 
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
@@ -35,7 +37,7 @@ struct Fixture {
                          {"grasp_width_m", "grasp_width"}, {"reason", "detect_reason"},
                          {"required_opening_m", "required_opening"},
                          {"transit_pose", "transit_pose"}, {"transit_joint_degrees", "transit_joints"},
-                         {"arm_clearance_m", "arm_clearance"}};
+                         {"arm_clearance_m", "arm_clearance"}, {"object_position", "object_position"}};
     return result;
   }
   std::string read(const std::string& key) { return blackboard->get<std::string>(key).value_or("<unset>"); }
@@ -74,6 +76,8 @@ struct ServerState {
   std::atomic<int> goal_response_delay_ms{0};
   // timeout_sec of the most recently accepted goal.
   std::atomic<double> last_accepted_timeout{0.0};
+  std::atomic<int> last_avoid_count{-1};
+  std::atomic<double> last_avoid_radius{-1.0};
 };
 
 }  // namespace
@@ -81,6 +85,14 @@ struct ServerState {
 int main(int argc, char** argv) {
   assert(realman_bt::formatPose({{0.1, -0.2, 0.3}}, {{1, 0, 0, 0}}) == "0.1,-0.2,0.3,1,0,0,0");
   assert(realman_bt::formatJoints({{1, 2.5, -3, 4, 5, 6}}) == "1,2.5,-3,4,5,6");
+  assert(realman_bt::parseAvoidPositions("").empty() && realman_bt::parseAvoidPositions("  ").empty());
+  assert((realman_bt::parseAvoidPositions("0.1,0.2,-0.15;1,2,3") ==
+          std::vector<double>{0.1, 0.2, -0.15, 1, 2, 3}));
+  for (const char* bad : {"0.1,0.2", "0.1,0.2,0.3,0.4", "a,b,c", "0.1,0.2,nan", "1,2,3;", "1,2,3x"}) {
+    bool threw = false;
+    try { realman_bt::parseAvoidPositions(bad); } catch (const std::invalid_argument&) { threw = true; }
+    assert(threw);
+  }
 
   rclcpp::init(argc, argv);
   auto ros_node = std::make_shared<rclcpp::Node>("detect_pose6d_test");
@@ -90,7 +102,8 @@ int main(int argc, char** argv) {
 
   // Invalid ports fail before any ROS traffic.
   for (const auto& [port, value] : std::vector<std::pair<std::string, std::string>>{
-           {"arm_id", "x"}, {"timeout_sec", "0"}, {"timeout_sec", "nan"}, {"dry_run", "maybe"}}) {
+           {"arm_id", "x"}, {"timeout_sec", "0"}, {"timeout_sec", "nan"}, {"dry_run", "maybe"},
+           {"avoid_positions", "0.1,0.2"}, {"avoid_radius_m", "-0.01"}}) {
     Fixture f;
     auto config = f.config(ros_node.get(), false);
     config.port_values[port] = value;
@@ -132,6 +145,8 @@ int main(int argc, char** argv) {
           return rclcpp_action::GoalResponse::REJECT;
         }
         state.last_accepted_timeout = goal->timeout_sec;
+        state.last_avoid_count = static_cast<int>(goal->avoid_positions_m.size());
+        state.last_avoid_radius = goal->avoid_radius_m;
         ++state.goals;
         return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
       },
@@ -192,6 +207,7 @@ int main(int argc, char** argv) {
             result->grasp_joint_degrees = {6, 5, 4, 3, 2, 1};
             result->object_width_m = 0.031;
             result->required_opening_m = 0.041;
+            result->t_base_object = {1, 0, 0, 0.4, 0, 1, 0, -0.2, 0, 0, 1, -0.15, 0, 0, 0, 1};
             // mode 5: a target pose6d did not check (motion_plan disabled).
             result->motion_checked = state.mode != 5;
             if (result->motion_checked) {
@@ -222,6 +238,41 @@ int main(int argc, char** argv) {
     assert(f.read("transit_joints") == "1,1,1,1,1,1");
     assert(f.read("arm_clearance") == "0.05");
     assert(f.read("detect_reason") == "ok");
+    assert(f.read("object_position") == "0.4,-0.2,-0.15");
+    assert(state.last_avoid_count == 0 && state.last_avoid_radius == 0.0);
+  }
+
+  // avoid_positions from the blackboard go into the goal; RememberAvoidPosition appends object_position.
+  {
+    Fixture f;
+    state.mode = 0;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    f.blackboard->set<std::string>("failed_positions", "0.1,0.2,0.3");
+    auto config = f.config(ros_node.get(), false);
+    config.port_remap["avoid_positions"] = "failed_positions";
+    config.port_values["avoid_radius_m"] = "0.03";
+    Node node("avoid", config);
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::SUCCESS);
+    assert(state.last_avoid_count == 3 && state.last_avoid_radius == 0.03);
+
+    bt_core::NodeConfig remember_config;
+    remember_config.blackboard = f.blackboard;
+    remember_config.port_remap = {{"position", "object_position"}, {"list", "failed_positions"}};
+    realman_bt::RememberAvoidPositionNode remember("remember", remember_config);
+    assert(remember.executeTick() == bt_core::NodeStatus::SUCCESS);
+    assert(f.read("failed_positions") == "0.1,0.2,0.3;0.4,-0.2,-0.15");
+
+    // A missing list key starts a new list; an empty position (dry run) changes nothing.
+    f.blackboard->set<std::string>("object_position", "1,2,3");
+    remember_config.port_remap["list"] = "fresh_list";
+    realman_bt::RememberAvoidPositionNode fresh("fresh", remember_config);
+    assert(fresh.executeTick() == bt_core::NodeStatus::SUCCESS && f.read("fresh_list") == "1,2,3");
+    f.blackboard->set<std::string>("object_position", "");
+    realman_bt::RememberAvoidPositionNode empty("empty", remember_config);
+    assert(empty.executeTick() == bt_core::NodeStatus::SUCCESS && f.read("fresh_list") == "1,2,3");
+    f.blackboard->set<std::string>("object_position", "1,2");
+    realman_bt::RememberAvoidPositionNode bad("bad", remember_config);
+    assert(bad.executeTick() == bt_core::NodeStatus::FAILURE && f.read("fresh_list") == "1,2,3");
   }
 
   // ok without the arm-clearance check: FAILURE motion_unchecked by default, nothing written.

@@ -285,7 +285,7 @@ export const nodeDocs: Record<string, NodeDoc> = {
     failure: "motion_unchecked：服务端没做路径检查且 require_motion_check=true；no_object / no_candidate：场景里没有可抓的目标（正常结束循环，不写 policy_failure_reason）；服务端以其他 reason 成功返回（tool_mismatch、capture_failed、calibration_unavailable、ik_unavailable 等）时 reason 端口照写该 reason；服务不在、超时或 goal 未以 SUCCEEDED 结束时 reason 为 vision_failed；这些失败都会写 policy_failure_reason",
     running: "等待识别结果（不超过 timeout_sec + 2 s）",
     halt: "取消识别 goal，不等结果",
-    blackboard: "transit_pose / prepare_pose / grasp_pose 为 x,y,z,qw,qx,qy,qz；transit_joint_degrees / prepare_joint_degrees / grasp_joint_degrees 可直接接 MoveJ joint_degrees（先过渡位再准备位）；arm_clearance_m 为路径上与其他臂的最小间隙（m）；grasp_width_m 为两指间物体宽度（m）；required_opening_m 为下降前夹爪应张开到的间距（m，不要全开）；每次运行开头先清空",
+    blackboard: "avoid_positions（x,y,z;x,y,z，基座系 m）里各点 avoid_radius_m（0 = 25 mm）内的物体被跳过；object_position 写出所选物体原点 x,y,z；transit_pose / prepare_pose / grasp_pose 为 x,y,z,qw,qx,qy,qz；transit_joint_degrees / prepare_joint_degrees / grasp_joint_degrees 可直接接 MoveJ joint_degrees（先过渡位再准备位）；arm_clearance_m 为路径上与其他臂的最小间隙（m）；grasp_width_m 为两指间物体宽度（m）；required_opening_m 为下降前夹爪应张开到的间距（m，不要全开）；每次运行开头先清空",
     page: "./pose6d-perception#行为树叶子-detectpose6dtarget",
   },
   WhileGraspHeld: {
@@ -335,6 +335,16 @@ export const nodeDocs: Record<string, NodeDoc> = {
     running: "等待 close 应答或稳定时间",
     halt: "丢弃未完成的调用",
     blackboard: "close_position 写出停下时的原始读数（成功、失败都写）",
+    page: "./pose6d-perception#行为树抓取-pose6d-pick-xml",
+  },
+  RememberAvoidPosition: {
+    category: "action",
+    summary: "把一次抓取失败的物体位置（DetectPose6dTarget 的 object_position）追加到避开列表，下一次 DetectPose6dTarget（avoid_positions 读同一个键）就跳过这个物体，换一个抓。",
+    success: "已追加；或 position 为空（dry run），列表不变",
+    failure: "position 不是一个 x,y,z，或列表格式错误",
+    running: "不会返回 RUNNING",
+    halt: "无",
+    blackboard: "list 为双向端口（x,y,z;x,y,z），键不存在时视为空表",
     page: "./pose6d-perception#行为树抓取-pose6d-pick-xml",
   },
   PolicyRun: {

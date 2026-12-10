@@ -172,6 +172,7 @@ RealmanBtExecutorNode::RealmanBtExecutorNode(const rclcpp::NodeOptions& options)
   factory_.registerNodeType<PolicyRunNode>("PolicyRun");
   factory_.registerNodeType<WhiteObjectsRemainNode>("WhiteObjectsRemain");
   factory_.registerNodeType<DetectPose6dTargetNode>("DetectPose6dTarget");
+  factory_.registerNodeType<RememberAvoidPositionNode>("RememberAvoidPosition");
   factory_.registerNodeType<WhileGraspHeldNode>("WhileGraspHeld");
   factory_.registerNodeType<SelectInputModeNode>("SelectInputMode");
   factory_.registerNodeType<InputModeGuardNode>("InputModeGuard");

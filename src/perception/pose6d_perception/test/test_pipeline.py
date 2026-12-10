@@ -542,3 +542,25 @@ def test_table_screening_moves_past_a_grasp_whose_arm_path_collides(tmp_path):
     stats = next(iter(trace["table"].values()))
     assert any(key.startswith("ARM_PATH_COLLISION:") for key in stats["rejected_by"])
     assert "碰到" in outcome.message
+
+
+# 2026-12-10 SJD r: two grasps in a row failed on the same plug; the pick tree now passes the failed objects'
+# base positions so the next detection picks another one. FakeVision's object sits at base (0, 0, 0.5).
+def test_an_object_near_an_avoid_point_is_skipped():
+    outcome = detect(frame(), "plug", settings(), FakeVision(), ik(), avoid_positions_m=[[0.01, 0.0, 0.5]])
+    assert outcome.reason == "no_candidate"
+    assert "跳过" in outcome.message and "之前抓取失败" in outcome.message
+
+
+def test_an_avoid_point_outside_the_radius_changes_nothing():
+    trace = {}
+    outcome = detect(frame(), "plug", settings(), FakeVision(), ik(), trace=trace,
+                     avoid_positions_m=[[0.03, 0.0, 0.5]], avoid_radius_m=0.025)
+    assert outcome.reason == "ok", outcome.message
+    assert trace["rows"][0]["selection_status"] == "eligible"
+
+
+def test_the_avoid_radius_is_inclusive_and_configurable():
+    near = detect(frame(), "plug", settings(), FakeVision(), ik(), avoid_positions_m=[[0.05, 0.0, 0.5]],
+                  avoid_radius_m=0.05)
+    assert near.reason == "no_candidate"

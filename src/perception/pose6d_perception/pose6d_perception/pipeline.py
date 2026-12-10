@@ -186,8 +186,21 @@ def _enabled_table(model):
     return TABLES.get(model["table_dir"], model["model_sha256"], model.get("mesh_scale_to_m"))
 
 
+DEFAULT_AVOID_RADIUS_M = 0.025
+
+
+def avoided_by(base_object, avoid_positions_m, radius_m):
+    """Index of the first avoid point within radius_m of the object origin (base frame), else None."""
+    origin = np.asarray(base_object, dtype=np.float64)[:3, 3]
+    for index, point in enumerate(avoid_positions_m):
+        if np.linalg.norm(origin - np.asarray(point, dtype=np.float64)) <= radius_m:
+            return index
+    return None
+
+
 def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage: None,
-           check_cancel=lambda: None, deadline=None, trace=None, tool_problem=lambda: None) -> DetectionOutcome:
+           check_cancel=lambda: None, deadline=None, trace=None, tool_problem=lambda: None,
+           avoid_positions_m=(), avoid_radius_m=DEFAULT_AVOID_RADIUS_M) -> DetectionOutcome:
     """Run one detection. deadline (time.monotonic(), or None) caps every vision service wait.
 
     ``trace`` (a dict, optional) receives the intermediate results for the debug bundle:
@@ -200,6 +213,10 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
     bin the instance becomes ``unavailable`` / ``GRASP_TABLE_FAILED``. The same holds for a table-enabled object
     whose table cannot be loaded (that problem is then also recorded per instance in ``table_problems``);
     objects with no grasp table at all keep the disc path.
+
+    ``avoid_positions_m`` (base-frame x,y,z points) skips every instance whose object origin lies within
+    ``avoid_radius_m`` of one (selection_reason AVOIDED, no grasp screening): a pick tree passes the objects a
+    grasp already failed on, so the next detection picks another one.
 
     ``tool_problem`` returns why the controller's active tool cannot be used (or None). It is checked after
     the poses, right before grasp IK screening, so a wrong tool still yields YOLO/SAM/pose results.
@@ -264,7 +281,15 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                    "selection_status": item.get("selection_status"), "selection_reason": item.get("selection_reason"),
                    "pose_reliable": item.get("pose_reliable"), "within_group": item.get("within_group"),
                    "reliability_threshold": item.get("reliability_threshold")}
-            if item.get("status") == "ok" and item.get("pose_reliable") is True:
+            avoided = None
+            if item.get("status") == "ok" and item.get("pose_reliable") is True and len(avoid_positions_m):
+                base_object = np.asarray(obs["T_base_camera"], dtype=np.float64) @ np.asarray(
+                    item["pose_camera_object"], dtype=np.float64)
+                avoided = avoided_by(base_object, avoid_positions_m, avoid_radius_m)
+            if avoided is not None:
+                row.update(selection_status="unavailable", selection_reason="AVOIDED",
+                           grasp_block_reason=f"位于第 {avoided + 1} 个避开位置 {avoid_radius_m * 1000:.0f} mm 内（之前抓取失败）")
+            elif item.get("status") == "ok" and item.get("pose_reliable") is True:
                 if not model["grasp_enabled"]:
                     row.update(selection_status="unavailable", selection_reason="GRASP_DISABLED_FOR_MODEL")
                 elif table is None and table_problem and settings.profile.get("bin"):

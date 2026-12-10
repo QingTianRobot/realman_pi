@@ -10,8 +10,13 @@
         neck; an empty close reads ~8500, an early stop on a corner ~6700). grasp_check alone gave a false "held".
      5. MoveL back up to prepare, then GripperCloseCheck again: a dropped object closes to ~8500 and fails here.
      6. MoveL down to the grasp pose + 3 mm, open, MoveL up to prepare: the object is back on the belt.
-     Any failure from step 3 on runs back_off: open and MoveL straight up to prepare. The arm then goes home through
-     transit either way, and pose6d_pick_ok decides SUCCESS or FAILURE at the end.
+     Any failure from step 3 on runs back_off: open, MoveL straight up to prepare, and remember the object's position.
+     The arm then goes home through transit either way, and pose6d_pick_ok decides whether the attempt succeeded.
+
+     Up to 3 attempts (RetryUnlessFault). Every failed grasp appends the object's base position to failed_positions,
+     and the next detection skips objects within 25 mm of those (2026-12-10 SJD: two grasps in a row failed on the
+     same plug, whose pose was off). A failed detection (no_candidate: nothing left to pick, or any vision problem)
+     sets policy_fault and ends the run at once instead of looking again at the same scene.
 
      Right arm only: the capture joints and the gripper window were measured on r. dry_run=true (the executor
      default) sends nothing, and the motion nodes accept the poses that only a live detection fills. -->
@@ -22,46 +27,56 @@
       realman_stop_on_terminal="true"
       realman_exit_on_terminal="true">
   <BehaviorTree ID="MainTree">
-    <Sequence name="pose6d_pick">
-      <SetBool key="pose6d_pick_ok" value="false"/>
-      <MoveJ name="capture_pose" arm_id="r" dry_run="{dry_run}"
-             joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
-             velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-      <DetectPose6dTarget name="detect" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
-                          transit_joint_degrees="{transit_joint_degrees}"
-                          prepare_joint_degrees="{prepare_joint_degrees}"
-                          prepare_pose="{prepare_pose}" grasp_pose="{grasp_pose}"
-                          required_opening_m="{required_opening_m}"/>
-      <GripperOpenTo name="open_to_width" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
-      <MoveJ name="transit" arm_id="r" dry_run="{dry_run}" joint_degrees="{transit_joint_degrees}"
-             velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-      <MoveJ name="prepare" arm_id="r" dry_run="{dry_run}" joint_degrees="{prepare_joint_degrees}"
-             velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-      <Fallback name="pick_or_back_off">
-        <Sequence name="pick_and_put_back">
-          <MoveL name="descend" arm_id="r" dry_run="{dry_run}" pose="{grasp_pose}" velocity_percent="5" timeout_sec="60"/>
-          <GripperCloseCheck name="close_on_object" arm_id="r" dry_run="{dry_run}"
-                             min_position="7600" max_position="8100" close_position="{close_position}"/>
-          <MoveL name="lift" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
-          <GripperCloseCheck name="still_held" arm_id="r" dry_run="{dry_run}"
-                             min_position="7600" max_position="8100" close_position="{held_position}"/>
-          <MoveL name="set_down" arm_id="r" dry_run="{dry_run}" pose="{grasp_pose}" offset_z_m="0.003"
-                 velocity_percent="5" timeout_sec="60"/>
-          <GripperOpenTo name="release" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
-          <MoveL name="leave" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
-          <SetBool key="pose6d_pick_ok" value="true"/>
-        </Sequence>
-        <Sequence name="back_off">
-          <GripperOpenTo name="back_off_open" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
-          <MoveL name="back_off_up" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
-        </Sequence>
-      </Fallback>
-      <MoveJ name="transit_back" arm_id="r" dry_run="{dry_run}" joint_degrees="{transit_joint_degrees}"
-             velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-      <MoveJ name="capture_back" arm_id="r" dry_run="{dry_run}"
-             joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
-             velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-      <CheckBool key="pose6d_pick_ok" expected="true"/>
-    </Sequence>
+    <RetryUnlessFault name="pose6d_pick" num_attempts="3">
+      <Sequence name="pick_attempt">
+        <SetBool key="pose6d_pick_ok" value="false"/>
+        <MoveJ name="capture_pose" arm_id="r" dry_run="{dry_run}"
+               joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
+               velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+        <Fallback name="detect_or_stop">
+          <DetectPose6dTarget name="detect" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
+                              avoid_positions="{failed_positions}" object_position="{object_position}"
+                              transit_joint_degrees="{transit_joint_degrees}"
+                              prepare_joint_degrees="{prepare_joint_degrees}"
+                              prepare_pose="{prepare_pose}" grasp_pose="{grasp_pose}"
+                              required_opening_m="{required_opening_m}"/>
+          <Sequence name="stop_retrying">
+            <SetBool key="policy_fault" value="true"/>
+            <CheckBool key="policy_fault" expected="false"/>
+          </Sequence>
+        </Fallback>
+        <GripperOpenTo name="open_to_width" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
+        <MoveJ name="transit" arm_id="r" dry_run="{dry_run}" joint_degrees="{transit_joint_degrees}"
+               velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+        <MoveJ name="prepare" arm_id="r" dry_run="{dry_run}" joint_degrees="{prepare_joint_degrees}"
+               velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+        <Fallback name="pick_or_back_off">
+          <Sequence name="pick_and_put_back">
+            <MoveL name="descend" arm_id="r" dry_run="{dry_run}" pose="{grasp_pose}" velocity_percent="5" timeout_sec="60"/>
+            <GripperCloseCheck name="close_on_object" arm_id="r" dry_run="{dry_run}"
+                               min_position="7600" max_position="8100" close_position="{close_position}"/>
+            <MoveL name="lift" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
+            <GripperCloseCheck name="still_held" arm_id="r" dry_run="{dry_run}"
+                               min_position="7600" max_position="8100" close_position="{held_position}"/>
+            <MoveL name="set_down" arm_id="r" dry_run="{dry_run}" pose="{grasp_pose}" offset_z_m="0.003"
+                   velocity_percent="5" timeout_sec="60"/>
+            <GripperOpenTo name="release" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
+            <MoveL name="leave" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
+            <SetBool key="pose6d_pick_ok" value="true"/>
+          </Sequence>
+          <Sequence name="back_off">
+            <GripperOpenTo name="back_off_open" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
+            <MoveL name="back_off_up" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
+            <RememberAvoidPosition name="skip_next_time" position="{object_position}" list="{failed_positions}"/>
+          </Sequence>
+        </Fallback>
+        <MoveJ name="transit_back" arm_id="r" dry_run="{dry_run}" joint_degrees="{transit_joint_degrees}"
+               velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+        <MoveJ name="capture_back" arm_id="r" dry_run="{dry_run}"
+               joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
+               velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+        <CheckBool key="pose6d_pick_ok" expected="true"/>
+      </Sequence>
+    </RetryUnlessFault>
   </BehaviorTree>
 </root>

@@ -6,6 +6,7 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "bt_core/leaf_node.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -18,6 +19,10 @@ namespace realman_bt {
 std::string formatPose(const std::array<double, 3>& position, const std::array<double, 4>& quaternion_wxyz);
 // "a,b,c,d,e,f" in degrees, the format MoveJ's joint_degrees port parses.
 std::string formatJoints(const std::array<double, 6>& joints);
+
+// "x,y,z;x,y,z" (metres, base frame) -> flat x,y,z list for DetectGraspTarget.avoid_positions_m. Empty -> empty.
+// Throws std::invalid_argument on anything else (a triple without 3 finite numbers).
+std::vector<double> parseAvoidPositions(const std::string& text);
 
 // Runs one 6D pose detection through /pose6d_perception/detect_grasp_target and writes the
 // selected gripper grasp target to the blackboard. Nothing moves.
@@ -32,6 +37,8 @@ std::string formatJoints(const std::array<double, 6>& joints);
 // Outputs are cleared at the start of every run, so a failure never leaves an old target behind.
 // Halt cancels the goal and does not wait for its result.
 // dry_run=true validates the ports, sends nothing and succeeds with empty outputs.
+// avoid_positions ("x,y,z;..." in base) makes pose6d skip objects near those points; object_position is the selected
+// object's origin in base, which RememberAvoidPosition appends to that list after a failed grasp.
 class DetectPose6dTargetNode final : public bt_core::ActionNode {
  public:
   using bt_core::ActionNode::ActionNode;
@@ -87,6 +94,16 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
     std::atomic<bool> cancel_sent{false};
   };
   std::shared_ptr<AbandonedGoalState> cancel_state_{std::make_shared<AbandonedGoalState>()};
+};
+
+// Appends position ("x,y,z") to the "x,y,z;x,y,z" list on the blackboard key behind the list port, so the next
+// DetectPose6dTarget (avoid_positions="{same key}") skips that object. A missing key counts as an empty list.
+// An empty position (dry run: detection wrote none) changes nothing and succeeds; a malformed one fails.
+class RememberAvoidPositionNode final : public bt_core::ActionNode {
+ public:
+  using bt_core::ActionNode::ActionNode;
+  static bt_core::PortsList providedPorts();
+  bt_core::NodeStatus tick() override;
 };
 
 }  // namespace realman_bt

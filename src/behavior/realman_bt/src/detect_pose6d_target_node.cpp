@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <sstream>
+#include <optional>
+#include <stdexcept>
 
 #include "realman_bt/policy_task_blackboard.hpp"
 
@@ -30,6 +32,39 @@ std::string actionResultCode(rclcpp_action::ResultCode code) {
 }
 }  // namespace
 
+std::vector<double> parseAvoidPositions(const std::string& text) {
+  std::vector<double> values;
+  if (text.find_first_not_of(" \t") == std::string::npos) return values;
+  // getline drops a trailing empty field, so "1,2,3;" and "1,2," would otherwise pass.
+  const auto last = text.find_last_not_of(" \t");
+  if (text[last] == ';' || text[last] == ',') {
+    throw std::invalid_argument("avoid_positions: '" + text + "' ends with a separator");
+  }
+  std::stringstream triples(text);
+  std::string triple;
+  while (std::getline(triples, triple, ';')) {
+    std::stringstream numbers(triple);
+    std::string number;
+    int count = 0;
+    while (std::getline(numbers, number, ',')) {
+      std::size_t used = 0;
+      double value = 0.0;
+      try {
+        value = std::stod(number, &used);
+      } catch (const std::exception&) {
+        throw std::invalid_argument("avoid_positions: '" + triple + "' is not x,y,z");
+      }
+      if (number.find_first_not_of(" \t", used) != std::string::npos || !std::isfinite(value)) {
+        throw std::invalid_argument("avoid_positions: '" + triple + "' is not x,y,z");
+      }
+      values.push_back(value);
+      ++count;
+    }
+    if (count != 3) throw std::invalid_argument("avoid_positions: '" + triple + "' is not x,y,z");
+  }
+  return values;
+}
+
 std::string formatPose(const std::array<double, 3>& position, const std::array<double, 4>& quaternion_wxyz) {
   return join(position) + "," + join(quaternion_wxyz);
 }
@@ -44,6 +79,10 @@ bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
       bt_core::InputPort<double>("timeout_sec", "60", "Whole detection budget in seconds"),
       bt_core::InputPort<bool>("require_motion_check", "true",
                                "Fail (motion_unchecked) unless pose6d checked transit, approach and arm clearance"),
+      bt_core::InputPort<std::string>("avoid_positions", "",
+                                      "x,y,z;x,y,z in base (m): skip objects whose origin is near one (failed grasps)"),
+      bt_core::InputPort<double>("avoid_radius_m", "0", "Skip radius around each avoid position (m); 0 = pose6d default 0.025"),
+      bt_core::OutputPort<std::string>("object_position", "Selected object's origin x,y,z in base (m)"),
       bt_core::OutputPort<std::string>("transit_pose", "Transit TCP pose above the prepare pose, x,y,z,qw,qx,qy,qz in base (m)"),
       bt_core::OutputPort<std::string>("transit_joint_degrees", "Transit joints a,b,c,d,e,f (deg): MoveJ here first"),
       bt_core::OutputPort<std::string>("arm_clearance_m", "Smallest gap to the other arms along the checked path (m)"),
@@ -86,6 +125,7 @@ bt_core::NodeStatus DetectPose6dTargetNode::start() {
   // Fix 5: clear outputs and reason before requireRosNode so a failure there never
   // leaves stale values from a previous run.
   writeOutputs("", "", "", "", "");
+  setOutput<std::string>("object_position", "");
   setOutput<std::string>("reason", "");
   try {
     ros_node_ = &requireRosNode(blackboard());
@@ -108,6 +148,18 @@ bt_core::NodeStatus DetectPose6dTargetNode::start() {
   if (!timeout.has_value() || !std::isfinite(timeout.value()) || timeout.value() <= 0) {
     return fail("timeout_sec must be a positive finite number");
   }
+  std::vector<double> avoid;
+  try {
+    avoid = parseAvoidPositions(getInput<std::string>("avoid_positions").value_or(""));
+  } catch (const std::exception& error) {
+    return fail(error.what());
+  }
+  const auto avoid_radius = config().port_values.count("avoid_radius_m") || config().port_remap.count("avoid_radius_m")
+                                ? getInput<double>("avoid_radius_m")
+                                : std::optional<double>(0.0);
+  if (!avoid_radius.has_value() || !std::isfinite(avoid_radius.value()) || avoid_radius.value() < 0) {
+    return fail("avoid_radius_m must be a finite number >= 0");
+  }
   if (getInput<bool>("dry_run").value_or(true)) {
     recordPolicyEvent(blackboard(), "INFO", name(), "detect", "dry-run: no detection goal sent");
     return bt_core::NodeStatus::SUCCESS;
@@ -116,6 +168,8 @@ bt_core::NodeStatus DetectPose6dTargetNode::start() {
   goal_.arm_id = arm;
   goal_.object_id = getInput<std::string>("object_id").value_or("");
   goal_.timeout_sec = timeout.value();
+  goal_.avoid_positions_m = avoid;
+  goal_.avoid_radius_m = avoid_radius.value();
   timeout_sec_ = timeout.value();
   if (!client_) {
     client_ = rclcpp_action::create_client<Action>(
@@ -158,7 +212,13 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
                    result.motion_checked ? formatJoints(result.transit_joint_degrees) : "",
                    result.motion_checked ? join(std::array<double, 1>{result.arm_clearance_m}) : "",
                    join(std::array<double, 1>{result.required_opening_m}));
-      const std::string detail = "target " + result.instance_id + " / " + result.grasp_id + ": " + result.message;
+      setOutput<std::string>("object_position",
+                             join(std::array<double, 3>{result.t_base_object[3], result.t_base_object[7],
+                                                        result.t_base_object[11]}));
+      const std::string detail = "target " + result.instance_id + " / " + result.grasp_id + ": " + result.message +
+                                 (goal_.avoid_positions_m.empty()
+                                      ? ""
+                                      : " (avoided " + std::to_string(goal_.avoid_positions_m.size() / 3) + " position(s))");
       recordPolicyEvent(blackboard(), "INFO", name(), "detect", detail);
       RCLCPP_INFO(ros_node_->get_logger(), "[%s] %s", name().c_str(), detail.c_str());
       reset();
@@ -313,6 +373,33 @@ void DetectPose6dTargetNode::reset() {
   // Create a fresh cancel_state so any in-flight goal_response_callback keeps its
   // own (now-stale) instance while the next send starts with a clean state.
   cancel_state_ = std::make_shared<AbandonedGoalState>();
+}
+
+bt_core::PortsList RememberAvoidPositionNode::providedPorts() {
+  return bt_core::makePorts(
+      bt_core::InputPort<std::string>("position", "", "x,y,z to append (DetectPose6dTarget object_position)"),
+      bt_core::BidirectionalPort<std::string>("list", "x,y,z;x,y,z list to append to (DetectPose6dTarget avoid_positions)"));
+}
+
+bt_core::NodeStatus RememberAvoidPositionNode::tick() {
+  const auto position = getInput<std::string>("position").value_or("");
+  if (position.empty()) {
+    recordPolicyEvent(blackboard(), "INFO", name(), "avoid", "no object position (dry run?): list unchanged");
+    return bt_core::NodeStatus::SUCCESS;
+  }
+  try {
+    if (parseAvoidPositions(position).size() != 3) throw std::invalid_argument("position must be one x,y,z");
+    const auto list = getInput<std::string>("list").value_or("");
+    parseAvoidPositions(list);
+    const std::string updated = list.empty() ? position : list + ";" + position;
+    setOutput<std::string>("list", updated);
+    recordPolicyEvent(blackboard(), "INFO", name(), "avoid", "avoid next time: " + updated);
+    return bt_core::NodeStatus::SUCCESS;
+  } catch (const std::exception& error) {
+    setFailureReason(error.what());
+    recordPolicyEvent(blackboard(), "ERROR", name(), "avoid", error.what());
+    return bt_core::NodeStatus::FAILURE;
+  }
 }
 
 }  // namespace realman_bt

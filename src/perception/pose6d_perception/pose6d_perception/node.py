@@ -29,7 +29,7 @@ from .debug_bundle import new_run_id, write_bundle
 from .config import default_config_root, load_served_settings
 from .frames import from_pose
 from .ik import DriverIkPort
-from .pipeline import Canceled, DetectionOutcome, detect
+from .pipeline import DEFAULT_AVOID_RADIUS_M, Canceled, DetectionOutcome, detect
 from .vision import VisionClient
 
 ACTION_NAME = "~/detect_grasp_target"
@@ -231,6 +231,7 @@ class Pose6dPerceptionNode(Node):
         trace = {}
         stages = []
         run = {"arm_id": goal.arm_id, "object_id": goal.object_id, "timeout_sec": goal.timeout_sec,
+               "avoid_positions_m": [float(v) for v in goal.avoid_positions_m], "avoid_radius_m": goal.avoid_radius_m,
                "started_at": time.time(), "stages": stages}
         self._run_context = (run_id, run, stages, started)
         self._emit({"type": "pose6d_stage", "run_id": run_id, "stage": "start", "arm_id": goal.arm_id,
@@ -285,6 +286,12 @@ class Pose6dPerceptionNode(Node):
             return DetectionOutcome("invalid_goal", "timeout_sec must be positive and finite")
         if goal.object_id and goal.object_id not in self.settings.models:
             return DetectionOutcome("invalid_goal", f"unknown object_id {goal.object_id}")
+        avoid = np.asarray(goal.avoid_positions_m, dtype=np.float64)
+        if avoid.size % 3 or not np.all(np.isfinite(avoid)):
+            return DetectionOutcome("invalid_goal", "avoid_positions_m must be finite x,y,z triples")
+        if not (np.isfinite(goal.avoid_radius_m) and goal.avoid_radius_m >= 0):
+            return DetectionOutcome("invalid_goal", "avoid_radius_m must be >= 0 and finite")
+        avoid_radius = goal.avoid_radius_m or DEFAULT_AVOID_RADIUS_M
         deadline = time.monotonic() + goal.timeout_sec
 
         def check_cancel():
@@ -325,7 +332,8 @@ class Pose6dPerceptionNode(Node):
                     frame["arm_states"] = self._arm_states(channel.arm)
                 return detect(frame, goal.object_id, channel.settings, self.vision, DriverIkPort(self._solve),
                               on_stage=stage, check_cancel=check_cancel, deadline=deadline, trace=trace,
-                              tool_problem=self._tool_problem)
+                              tool_problem=self._tool_problem, avoid_positions_m=avoid.reshape(-1, 3),
+                              avoid_radius_m=avoid_radius)
             except Canceled:
                 return DetectionOutcome("canceled", "detection canceled")
             except TimeoutError as error:

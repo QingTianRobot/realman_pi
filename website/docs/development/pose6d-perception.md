@@ -127,6 +127,8 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `arm_id` | `string` | `l` / `m` / `r`，须是 `served_profiles` 中某个 profile 的臂；节点按它选用该臂的腕部相机、关节、工具状态和 `/<arm>/solve_ik` |
 | `object_id` | `string` | 模型 ID；空字符串使用 `default_object_id` |
 | `timeout_sec` | `float64` | 整个识别流程的时限（秒） |
+| `avoid_positions_m` | `float64[]` | 基座系 x,y,z 三元组（m），原点落在任一点 `avoid_radius_m` 内的实例直接跳过（不做抓取筛选），用于避开已抓取失败的物体；空表不跳过。长度不是 3 的倍数或含非有限值时 `invalid_goal` |
+| `avoid_radius_m` | `float64` | 跳过半径（m），0 = 0.025；负数 `invalid_goal` |
 
 ### Result 字段
 
@@ -189,6 +191,9 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `dry_run` | in | `bool` | `true` | 只校验端口，不发 goal；返回 SUCCESS，输出端口全写空串 |
 | `timeout_sec` | in | `double` | `60` | 整个识别的时限（秒）；超时后取消 goal |
 | `require_motion_check` | in | `bool` | `true` | 服务端返回的目标没做路径检查（`motion_checked=false`，即 `motion_plan` 关闭）时以 `motion_unchecked` 失败 |
+| `avoid_positions` | in | `string` | 空 | `x,y,z;x,y,z`（基座系 m），放进 goal 的 `avoid_positions_m`；通常接 `{failed_positions}`，由 `RememberAvoidPosition` 追加 |
+| `avoid_radius_m` | in | `double` | `0` | 跳过半径（m），0 用 pose6d 默认 25 mm |
+| `object_position` | out | `string` | — | 所选物体原点 `x,y,z`（基座系 m，取自 `t_base_object`） |
 | `transit_pose` | out | `string` | | 过渡位 TCP，同 `prepare_pose` 格式；未检查时为空 |
 | `transit_joint_degrees` | out | `string` | | 过渡位关节角，先 `MoveJ` 到这里；未检查时为空 |
 | `arm_clearance_m` | out | `string` | | 检查过的路径与其他臂的最小间隙（m）；未检查时为空 |
@@ -259,7 +264,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 | 步骤 | 节点 | 说明 |
 |---|---|---|
 | 1 | `MoveJ capture_pose` | 采集位 `25.99,28.98,105.06,5.48,38.98,-13.19`，腕部相机俯视带面 |
-| 2 | `DetectPose6dTarget detect` | 识别并检查路径，写出过渡位、准备位、抓取位和 `required_opening_m`；`no_candidate` 等直接结束，臂停在采集位 |
+| 2 | `DetectPose6dTarget detect` | 识别并检查路径，写出过渡位、准备位、抓取位、`required_opening_m` 和物体原点 `object_position`；跳过 `failed_positions` 中各点 25 mm 内的物体；`no_candidate` 等识别失败置位 `policy_fault`，整棵树直接结束，臂停在采集位 |
 | 3 | `GripperOpenTo open_to_width` | 只张开到 `required_opening_m`，不全开（见上文「夹爪的弧形行程」） |
 | 4 | `MoveJ transit`、`MoveJ prepare` | 先过渡位再准备位 |
 | 5 | `MoveL descend` | 5 % 速度直线下到抓取位 |
@@ -268,13 +273,16 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 | 8 | `MoveL set_down`、`GripperOpenTo release`、`MoveL leave` | 下到抓取位上方 3 mm（`offset_z_m="0.003"`），张开，直线回准备位 |
 | 9 | `MoveJ transit_back`、`MoveJ capture_back`、`CheckBool` | 经过渡位回采集位；`pose6d_pick_ok` 决定整棵树成功或失败 |
 
-步骤 5–8 任一步失败时，`Fallback` 执行 `back_off`：张开到 `required_opening_m`，再直线回准备位，然后照常经过渡位回采集位，最后 `CheckBool` 让整棵树以 FAILURE 结束。直线回到准备位是安全的，因为下降走的就是这条线。
+步骤 5–8 任一步失败时，`Fallback` 执行 `back_off`：张开到 `required_opening_m`，直线回准备位，再用 `RememberAvoidPosition` 把这个物体的位置追加到 `failed_positions`，然后照常经过渡位回采集位，`CheckBool` 让这次尝试失败。直线回到准备位是安全的，因为下降走的就是这条线。
+
+整次尝试包在 `RetryUnlessFault num_attempts="3"` 里：抓取失败后重新拍照识别，跳过已失败的物体，最多 3 次。2026-12-10 在 SJD 上连续两次失败都落在同一个插头上（换了抓取位也一样），说明那个插头的位姿本身偏了，换别的插头比反复抓它更有用。识别失败（包括 `no_candidate`，即没有别的可抓了）时不再重试，因为同一场景再看一次结果相同。跳过半径 25 mm 是 pose6d 的默认值（`avoid_radius_m`），比相邻插头的中心距小。
 
 新节点：
 
 - **`MoveL`**：向 `/<arm>/execute_motion` 发 MOVEL，`pose` 为 `x,y,z,qw,qx,qy,qz`（与识别输出同格式），参考系为工作系 `cell`（各臂单位变换，即基座系）。等待、超时、取消和 halt 与 `MoveJ` 共用同一实现。
 - **`GripperOpenTo`**：调用 `/<gripper>/percentage`，`percentage = opening_m / 0.0965`，截断到 [0, 1]。开口与百分比并非严格线性，但 0.25（24 mm）实测可用。
 - **`GripperCloseCheck`**：调用 `/<gripper>/close`，应答 0.3 s 后读 `/<gripper>/position`，按窗口判断。`grasp_check` 服务会把提前停住误报为夹住，所以不用它。
+- **`RememberAvoidPosition`**：把 `position`（`x,y,z`）追加到 `list` 指向的黑板键（`x,y,z;x,y,z`，键不存在视为空表）。`position` 为空（dry run）时不改动。`DetectPose6dTarget` 的 `avoid_positions` 读同一个键，放进 goal 的 `avoid_positions_m`；pose6d 对原点（基座系）落在任一点 `avoid_radius_m` 内的实例不做抓取筛选，原因记为「跳过：……之前抓取失败」。
 
 位置窗口只对这款插头标定过；换物体前先手动闭合几次，看夹住时停在哪里，再改 XML 里的 `min_position` / `max_position`。
 

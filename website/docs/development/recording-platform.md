@@ -159,7 +159,7 @@ session manifest、相机 `media-index.json` 和 LeRobot `lerobot-v3.json` recei
 
 2026-12-08 到 12-10 连续三个 `duration_sec=0` 的会话没人停，分别录了约 16 小时、1 天、5 小时，带相机时每小时约 18 GB，三次都把 SJDrealman 的硬盘写满。发起方没能查到，因为 recorder 当时不记录请求。现在有三道保护：
 
-- **请求日志**：`/recording/manage` 的每个命令都以 INFO 写一行 `recording service <命令> ... clients=[...]`。START/PREPARE 带上 `profile`、`task`、`duration_sec`（0 标注 `unlimited`）、`record_cameras` 和预约时间；`clients` 列出当时持有该服务客户端的节点。Humble 的服务回调拿不到调用方，所以这里列的是“可能的调用方”：常驻的 `/recording_web_bridge`、`/pika_episode_trigger`，以及一次性命令行调用的 `/_ros2cli_<pid>`。会话开始和停止也各写一行，停止那行带原因（`upstream stopped recording`、`countdown elapsed`、`max_session_sec (1800 s) reached` 或磁盘不足）。
+- **请求日志**：`/recording/manage` 的每个命令都以 INFO 写一行 `recording service <命令> ... clients=[...]`。START/PREPARE 带上 `profile`、`task`、`duration_sec`（0 标注 `unlimited`）、`record_cameras` 和预约时间；`clients` 列出当时持有该服务客户端的节点。Humble 的服务回调拿不到调用方，所以这里列的是“可能的调用方”：常驻的 `/recording_web_bridge`、`/pika_episode_trigger`，以及 `ros2 service call` 临时建的 `/_ros2cli_requester_realman_recording_msgs_ManageRecording`；用 `python3 -m realman_recording.recording_service_client` 发的请求显示为 `/recording_service_client`。会话开始和停止也各写一行，停止那行带原因（`upstream stopped recording`、`countdown elapsed`、`max_session_sec (1800 s) reached` 或磁盘不足）。
 - **最长时长 `max_session_sec`**（仓库配置 1800 s）：所有会话，包括 `duration_sec=0` 和策略尝试自动录制，都在这个时间后自动停止，停止后是正常的 `READY`。设为 0 关闭。
 - **磁盘下限 `stop_free_space_bytes`**（仓库配置 10 GB）：录制中每 5 s 检查一次 `recording_root` 所在磁盘的剩余空间，低于下限就停止会话并记 WARN。它必须小于开始录制的预检门限 `min_free_space_bytes`（仓库配置 20 GB），否则刚通过预检的会话会在第一次检查时就被停掉，节点启动时会对此告警。设为 0 关闭。
 

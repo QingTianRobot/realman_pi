@@ -150,6 +150,11 @@ def _profile(raw: dict, name) -> dict:
     for key in PROFILE_KEYS:
         if not isinstance(profile.get(key), str) or not profile[key]:
             raise ValueError(f"profile {name} missing {key}")
+    bounds = np.asarray(profile.get("workspace_m"), dtype=np.float64)
+    if bounds.shape != (2, 3) or not np.isfinite(bounds).all() or np.any(bounds[0] >= bounds[1]):
+        raise ValueError(f"profile {name} workspace_m must be [[xmin, ymin, zmin], [xmax, ymax, zmax]] "
+                         f"in {profile['base_frame']} with min < max")
+    profile["workspace_m"] = bounds.tolist()
     profile["name"] = name
     return profile
 
@@ -219,6 +224,9 @@ def _load(root: Path, model_root: Path | None, names) -> dict:
     arms = [profile["arm"] for profile in profiles]
     if len(set(arms)) != len(arms):
         raise ValueError(f"served profiles {names} map two profiles to one arm")
+    if "workspace_m" in (raw.get("grasp_target") or {}):
+        raise ValueError("grasp_target.workspace_m moved to profiles.<name>.workspace_m (one box per arm, "
+                         "in that arm's base frame); remove it, including from pose6d_perception.local.yaml")
     limits = _validate_common(raw)
     models = _models(raw, model_root)
     if raw.get("default_object_id") not in models:

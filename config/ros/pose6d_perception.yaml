@@ -10,6 +10,11 @@ served_profiles: [right_wrist, left_wrist]
 # Wrist RGB-D profiles. Topics/frames must match config/ros/cameras_ros2.yaml; NOTE the wrist cameras
 # currently run colour-only (wrist_cameras.mode: color), so depth topics stay silent until depth is
 # enabled on site and capture returns capture_failed (missing depth).
+# workspace_m: per-arm axis-aligned box [[xmin, ymin, zmin], [xmax, ymax, zmax]] in that arm's base_frame
+# (metres). The prepare-pose TCP and the open-gripper body must stay inside it. The l/r conveyors sit on
+# opposite sides (r at -y, l at +y), so each arm opens the box toward its own conveyor. Values below come
+# from the 12-08 SJD detections (plugs at z -0.18..-0.19, r y -0.22, l y +0.13..+0.24) plus the gripper
+# radius 0.057 m; re-measure by jogging each tool to the conveyor corners.
 profiles:
   right_wrist:
     arm: r
@@ -23,6 +28,7 @@ profiles:
     depth_frame: camera_right_depth_optical_frame
     joint_topic: /r/joint_states
     calibration: right_wrist        # key in config/ros/camera_extrinsics.yaml
+    workspace_m: [[-0.498187, -0.33, -0.21], [0.167103, 0.213348, 0.359098]]
   left_wrist:
     arm: l
     base_frame: l/base_link
@@ -35,6 +41,7 @@ profiles:
     depth_frame: camera_left_depth_optical_frame
     joint_topic: /l/joint_states
     calibration: left_wrist
+    workspace_m: [[-0.498187, -0.213348, -0.21], [0.167103, 0.35, 0.359098]]
 
 # Per-detection debug bundle for the :8765 /pose6d.html page: report.json plus YOLO / SAM2 / 6D pose
 # overlays under $REALMAN_LOG_ROOT/<output_subdirectory>/<run_id>/; the oldest runs beyond keep_runs are
@@ -108,7 +115,6 @@ grasp_target:
     rpy_rad: [0, 0, 0]
   prepare_distance_m: 0.10             # pre-grasp TCP this far out along the outward normal
   grasp_depth_m: 0.015                 # grasp TCP goes this far below the contact surface
-  workspace_m: [[-0.498187, -0.252385, -0.15], [0.167103, 0.213348, 0.359098]]  # study fork values; re-measure
   collision_margin_m: 0.003
   cartesian_sample_step_m: 0.005
   angular_sample_step_rad: 0.05

@@ -254,7 +254,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 1. **直线接近**：在准备位到抓取位的直线上取 `approach_steps` 个点，逐点 `/solve_ik`，每点的种子是上一点的解。相邻两解任一关节变化超过 `approach_max_joint_step_deg` 视为换了 IK 分支（`APPROACH_BRANCH_JUMP`）；无解为 `APPROACH_IK_UNREACHABLE`；准备位与抓取位姿态不同为 `APPROACH_NOT_LINEAR`。链的终点作为返回的 `grasp_joint_degrees`，所以抓取位与准备位在同一分支上。
 2. **过渡位**：准备位 TCP 沿 BASE +z 抬高 `transit_lift_m`（0.15 m），种子为准备位解；无解为 `TRANSIT_IK_UNREACHABLE`。从采集位到过渡位的大幅摆动因此发生在工作面上方。
-3. **机械臂间隙**：沿「采集位 → 过渡位 → 准备位 → 接近链」的关节插值（每个关节每步不超过 `path_step_deg`），用 `dh` 正解出本臂的胶囊体（底座、大臂、小臂、腕部、夹爪到指尖 0.242 m、腕部相机球），与其他臂的胶囊体求最小距离。其他臂用节点订阅的 `/<arm>/joint_states`（不超过 `maximum_arm_state_age_sec`）；没有关节状态的臂（如断电的 `m`）当作基座上的立柱（`unknown_arm_column`）。间隙小于 `minimum_clearance_m` 淘汰为 `ARM_PATH_COLLISION`，消息写明哪个部件碰到哪只臂的哪个部件，例如「路径上腕部相机碰到 r 臂夹爪」。
+3. **机械臂间隙**：沿「采集位 → 过渡位 → 准备位 → 接近链」的关节插值（每个关节每步不超过 `path_step_deg`），用 `dh` 正解出本臂的胶囊体（底座、大臂、小臂、腕部、夹爪到指尖 0.242 m、腕部相机球），与其他臂的胶囊体求最小距离。其他臂用节点订阅的 `/<arm>/joint_states`（不超过 `maximum_arm_state_age_sec`）；没有关节状态的臂当作基座上的立柱（`unknown_arm_column`）。`ignore_arms` 里的臂完全不参与检查（既不按关节状态，也不按立柱）：中间的 `m` 臂不上电、不使用（2026-12-10 决定），它的立柱曾挡掉 r 臂朝单元中间的全部抓取，所以配置为 `ignore_arms: [m]`。注意 `m` 仍装在原位，被忽略后检查不再保护它。间隙小于 `minimum_clearance_m` 淘汰为 `ARM_PATH_COLLISION`，消息写明哪个部件碰到哪只臂的哪个部件，例如「路径上腕部相机碰到 r 臂夹爪」。
 
 **电子围栏 `fences`**：world 系（`layout_file` 的坐标系）中的禁入长方体，每个写 `name`、`min_m`、`max_m`。本臂除底座立柱外的所有胶囊体（大臂、小臂、腕部、夹爪、腕部相机）整条路径上都要与围栏保持 `minimum_clearance_m`，否则以 `ARM_PATH_COLLISION` 淘汰，消息如「路径上小臂碰到电子围栏 rail」。2026-12-10 `l` 臂从采集位 `MoveJ` 到过渡位时（J1 从 +12° 转到 −42°）撞上两臂中间的栏杆，当时的模型里没有它；`rail` 目前是偏大的临时估计，连 12-09 成功的那条路径也会被它拦下，实测接触点后再缩小。
 

@@ -130,3 +130,13 @@ def test_fence_validation():
         box = {"name": "rail", "min_m": [0, 0, 0], "max_m": [1, 1, 1]}
         config(fences=[box, box])
     assert config()["fences"] == []
+
+
+def test_ignored_arms_are_left_out_of_the_scene():
+    cfg = config(ignore_arms=["m"])
+    scene = ArmScene.from_layout(LAYOUT, "l", {"r": {"joint_degrees": R_PARKED, "age_sec": .1}}, cfg)
+    names = {name.split(".")[0] for name, *_ in scene.obstacles}
+    assert names == {"r"}
+    assert {name.split(".")[0] for name, *_ in ArmScene.from_layout(LAYOUT, "l", {}, config()).obstacles} == {"m", "r"}
+    with pytest.raises(ValueError, match="ignore_arms"):
+        config(ignore_arms="m")

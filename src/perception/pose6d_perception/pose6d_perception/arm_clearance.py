@@ -40,6 +40,10 @@ def validate_motion_plan_config(raw) -> dict:
     if type(value.get("check_pedestal")) is not bool:
         raise ValueError("motion_plan.check_pedestal must be true or false")
     value["fences"] = _validate_fences(value.get("fences", []))
+    ignored = value.get("ignore_arms", [])
+    if not isinstance(ignored, list) or not all(isinstance(name, str) and name for name in ignored):
+        raise ValueError("motion_plan.ignore_arms must be a list of arm names")
+    value["ignore_arms"] = list(ignored)
     clearance = value.get("minimum_clearance_m")
     if type(clearance) not in (int, float) or not math.isfinite(clearance) or clearance < 0:
         raise ValueError("motion_plan.minimum_clearance_m must be finite and non-negative")
@@ -190,7 +194,7 @@ class ArmScene:
         column = config["unknown_arm_column"]
         obstacles = []
         for other, entry in robots.items():
-            if other == arm:
+            if other == arm or other in config["ignore_arms"]:
                 continue
             T_base_other = T_base_world @ _pose_matrix(entry)
             state = (arm_states or {}).get(other)

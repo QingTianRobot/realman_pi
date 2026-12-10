@@ -214,6 +214,9 @@ motion_plan:
   # the 2026-12-09 successful path; shrink it once the contact point is measured.
   fences:
     - {name: rail, min_m: [-1.45, 0.12, 0.25], max_m: [-0.80, 0.24, 0.80]}
+  # Arms left out of the clearance check entirely (no capsules, no column). m stays powered off and is not used
+  # (decided 2026-12-10); its column blocked every r grasp toward the middle of the cell.
+  ignore_arms: [m]
   maximum_arm_state_age_sec: 1.0     # an arm with older or no joint states (powered off m) is an unknown column
   unknown_arm_column: {radius_m: 0.10, height_m: 0.50}
   # RM65 modified DH as the controllers report it (rm_get_DH_data); matches /<arm>/forward_kinematics.

@@ -1,4 +1,4 @@
-"""Object models for pose6d grasp tables: list, upload, generate (child process), preview, enable.
+"""Object models for pose6d grasp tables: list, upload, generate (child process), preview, annotate, exclude, enable.
 
 State lives in the pose6d models directory (POSE6D_MODEL_ROOT, /models in the containers; the host directory
 is POSE6D_MODEL_DIR). Layout: pose6d_grasp_tables.table. Objects listed in config/ros/pose6d_perception.yaml
@@ -21,22 +21,30 @@ import uuid
 import numpy as np
 import yaml
 
+from pose6d_grasp_tables.generator import GeneratorParams
+from pose6d_grasp_tables.gripper_model import GripperModel
+from pose6d_grasp_tables.manual import REASON_TEXT, AnnotationError, annotate, prepare, vector3
+from pose6d_grasp_tables.overlay import (EXCLUDED_REASON, exclusion_record, excluded_mask, new_id,
+                                         read_annotations, read_exclusions, rebuild_draft, write_annotations,
+                                         write_exclusions)
 from pose6d_grasp_tables.posemarker.io import load_obj
 from pose6d_grasp_tables.table import (OBJECT_ID, UNIT_SCALE, mesh_sha256, promote, read_job, read_json,
                                        read_model, read_table, write_job, write_json)
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_EXCLUDE = 500
 MESH_FILE = "mesh.obj"
 POSE_PROBE_TTL_SEC = 30.0
 
 
 UPLOAD_SOURCE = "upload"
-UPLOAD_ENTRIES = ("mesh.obj", "model.json", "job.json", "job.log", "draft", "tables", "enabled")
+UPLOAD_ENTRIES = ("mesh.obj", "model.json", "job.json", "job.log", "draft", "draft_auto", "tables", "enabled")
 
 
 def _remove_upload_entries(directory: Path) -> None:
     """Remove what a web upload and its jobs created; anything else in the directory is left alone."""
-    for path in [directory / name for name in UPLOAD_ENTRIES] + list(directory.glob(".draft.*")):
+    leftovers = list(directory.glob(".draft.*")) + list(directory.glob(".draft-old.*"))
+    for path in [directory / name for name in UPLOAD_ENTRIES] + leftovers:
         if path.is_symlink() or path.is_file():
             path.unlink()
         elif path.is_dir():
@@ -52,6 +60,19 @@ class ModelError(Exception):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _draft_version(meta: dict) -> str:
+    """Token that changes on every draft rebuild (older drafts: their timestamps)."""
+    return str(meta.get("revision") or meta.get("rebuilt_at") or meta.get("created_at") or "")
+
+
+def _stale(state: dict, key: str, current_sha: str | None) -> bool:
+    """Edits pinned to a mesh other than the current one; an unknown pin (None) is never stale."""
+    return bool(state[key]) and state["mesh_sha256"] not in (None, current_sha)
+
+
+STALE_EDITS = "网格已更换：请先检查并删除旧的人工标注和删除记录，再启用"
 
 
 def _default_job_command(directory: Path, config_file: Path) -> list[str]:
@@ -83,6 +104,7 @@ class ModelStore:
         self._process: subprocess.Popen | None = None
         self._process_id: str | None = None
         self._probe: tuple[float, list[str] | None] = (0.0, None)
+        self._manual_cache: tuple | None = None
 
     # -- configuration ---------------------------------------------------------------------------------
     def _raw(self) -> dict:
@@ -184,12 +206,21 @@ class ModelStore:
             mesh_file = record["mesh_file"]
         mesh = directory / mesh_file
         current_sha = mesh_sha256(mesh) if mesh.is_file() else None
+        try:
+            manual = len(read_annotations(directory)["annotations"])
+        except (OSError, ValueError):
+            manual = None
+        try:
+            excluded = len(read_exclusions(directory)["excluded"])
+        except (OSError, ValueError):
+            excluded = None
         return {"object_id": object_id, "label": label, "mesh_file": mesh_file,
                 "mesh_scale_to_m": mesh_scale_to_m, "configured": spec is not None,
                 "registered": (directory / "model.json").is_file(), "mesh_present": mesh.is_file(),
                 "job": self._reconcile(object_id, directory, read_job(directory)),
                 "draft": self._table_summary(directory / "draft", current_sha, mesh_scale_to_m),
-                "enabled": self._table_summary(directory / "enabled", current_sha, mesh_scale_to_m)}
+                "enabled": self._table_summary(directory / "enabled", current_sha, mesh_scale_to_m),
+                "manual": manual, "excluded": excluded}
 
     def pose_server_models(self) -> list[str] | None:
         stamp, value = self._probe
@@ -363,13 +394,16 @@ class ModelStore:
                 raise ModelError(409, "还没有生成好的抓取表")
             if draft_summary["stale"]:
                 raise ModelError(409, "网格或单位已变更，请重新生成后再启用")
+            if (_stale(self._edits(directory, read_annotations), "annotations", current_sha)
+                    or _stale(self._edits(directory, read_exclusions), "excluded", current_sha)):
+                raise ModelError(409, STALE_EDITS)
             try:
                 promote(directory)
             except (OSError, ValueError) as error:
                 raise ModelError(400, f"草稿不可用：{error}") from error
         return self.summary(object_id)
 
-    def table_preview(self, object_id, which: str, top: int) -> dict:
+    def table_preview(self, object_id, which: str, top: int, include_excluded: bool = False) -> dict:
         object_id = self._check_id(object_id)
         if which not in ("draft", "enabled"):
             raise ModelError(400, "which 只能是 draft 或 enabled")
@@ -384,14 +418,21 @@ class ModelStore:
             raise ModelError(400, f"抓取表不可用：{error}") from error
         grasps = table.grasps
         order = table.passing_order()[:max(1, min(500, int(top)))]
+        excluded = grasps["reject_reason"] == EXCLUDED_REASON
+        if include_excluded:
+            order = np.concatenate([order, np.flatnonzero(excluded)])
+        source = grasps.get("source_id")
         # Use the scale the table was actually generated with; fall back to the record as a last resort.
         scale = table.meta.get("mesh_scale_to_m") or record["mesh_scale_to_m"]
         return {"which": which, "meta": table.meta, "mesh_scale_to_m": float(scale),
+                "draft_version": _draft_version(table.meta) if which == "draft" else None,
                 "rejected_by": (table.meta.get("counts") or {}).get("rejected_by", {}),
                 "grasps": [{"index": int(i), "T_O_G": grasps["T_O_G"][i].tolist(),
                             "width_m": float(grasps["contact_width_m"][i]), "score": float(grasps["score"][i]),
                             "entry_depth_m": float(grasps["entry_depth_m"][i]),
-                            "pad_offset_m": float(grasps["pad_offset_m"][i])} for i in order]}
+                            "pad_offset_m": float(grasps["pad_offset_m"][i]), "stage": str(grasps["stage"][i]),
+                            "excluded": bool(excluded[i]),
+                            "source_id": str(source[i]) if source is not None else ""} for i in order]}
 
     def mesh_path(self, object_id) -> Path:
         record = self._record(self._check_id(object_id))
@@ -401,3 +442,193 @@ class ModelStore:
         if not path.is_file():
             raise ModelError(404, "网格文件不存在")
         return path
+
+    # -- operator edits ----------------------------------------------------------------------------------
+    def _scale(self, object_id: str, record: dict) -> float:
+        spec = self._configured().get(object_id)
+        return float(spec.get("mesh_scale_to_m", 1.0)) if spec else float(record["mesh_scale_to_m"])
+
+    def _manual_context(self, object_id: str):
+        record = self._record(object_id)
+        if record is None:
+            raise ModelError(404, f"没有物体 {object_id}")
+        path = self.mesh_path(object_id)
+        scale = self._scale(object_id, record)
+        raw = self._raw()
+        key = (str(path), path.stat().st_mtime_ns, scale, repr(raw.get("gripper")), repr(raw.get("grasp_tables")))
+        cached = self._manual_cache
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        try:
+            gripper = GripperModel.from_config(raw.get("gripper"))
+            params = GeneratorParams.from_config(raw.get("grasp_tables"))
+        except ValueError as error:
+            raise ModelError(503, f"pose6d_perception.yaml 配置无效：{error}") from error
+        try:
+            mesh = load_obj(path)
+            context = prepare(mesh.vertices * scale, mesh.faces, gripper, params)
+        except ValueError as error:
+            raise ModelError(400, f"网格不可用：{error}") from error
+        self._manual_cache = (key, context)
+        return context
+
+    @staticmethod
+    def _grasp_json(grasp) -> dict:
+        return {"T_O_G": grasp.T_O_G.tolist(), "width_m": grasp.width_m, "pad_offset_m": grasp.pad_offset_m,
+                "feasible": grasp.feasible, "reason": grasp.reason,
+                "reason_text": REASON_TEXT.get(grasp.reason, grasp.reason),
+                "angle_deg": grasp.angle_deg, "shift_m": grasp.shift_m}
+
+    def _annotate(self, object_id: str, body):
+        if not isinstance(body, dict):
+            raise ModelError(400, "请求体必须是 JSON 对象")
+        try:
+            p, q, approach = vector3(body.get("p"), "p"), vector3(body.get("q"), "q"), vector3(body.get("approach"), "approach")
+            primary, neighbours = annotate(self._manual_context(object_id), p, q, approach)
+        except AnnotationError as error:
+            raise ModelError(400, str(error)) from error
+        return (p, q, approach), primary, neighbours
+
+    @staticmethod
+    def _edits(directory: Path, read):
+        try:
+            return read(directory)
+        except (OSError, ValueError) as error:
+            raise ModelError(400, f"人工编辑文件不可用：{error}") from error
+
+    def _check_idle(self, object_id: str) -> None:
+        """Call with self._lock held."""
+        if self._process is not None and self._process.poll() is None and self._process_id == object_id:
+            raise ModelError(409, "抓取表生成中，完成后再修改")
+
+    def _rebuild(self, object_id: str, directory: Path) -> dict:
+        """Call with self._lock held."""
+        if self.config_file is None:
+            raise ModelError(503, "pose6d 配置文件未设置")
+        try:
+            self._ensure_model_json(object_id, directory)
+            return rebuild_draft(directory, self.config_file)
+        except (OSError, ValueError) as error:
+            raise ModelError(400, f"重建草稿失败：{error}") from error
+
+    def manual_preview(self, object_id, body) -> dict:
+        object_id = self._check_id(object_id)
+        _, primary, neighbours = self._annotate(object_id, body)
+        return {"feasible": primary.feasible, "reason": primary.reason,
+                "reason_text": REASON_TEXT.get(primary.reason, primary.reason),
+                "primary": self._grasp_json(primary), "neighbours": [self._grasp_json(g) for g in neighbours]}
+
+    def manual_list(self, object_id) -> dict:
+        object_id = self._check_id(object_id)
+        state = self._edits(self._model_dir(object_id), read_annotations)
+        current = mesh_sha256(self.mesh_path(object_id))
+        return {"annotations": state["annotations"], "stale": _stale(state, "annotations", current)}
+
+    def manual_add(self, object_id, body) -> dict:
+        object_id = self._check_id(object_id)
+        directory = self._model_dir(object_id)
+        (p, q, approach), primary, neighbours = self._annotate(object_id, body)
+        if not primary.feasible:
+            raise ModelError(400, f"该抓取不可行：{REASON_TEXT.get(primary.reason, primary.reason)}")
+        with self._lock:
+            self._check_idle(object_id)
+            current = mesh_sha256(self.mesh_path(object_id))  # under lock: prevent concurrent replace from pinning wrong sha
+            state = self._edits(directory, read_annotations)
+            if _stale(state, "annotations", current):
+                raise ModelError(409, "网格已更换：请先删除旧的人工标注，再添加新的标注")
+            annotation = {"id": new_id("m"), "p": p.tolist(), "q": q.tolist(), "approach": approach.tolist(),
+                          "created_at": _now(), "rows": 2 * (1 + len(neighbours))}
+            sha = state["mesh_sha256"] if state["annotations"] and state["mesh_sha256"] else current
+            write_annotations(directory, state["annotations"] + [annotation], sha)
+            try:
+                counts = self._rebuild(object_id, directory)
+            except ModelError:
+                write_annotations(directory, state["annotations"], state["mesh_sha256"])
+                raise
+            manual_list_result = self.manual_list(object_id)
+        return {"annotation": annotation, **manual_list_result, "counts": counts}
+
+    def manual_delete(self, object_id, annotation_id) -> dict:
+        object_id = self._check_id(object_id)
+        directory = self._model_dir(object_id)
+        with self._lock:
+            self._check_idle(object_id)
+            state = self._edits(directory, read_annotations)
+            kept = [a for a in state["annotations"] if a["id"] != annotation_id]
+            if len(kept) == len(state["annotations"]):
+                raise ModelError(404, f"没有标注 {annotation_id}")
+            write_annotations(directory, kept, state["mesh_sha256"] if kept else None)
+            try:
+                counts = self._rebuild(object_id, directory)
+            except ModelError:
+                write_annotations(directory, state["annotations"], state["mesh_sha256"])
+                raise
+            manual_list_result = self.manual_list(object_id)
+        return {**manual_list_result, "counts": counts}
+
+    def excluded_list(self, object_id) -> dict:
+        object_id = self._check_id(object_id)
+        state = self._edits(self._model_dir(object_id), read_exclusions)
+        current = mesh_sha256(self.mesh_path(object_id))
+        return {"excluded": state["excluded"], "stale": _stale(state, "excluded", current)}
+
+    def exclude(self, object_id, body) -> dict:
+        object_id = self._check_id(object_id)
+        directory = self._model_dir(object_id)
+        indices = body.get("grasp_indices") if isinstance(body, dict) else None
+        if (not isinstance(indices, list) or not 1 <= len(indices) <= MAX_EXCLUDE
+                or any(type(i) is not int for i in indices)):
+            raise ModelError(400, f"grasp_indices 必须是 1–{MAX_EXCLUDE} 个整数")
+        seen_version = body.get("draft_version")
+        if not isinstance(seen_version, str):
+            raise ModelError(400, "缺少 draft_version：请刷新预览后重新选择")
+        with self._lock:
+            self._check_idle(object_id)
+            current = mesh_sha256(self.mesh_path(object_id))  # under lock: prevent concurrent replace from pinning wrong sha
+            try:
+                table = read_table(directory / "draft")
+            except FileNotFoundError as error:
+                raise ModelError(404, "还没有草稿") from error
+            except (OSError, ValueError) as error:
+                raise ModelError(400, f"草稿不可用：{error}") from error
+            if _draft_version(table.meta) != seen_version:
+                raise ModelError(409, "草稿已更新，请刷新预览后重新选择")
+            if any(not 0 <= i < len(table) for i in indices):
+                raise ModelError(400, "grasp_indices 超出草稿范围")
+            state = self._edits(directory, read_exclusions)
+            if _stale(state, "excluded", current):
+                raise ModelError(409, "网格已更换：请先恢复旧的删除记录，再删除新的抓取")
+            existing = state["excluded"]
+            added = []
+            for i in dict.fromkeys(indices):
+                T = table.grasps["T_O_G"][i]
+                if excluded_mask(T[None], existing + added).any():
+                    continue
+                added.append({"id": new_id("x"), **exclusion_record(T), "stage": str(table.grasps["stage"][i]),
+                              "created_at": _now()})
+            sha = state["mesh_sha256"] if existing and state["mesh_sha256"] else current
+            write_exclusions(directory, existing + added, sha if existing + added else None)
+            try:
+                counts = self._rebuild(object_id, directory)
+            except ModelError:
+                write_exclusions(directory, existing, state["mesh_sha256"])
+                raise
+        return {"added": [item["id"] for item in added], "excluded": existing + added, "counts": counts}
+
+    def restore(self, object_id, exclusion_id) -> dict:
+        object_id = self._check_id(object_id)
+        directory = self._model_dir(object_id)
+        with self._lock:
+            self._check_idle(object_id)
+            state = self._edits(directory, read_exclusions)
+            existing = state["excluded"]
+            kept = [item for item in existing if item["id"] != exclusion_id]
+            if len(kept) == len(existing):
+                raise ModelError(404, f"没有删除记录 {exclusion_id}")
+            write_exclusions(directory, kept, state["mesh_sha256"] if kept else None)
+            try:
+                counts = self._rebuild(object_id, directory)
+            except ModelError:
+                write_exclusions(directory, existing, state["mesh_sha256"])
+                raise
+        return {"excluded": kept, "counts": counts}

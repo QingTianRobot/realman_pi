@@ -141,7 +141,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `t_base_object` | `float64[16]` | BASE 系行优先 4×4 变换，单位 m |
 | `prepare_position_m` | `float64[3]` | 准备位 TCP（`tcpgrip`）位置（接触点沿外法向 `prepare_distance_m`） |
 | `prepare_quaternion_wxyz` | `float64[4]` | 准备位 TCP 姿态，WXYZ 顺序 |
-| `prepare_joint_degrees` | `float64[6]` | 准备位关节角（`/solve_ik` 解，种子为采集时关节角） |
+| `prepare_joint_degrees` | `float64[6]` | 准备位关节角（`/solve_ik` 解，种子先用采集时关节角，无解或超限时再试备用种子，见 `ik`） |
 | `grasp_position_m` | `float64[3]` | 抓取位 TCP 位置（接触面以下 `grasp_depth_m`，即两指之间的抓取中心） |
 | `grasp_quaternion_wxyz` | `float64[4]` | 抓取位 TCP 姿态，WXYZ 顺序；TCP +Z 为接近方向，`gripper.closing_axis` 轴为夹爪闭合方向 |
 | `grasp_joint_degrees` | `float64[6]` | 抓取位关节角；`motion_checked` 时为准备位→抓取位直线上逐点种子链 IK 的终点，与准备位同一 IK 分支 |
@@ -282,7 +282,9 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 已启用抓取表的物体从表里直接筛选抓取位（不再逐角度搜索闭合方向），详见 [6D 抓取表](./pose6d-grasp-tables)。接触圆盘是回落路径：抓取表不可用或未启用时才使用。`models:` 注册表中的条目可以在 `:8765/pose6d.html` 上生成并启用抓取表；通过网页上传的物体以 `<POSE6D_MODEL_DIR>/<id>/model.json` 注册，节点启动时自动读取。配置文件条目优先，同 ID 不会被上传目录覆盖。
 
-**`ik`**：`service_timeout_sec`（每次 IK 调用的超时，同时受 goal 剩余时间限制）、`joint_limits_degrees`（逐关节角度范围：`/solve_ik` 返回的解超出范围即判为不可达并淘汰该候选；不用于生成种子，种子始终是采集时的关节角）。
+**`ik`**：`service_timeout_sec`（每次 IK 调用的超时，同时受 goal 剩余时间限制）、`joint_limits_degrees`（逐关节角度范围：`/solve_ik` 返回的解超出范围即判为不可达）。
+
+**IK 备用种子**：睿尔曼 SDK 的 IK 是局部求解，从一个种子出发只会收敛到附近的分支；目标其实能以另一种臂形、在关节范围内到达时，它也可能报无解或给出超限解。抓取表的抓取位和准备位 IK 先用采集时关节角做种子，无解或超限时再依次试 4 个备用种子：J1 转向目标（RM65 的 J1 = 0 指向基座 −x，所以 J1 = atan2(y, x) + 180°），其余关节同采集位；J1 转向目标加带面上真实抓取用过的臂形（J2–J5 = 55°、115°、0°、10°）；同一臂形的腕部翻转；采集位只把 J6 转半圈。所有在关节范围内的解里取加权关节行程（`joint_travel_weights`）最小的。服务不可用时立即停止，不再试其他种子。2026-12-10 SJD r 臂一堆插头的场景回放中，一个插头不碰邻居的 14 个抓取，多种子离线 IK 在关节范围内解出 13 个，而现场单种子在前几个就报准备位 IK 无解。运动路径检查（过渡位和直线接近链）不用备用种子：它逐点用上一点的解做种子，靠这个判断是否换了 IK 分支。
 
 **`debug`**：识别记录。`enabled`（默认开）时每次 goal 结束都写一份记录；`output_subdirectory`（默认 `pose6d`，位于 `$REALMAN_LOG_ROOT` 下）；`keep_runs`（只保留最近多少次，默认 50）。
 
@@ -356,4 +358,4 @@ ros2 action send_goal /pose6d_perception/detect_grasp_target \
 - **碰撞检查覆盖范围有限**：夹爪接近通道只看接触点外法向 10–100 mm、直径为张开夹爪跨度的深度通道，基于采集帧点云；手指在接触面以下、物体两侧的空间和整臂运动路径都不检查。
 - **闭合方向只看网格几何**：取指深范围内跨度最小的方向，不考虑摩擦、重心和抓取稳定性；需要特定抓法的物体以后应改用专门的夹爪抓取标注。
 - **识别成功不保证位姿准确**：WAPR 估计有误差，物体反光或遮挡时误差更大；识别通过只代表流程完整，不代表可以直接执行抓取。
-- **IK 耗时未实测**：逐候选串行调用 `/<arm>/solve_ik`，候选数多时可能接近 `timeout_sec`；若实测超出可接受范围，可考虑在驱动里加批量 IK 服务。
+- **IK 耗时**：逐候选串行调用 `/<arm>/solve_ik`；单种子无解时每个位姿最多再调 4 次，`table_check_limit` 为 60 时最坏约 600 次调用。候选数多时可能接近 `timeout_sec`；若实测超出可接受范围，可考虑在驱动里加批量 IK 服务。

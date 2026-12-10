@@ -121,7 +121,7 @@ def test_check_limit_bounds_the_ik_calls_and_a_summary_row_explains(tmp_path):
     grasp_table = table(tmp_path, [top()] * 5, widths=[.02] * 5, scores=[.9, .8, .7, .6, .5], entry=[.01] * 5)
     ik = CountingIk((False, 1, [], "no solution"))
     candidates, rejected, stats = screen(grasp_table, ik, check_limit=2)
-    assert candidates == [] and ik.calls == 2
+    assert candidates == [] and ik.calls == 2 * 5     # per grasp: the capture seed + 4 fallback seeds
     assert [r["reason"] for r in rejected] == ["GRASP_IK_UNREACHABLE", "GRASP_IK_UNREACHABLE", "TABLE_FILTERED"]
     assert rejected[-1]["grasps_total"] == 5 and rejected[-1]["checked"] == 2
 

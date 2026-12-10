@@ -37,7 +37,7 @@ def _back(distance):
 
 def _solve(ik_port, T_base_camera, T_camera_tcp, T_flange_tcp, q_ref, minimum, maximum, weights):
     return ik_port.solve_preferred(T_base_camera, T_camera_tcp, T_flange_tcp, q_ref.tolist(), minimum.tolist(),
-                                   maximum.tolist(), weights.tolist())
+                                   maximum.tolist(), weights.tolist(), retry_seeds=True)
 
 
 def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, collision_config, ik_port,

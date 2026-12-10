@@ -218,7 +218,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 
 ### IK 检查（Top-N）
 
-通过廉价过滤的候选先按 **10° 仰角分档**（`tilt_bin = floor(tilt_deg / 10)`）升序排列，同档内按得分降序，取前 `table_check_limit`（默认 20）个进行完整检查。对每个候选依次执行：
+通过廉价过滤的候选先按 **10° 仰角分档**（`tilt_bin = floor(tilt_deg / 10)`）升序排列，同档内按得分降序，取前 `table_check_limit`（配置 60，代码默认 20）个进行完整检查。对每个候选依次执行：
 
 1. **夹爪扫掠**：指/掌/腕盒沿接近通道拉长后对深度图做射线检测（见 `## 堆叠场景`）
 2. **料箱墙壁碰撞**（若在配置中启用了 `bin:` 节）
@@ -332,7 +332,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 4. 按部件（`finger` / `palm` / `wrist`）分别对命中像素做 8 连通聚类；最大簇 ≥ `minimum_cluster_pixels` 时判为碰撞，`part` 取最大簇所在的部件。
 5. 没有碰撞时检查可观测性：观测区域内有有效深度或属于目标自身的像素比例须 ≥ `minimum_observed_fraction`，否则拒绝为 `DEPTH_MISSING_OR_OCCLUDED`。`observed_tip_length_m` > 0 时观测区域只是手指盒靠指尖的这一段（配置 0.05 m）；为 0 时是整个手指和掌部扫掠区。腕部不参与这一比例。只看指尖是因为掌部一路拉回准备位，在深色传送带上大片落在没有深度的区域（SJD 实测只有 36–41% 有深度），而插头附近 10 px 内深度缺失不到 1%。
 
-带面检查不在这里，而在初筛阶段（和下压角、准备位工作区一起）：配置了 `support_clearance_m`（> 0）且这一帧拟合出了带面平面（见下文「带面平面」）时，抓取位姿下任一指尖角点高出平面不到 `support_clearance_m`，计为 `GRASP_PATH_COLLISION:support`（提示「夹爪指尖碰带面」）。它只算几个角点，不碰像素，所以放在初筛：SJD 实测排在最前面的 66–140 个抓取都是指尖压进带面的，放在逐个检查里会把 `table_check_limit`（20）的名额全部用掉。`check_sweep` 仍接受 `support_plane` 参数，单独调用时同样会判 `support` 碰撞。
+带面检查不在这里，而在初筛阶段（和下压角、准备位工作区一起）：配置了 `support_clearance_m`（> 0）且这一帧拟合出了带面平面（见下文「带面平面」）时，抓取位姿下任一指尖角点高出平面不到 `support_clearance_m`，计为 `GRASP_PATH_COLLISION:support`（提示「夹爪指尖碰带面」）。它只算几个角点，不碰像素，所以放在初筛：SJD 实测排在最前面的 66–140 个抓取都是指尖压进带面的，放在逐个检查里会把 `table_check_limit` 的名额全部用掉。2026-12-10 SJD r 臂一堆 5 个插头的场景中，一个插头初筛后有 36 个抓取、14 个不碰邻居，但前 20 个里只有 6 个，所以上限从 20 提到 60。`check_sweep` 仍接受 `support_plane` 参数，单独调用时同样会判 `support` 碰撞。
 
 | 配置键 | 位置 | 说明 |
 |--------|------|------|

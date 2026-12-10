@@ -159,7 +159,9 @@ gripper:
 # object's table is enabled. Generator keys (n_samples ... seed) take effect at the next generation; detection
 # reads table_check_limit at node start.
 grasp_tables:
-  table_check_limit: 20        # grasps per instance that go through gripper sweep against depth, bin walls and IK, ordered by 10° tilt bin then score
+  # 60 since 2026-12-10: in a pile of 5 plugs on SJD (r) one plug had 36 grasps past the cheap filter and 14 clear of
+  # its neighbours, but only 6 of those were in the first 20.
+  table_check_limit: 60        # grasps per instance that go through gripper sweep against depth, bin walls and IK, ordered by 10° tilt bin then score
   # Contact positions along the 60 mm pad, measured from the pad centre toward the fingertip. Each grasp
   # pose is checked at every offset; offsets > 0 keep the fingertips off the bin floor (score x 0.9, x 0.8,
   # x 0.75). 25 mm leaves the contact 5 mm from the tip: a flat plug on the belt (~16 mm tall) needs it.

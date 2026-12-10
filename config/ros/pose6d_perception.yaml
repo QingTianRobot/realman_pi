@@ -150,7 +150,7 @@ gripper:
   finger_thickness_m: 0.012
   clearance_m: 0.005                   # per side, added to the object width before comparing
   closing_axis: y                      # TCP axis the jaws close along: x or y
-  # Parts behind the flange in the TCP frame (tcpgrip: 0.212 m in front of the flange on l, 0.25 m on m/r). Conservative
+  # Parts behind the flange in the TCP frame (tcpgrip: 0.212 m in front of the flange on l and r, 0.25 m on m). Conservative
   # estimate covering RM65 link 6 and the wrist camera bracket on either side; re-measure on the robot.
   wrist_boxes:
     - {name: wrist, center_m: [0.0, 0.0, -0.28], size_m: [0.17, 0.17, 0.08]}
@@ -179,7 +179,7 @@ grasp_tables:
 # Target geometry handed to the screening functions (their motion_config).
 grasp_target:
   # Must be the controller's active tool for /solve_ik. tcpgrip is every arm's default tool: flange +Z
-  # (0.212 m on l, 0.25 m on m/r), identity rotation (config/ros/realman_coordinates.yaml).
+  # (0.212 m on l and r, 0.25 m on m), identity rotation (config/ros/realman_coordinates.yaml).
   tool_name: tcpgrip
   T_grasp_tcp:
     xyz_m: [0, 0, 0]                   # the controller TCP is the grasp centre between the pads

@@ -88,7 +88,7 @@ git update-index --skip-worktree config/ros/camera_extrinsics.yaml
 
 ### 夹爪工具坐标系 `tcpgrip`
 
-所有抓取任务默认使用 `tcpgrip`：**法兰（睿尔曼"末端位姿"所指的末端法兰中心）沿 +Z 平移，姿态与法兰相同**（`quaternion_wxyz: [1, 0, 0, 0]`）。`l` 臂为 0.212 m，即夹爪指垫中心：14 mm 安装偏移加上 AG2F90-C URDF 中指垫中心的 198 mm（指垫 168–228 mm，指尖在法兰 +0.242 m）。`m`、`r` 仍是 0.25 m，这个值已经超过指尖。pose6d 把 TCP 当作指垫中心，2026-12-09 第一次真机抓取时 `l` 还是 0.25 m，夹爪在插头上方约 38 mm 处合拢，抓空。它是 `l` / `m` / `r` 三条臂在 `config/ros/realman_coordinates.yaml` 中的 `default_tool`，驱动启动时把它写入并切换到控制器（对应睿尔曼 `rm_set_manual_tool_frame(rm_frame_t)` / `rm_change_tool_frame`；控制器坐标系名最多 9 个可用字符）。负载与质心是夹爪本身的物理量，不随 TCP 改变。
+所有抓取任务默认使用 `tcpgrip`：**法兰（睿尔曼"末端位姿"所指的末端法兰中心）沿 +Z 平移，姿态与法兰相同**（`quaternion_wxyz: [1, 0, 0, 0]`）。`l` 臂为 0.212 m，即夹爪指垫中心：14 mm 安装偏移加上 AG2F90-C URDF 中指垫中心的 198 mm（指垫 168–228 mm，指尖在法兰 +0.242 m）。`r` 自 2026-12-10 起也用 0.212 m（同一型号夹爪）；`m` 仍是 0.25 m，这个值已经超过指尖。pose6d 把 TCP 当作指垫中心，2026-12-09 第一次真机抓取时 `l` 还是 0.25 m，夹爪在插头上方约 38 mm 处合拢，抓空。它是 `l` / `m` / `r` 三条臂在 `config/ros/realman_coordinates.yaml` 中的 `default_tool`，驱动启动时把它写入并切换到控制器（对应睿尔曼 `rm_set_manual_tool_frame(rm_frame_t)` / `rm_change_tool_frame`；控制器坐标系名最多 9 个可用字符）。负载与质心是夹爪本身的物理量，不随 TCP 改变。
 
 改动影响：`tcpgrip` 由 0.12 m 改为 0.25 m 后，所有以工具坐标系表达的运动都以新 TCP 为准——Pika 速度遥操作的旋转中心外移 13 cm、`get_current_pose` / 录制导出的末端位姿与此前数据相差 13 cm、BT 中的笛卡尔目标需按新 TCP 理解。
 
@@ -211,7 +211,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 ### XML 示例
 
-> **警告：只有 `l` 臂在真机上抓成功过一次（2026-12-09 SJD，手动按过渡位 → 准备位 → 直线下到抓取位执行）。** `m`/`r` 的 TCP 长度（仍是 0.25 m）和夹爪几何还没核对；行为树里还没有 MoveL 叶子，下面的示例只说明端口如何连接，不要直接用于运动。
+> **警告：只有 `l` 臂在真机上抓成功过一次（2026-12-09 SJD，手动按过渡位 → 准备位 → 直线下到抓取位执行）。** `m` 的 TCP 长度（仍是 0.25 m）和夹爪几何还没核对，`r` 已改为 0.212 m 但还没实抓过；行为树里还没有 MoveL 叶子，下面的示例只说明端口如何连接，不要直接用于运动。
 >
 > 另外，示例在 `dry_run=true` 下会失败：`DetectPose6dTarget` 演练时只把输出写成空串，`MoveJ` 无法解析空的 `joint_degrees`，于是返回 FAILURE。演练只能单独运行识别叶子。
 

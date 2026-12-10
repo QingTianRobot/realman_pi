@@ -26,7 +26,7 @@ def test_manifest_reuses_layout_frames_motion_and_urdf_limits():
     assert left["transform"]["x"] == -1.0
     assert left["frames"]["tool"]["name"] == "tcpgrip"
     assert left["frames"]["tool"]["xyz_m"] == [0.0, 0.0, 0.212]   # l tcpgrip = gripper pad centre
-    assert manifest["robots"][2]["frames"]["tool"]["xyz_m"] == [0.0, 0.0, 0.25]
+    assert manifest["robots"][2]["frames"]["tool"]["xyz_m"] == [0.0, 0.0, 0.212]   # r: same pad centre
     assert left["frames"]["tool"]["quaternion_wxyz"] == [1.0, 0.0, 0.0, 0.0]
     assert left["motion"]["velocity_control_period_ms"] == 10
     assert left["joints"][0]["lower_rad"] == pytest.approx(-3.106)

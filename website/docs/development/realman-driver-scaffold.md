@@ -203,7 +203,7 @@ ros2 action send_goal /l/execute_motion realman_msgs/action/ExecuteMotion \
 
 ## 坐标系与 motion gate
 
-`config/ros/realman_coordinates.yaml` 是工具和工作坐标的权威期望状态。每个工具包含控制器名、namespaced ROS frame、位置（m）、`quaternion_wxyz`、负载（kg）和质心（m）；工作坐标包含控制器名、ROS frame、位置和四元数。默认三臂工具为 `tcpgrip`（夹爪指垫中心，姿态同法兰；所有抓取任务默认用它。`l` 为法兰 +Z 0.212 m，`m`/`r` 仍为 0.25 m），工作坐标为 `cell`。
+`config/ros/realman_coordinates.yaml` 是工具和工作坐标的权威期望状态。每个工具包含控制器名、namespaced ROS frame、位置（m）、`quaternion_wxyz`、负载（kg）和质心（m）；工作坐标包含控制器名、ROS frame、位置和四元数。默认三臂工具为 `tcpgrip`（夹爪指垫中心，姿态同法兰；所有抓取任务默认用它。`l`、`r` 为法兰 +Z 0.212 m，`m` 仍为 0.25 m），工作坐标为 `cell`。
 
 RealMan RM65 控制器的 `rm_get_current_tool_frame()` 回读中，`rm_frame_t.x/y/z` 质心字段使用毫米；驱动适配器在 SDK 边界将其转换为米后再交给坐标管理器。工具配置、`rm_set_manual_tool_frame()`/`rm_update_tool_frame()` 写入以及项目内部接口统一使用米。不要为了适配该回读值把 `config/ros/realman_coordinates.yaml` 中的质心改成毫米。
 

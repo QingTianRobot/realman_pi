@@ -122,8 +122,9 @@ def validate_grasp_tables_config(section) -> dict:
     limit = section.get("table_check_limit", 20)
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError("grasp_tables.table_check_limit must be an integer from 1 through 200")
-    GeneratorParams.from_config(section)      # raises "grasp_tables.<key> ..." for bad generator keys
-    return {"table_check_limit": limit}
+    params = GeneratorParams.from_config(section)      # raises "grasp_tables.<key> ..." for bad generator keys
+    # min_width_m also filters at detection, so tables generated with a smaller minimum obey a raised one.
+    return {"table_check_limit": limit, "min_width_m": params.min_width_m}
 
 
 def _uploaded_models(model_root: Path, configured_ids) -> dict:

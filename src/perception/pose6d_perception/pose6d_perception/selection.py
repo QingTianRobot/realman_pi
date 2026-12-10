@@ -129,7 +129,7 @@ def batch_rejection_summary(results):
             elif reason_code == "PREPARE_IK_UNREACHABLE":
                 reason = "准备位 IK 无解"
             elif reason_code == "TABLE_FILTERED":
-                texts = {"WIDTH_EXCEEDS_GRIPPER": "宽度超限", "DOWN_ANGLE_EXCEEDED": "下压角超限",
+                texts = {"WIDTH_EXCEEDS_GRIPPER": "宽度超限", "WIDTH_BELOW_MINIMUM": "宽度过窄", "DOWN_ANGLE_EXCEEDED": "下压角超限",
                          "PREPARE_WORKSPACE_INVALID": "准备位越界", "DEPTH_MISSING_OR_OCCLUDED": "深度缺失",
                          "GRASP_IK_UNREACHABLE": "抓取位 IK 无解", "PREPARE_IK_UNREACHABLE": "准备位 IK 无解",
                          "GRASP_CHECK_UNAVAILABLE": "检查不可用"}

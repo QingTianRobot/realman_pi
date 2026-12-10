@@ -158,7 +158,8 @@ def _screen_table_instance(item, obs, table, settings, ik_port, model, planner=N
         check_limit=settings.grasp_tables["table_check_limit"], base_frame=settings.profile["base_frame"],
         self_mask=self_pixels(depth, rendered, mask, clutter, K=obs["K"], support_plane=plane, others=others),
         bin_config=settings.profile.get("bin"),
-        support_plane=plane if clutter["support_clearance_m"] > 0 else None, motion_planner=planner)
+        support_plane=plane if clutter["support_clearance_m"] > 0 else None, motion_planner=planner,
+        min_width=settings.grasp_tables.get("min_width_m", 0.0))
     stats["covered"] = covered
     stats["support_plane"] = plane
     top = object_top_z(samples, base_camera @ camera_object)

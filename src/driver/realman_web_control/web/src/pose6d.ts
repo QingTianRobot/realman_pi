@@ -337,7 +337,7 @@ const GRASP_REASON_TEXT: Record<string, string> = {
   NO_ROLL_WITH_GRASP_AND_PREPARE_IK: "IK 不可达", GRASP_CHECK_UNAVAILABLE: "IK 检查失败", OBJECT_WIDER_THAN_GRIPPER: "物体过宽",
   JAW_AXIS_UNAVAILABLE: "夹爪方向不可用", INVALID_CONTACT_OR_PREPARE_POSE: "接触位无效", ANNOTATION_DEPRECATED: "标注已停用",
   GRASP_IK_UNREACHABLE: "抓取位 IK 无解", PREPARE_IK_UNREACHABLE: "准备位 IK 无解",
-  WIDTH_EXCEEDS_GRIPPER: "宽度超夹爪开口", TABLE_FILTERED: "抓取表预筛选淘汰",
+  WIDTH_EXCEEDS_GRIPPER: "宽度超夹爪开口", WIDTH_BELOW_MINIMUM: "宽度小于最小夹持宽度", TABLE_FILTERED: "抓取表预筛选淘汰",
   DEPTH_MISSING_OR_OCCLUDED: "深度缺失或遮挡", BIN_COLLISION: "料箱碰撞", OBJECT_COVERED: "物体被压住", POSE_OUTSIDE_IMAGE: "位姿不在图像内",
   // motion_plan (pose6d_perception/motion_plan.py); texts as MOTION_TEXTS in selection.py.
   ARM_PATH_COLLISION: "路径碰到其他机械臂", APPROACH_IK_UNREACHABLE: "直线接近路径 IK 无解",

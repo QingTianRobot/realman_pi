@@ -137,12 +137,12 @@ vendored 加载器位于 `src/perception/pose6d_grasp_tables/pose6d_grasp_tables
 
 从每个样本 p（法向 n）沿 −n 射出光线（向量化 Möller–Trumbore 分块计算），取第一个在 0.5 mm 以外的交点 q（法向 n_q）。保留条件：
 
-- 宽度 `width = |q − p|` 在 [`min_width_m` 0.002, `max_opening_m − 2·clearance_m`]
+- 宽度 `width = |q − p|` 在 [`min_width_m`, `max_opening_m − 2·clearance_m`]
 - 两端法向均在摩擦锥内：`min(n·y, −n_q·y) ≥ cos(atan μ)` 其中 `μ = friction_mu`（默认 0.5）
 
 | 配置键 | 默认值 | 说明 |
 |--------|--------|------|
-| `min_width_m` | 0.002 | 最小夹持宽度（m） |
+| `min_width_m` | 0.002（配置 0.008） | 最小夹持宽度（m）。识别时也按它过滤，所以之前生成的表同样生效。2026-12-10 起配置为 8 mm：插头表里有夹 4 mm 插脚的抓取，`r` 的一次识别选中了离插脚末端 2 mm 的位置 |
 | `friction_mu` | 0.5 | 摩擦系数（用于摩擦锥判断） |
 
 配对后以摩擦裕量降序做 NMS（距离 2 mm、角度 10°），保留最多 `max_pairs`（默认 800）个配对。
@@ -212,7 +212,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 
 对 `closure_ok = True` 的抓取按得分降序依次判断：
 
-1. **宽度**：`contact_width_m ≤ max_opening_m − 2·clearance_m`，否则 `WIDTH_EXCEEDS_GRIPPER`
+1. **宽度**：`contact_width_m ≤ max_opening_m − 2·clearance_m`，否则 `WIDTH_EXCEEDS_GRIPPER`；`contact_width_m ≥ min_width_m`，否则 `WIDTH_BELOW_MINIMUM`
 2. **下压角**：准备位接近方向与重力方向夹角 ≤ `grasp_selection.maximum_down_angle_deg`，否则 `DOWN_ANGLE_EXCEEDED`
 3. **工作区**：准备位 TCP 和张开的夹爪本体须在该臂的 `workspace_m` 内，否则 `PREPARE_WORKSPACE_INVALID`
 
@@ -295,6 +295,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 | `GRASP_TABLE_FAILED` | 配置了 `bin:` 时抓取表无法载入或筛选时抛出异常（不回落到圆盘） | 抓取表不可用或筛选出错（`<原因>`），已配置料箱，不回退到接触圆盘 |
 | `TABLE_FILTERED` | 表载入正常但全部抓取被廉价过滤或 IK 淘汰 | （含各拒绝计数） |
 | `WIDTH_EXCEEDS_GRIPPER` | 廉价过滤：宽度超出夹爪 | — |
+| `WIDTH_BELOW_MINIMUM` | 廉价过滤：宽度小于 `min_width_m`（如插脚） | — |
 | `DOWN_ANGLE_EXCEEDED` | 廉价过滤：下压角超限 | — |
 | `PREPARE_WORKSPACE_INVALID` | 廉价过滤：准备位在工作区外 | — |
 | `GRASP_IK_UNREACHABLE` | IK 检查：抓取位不可达 | — |

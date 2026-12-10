@@ -42,7 +42,8 @@ def _solve(ik_port, T_base_camera, T_camera_tcp, T_flange_tcp, q_ref, minimum, m
 
 def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, collision_config, ik_port,
                         T_flange_tcp, joint_reference_degrees, joint_limits_degrees, selection_config, check_limit,
-                        base_frame="base", self_mask=None, bin_config=None, support_plane=None, motion_planner=None):
+                        base_frame="base", self_mask=None, bin_config=None, support_plane=None, motion_planner=None,
+                        min_width=0.0):
     selection = validate_grasp_selection_config(selection_config)
     gripper = validate_gripper_config(gripper)
     # Grasp tables assume +y is the closing axis.  Any other configuration means the table was generated
@@ -75,6 +76,9 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
         width = float(grasps["contact_width_m"][index])
         if not np.isfinite(width) or width <= 0 or width > max_width:
             _count(stats, "WIDTH_EXCEEDS_GRIPPER")
+            continue
+        if width < min_width:                       # pins and thin ribs: tables made before min_width_m was raised
+            _count(stats, "WIDTH_BELOW_MINIMUM")
             continue
         offset = float(grasps["pad_offset_m"][index])
         entry_depth = float(grasps["entry_depth_m"][index])

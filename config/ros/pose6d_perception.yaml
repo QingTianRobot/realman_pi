@@ -173,7 +173,9 @@ grasp_tables:
   n_dense: 30000               # surface samples for the gripper collision check
   max_pairs: 800               # contact pairs kept after de-duplication (x approach_steps x 2 rolls)
   approach_steps: 12           # approach directions around each closing axis (30 deg apart)
-  min_width_m: 0.002
+  # Narrowest contact width kept, by the generator and again at detection (so older tables obey it too). 8 mm since
+  # 2026-12-10: the eu_plug table also grips the 4 mm pins, and a detection on SJD r picked a pin 2 mm from its tip.
+  min_width_m: 0.008
   friction_mu: 0.5
   max_grasps: 500              # passing grasps kept after NMS
   max_rejected: 1000           # rejected grasps kept for the preview

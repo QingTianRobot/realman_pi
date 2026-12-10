@@ -69,13 +69,13 @@ class CountingIk:
         return self.answer
 
 
-def screen(grasp_table, ik, check_limit=20, scene_=None, bin_config=None):
+def screen(grasp_table, ik, check_limit=20, scene_=None, bin_config=None, min_width=0.0):
     observation, own = scene_ or scene()
     return screen_table_grasps(
         observation, CAMERA_OBJECT, grasp_table, motion_config=MOTION, gripper=GRIPPER, collision_config=COLLISION,
         ik_port=ik.port, T_flange_tcp=np.eye(4), joint_reference_degrees=[0] * 6,
         joint_limits_degrees=([-178.] * 6, [178.] * 6), selection_config=validate_grasp_selection_config({}),
-        check_limit=check_limit, base_frame="r/base_link", self_mask=own, bin_config=bin_config)
+        check_limit=check_limit, base_frame="r/base_link", self_mask=own, bin_config=bin_config, min_width=min_width)
 
 
 def test_cheap_filters_count_their_reasons_and_the_good_grasp_passes(tmp_path):
@@ -86,6 +86,13 @@ def test_cheap_filters_count_their_reasons_and_the_good_grasp_passes(tmp_path):
     assert stats["rejected_by"] == {"WIDTH_EXCEEDS_GRIPPER": 1, "DOWN_ANGLE_EXCEEDED": 1}
     assert [c["grasp_id"] for c in candidates] == ["t2"] and rejected == []
     assert stats["checked"][0]["status"] == "candidate"
+
+
+def test_grasps_narrower_than_the_minimum_width_are_dropped(tmp_path):
+    grasp_table = table(tmp_path, [top(), top()], widths=[.004, .02], scores=[.9, .8], entry=[.01, .01])
+    candidates, _, stats = screen(grasp_table, CountingIk(), min_width=.008)
+    assert stats["rejected_by"] == {"WIDTH_BELOW_MINIMUM": 1}
+    assert [c["grasp_id"] for c in candidates] == ["t1"]
 
 
 def test_frames_follow_the_table_pose_and_entry_depth(tmp_path):

@@ -355,7 +355,7 @@ class RecordingRecorderNode(Node):
 
         ROS 2 Humble does not hand the service callback its caller, so the request log names
         every node that could have sent it; a one-shot ``ros2 service call`` shows up as
-        ``/_ros2cli_<pid>``.
+        ``/_ros2cli_requester_realman_recording_msgs_ManageRecording``.
         """
         service_name = self._upstream_service.srv_name
         if not service_name.startswith("/"):

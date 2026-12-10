@@ -113,7 +113,15 @@
     # at its requested wall-time before it opens any durable writer.
     preflight_valid_sec: 10.0
     # PREPARE rejects capture before a session exists when free storage is below this.
-    min_free_space_bytes: 5000000000
+    # 20 GB leaves room for the 10 GB stop floor below plus the pose6d/WAPR caches that
+    # broke when the disk filled on 2026-12-09.
+    min_free_space_bytes: 20000000000
+    # Runaway guards: three duration_sec=0 sessions in a row (2026-12-08..10) ran 16 h /
+    # 1 day / 5 h and filled the disk (~18 GB per hour with cameras). Every session now
+    # ends after max_session_sec, and a running session stops when free space drops
+    # below stop_free_space_bytes (keep it below min_free_space_bytes). 0 disables either.
+    max_session_sec: 1800
+    stop_free_space_bytes: 10000000000
 
 /recording_web_bridge:
   ros__parameters:

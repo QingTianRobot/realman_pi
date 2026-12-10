@@ -142,7 +142,7 @@ LeRobot v3 的每个向量 feature 都在 `features.<key>.names` 中声明分量
 | 命令 | 所需字段 | 行为 |
 | --- | --- | --- |
 | `PREPARE` | 可选 `record_cameras`（默认应为 `true`） | 只返回所有设备预检诊断，不创建 session；供上游在 START 前展示/诊断。 |
-| `START` | `profile`，可选 `task`、`duration_sec`、`record_cameras`、`start_at_walltime_ns` | 服务端始终自行执行与本次请求相符的预检；独立 `PREPARE` 不是强制前置。零时间戳立即开始，非零时间戳预约到 ROS 2 `SYSTEM_TIME`，届时自动重新预检。 |
+| `START` | `profile`，可选 `task`、`duration_sec`、`record_cameras`、`start_at_walltime_ns` | 服务端始终自行执行与本次请求相符的预检；独立 `PREPARE` 不是强制前置。零时间戳立即开始，非零时间戳预约到 ROS 2 `SYSTEM_TIME`，届时自动重新预检。`duration_sec=0` 表示录到 STOP，但仍受 `max_session_sec` 上限约束（见下文“防止录制失控”）。 |
 | `STOP` | 无 | 停止当前原始录制并收尾 MCAP。 |
 | `ADOPT` | `session_id` | 仅接受 `READY` 且无 MCAP 写错误的 session；立刻返回，并异步请求 LeRobot 转换。导出器完成前，该任务会明确记录失败而非伪造数据集。 |
 | `DISCARD` | `session_id` | 标记 session 为 `DISCARDED`，禁止导出；原始文件保留用于审计和人工复核。 |
@@ -154,6 +154,16 @@ Service 的采用返回表示“导出任务已接受”，不是“数据集已
 相机 JPEG 有界队列的 `dropped` 是可审计的质量指标，不会阻塞采集；但 JPEG 编码或文件写入的 `errors` 是 durability failure。任一路出现该错误，STOP 会将 session 标记为 `FAILED`，因而不能 ADOPT/export。
 
 session manifest、相机 `media-index.json` 和 LeRobot `lerobot-v3.json` receipt 都采用原子 JSON 替换；掉电或进程中断不会留下被回放器当作有效结果的截断 JSON。
+
+### 防止录制失控
+
+2026-12-08 到 12-10 连续三个 `duration_sec=0` 的会话没人停，分别录了约 16 小时、1 天、5 小时，带相机时每小时约 18 GB，三次都把 SJDrealman 的硬盘写满。发起方没能查到，因为 recorder 当时不记录请求。现在有三道保护：
+
+- **请求日志**：`/recording/manage` 的每个命令都以 INFO 写一行 `recording service <命令> ... clients=[...]`。START/PREPARE 带上 `profile`、`task`、`duration_sec`（0 标注 `unlimited`）、`record_cameras` 和预约时间；`clients` 列出当时持有该服务客户端的节点。Humble 的服务回调拿不到调用方，所以这里列的是“可能的调用方”：常驻的 `/recording_web_bridge`、`/pika_episode_trigger`，以及一次性命令行调用的 `/_ros2cli_<pid>`。会话开始和停止也各写一行，停止那行带原因（`upstream stopped recording`、`countdown elapsed`、`max_session_sec (1800 s) reached` 或磁盘不足）。
+- **最长时长 `max_session_sec`**（仓库配置 1800 s）：所有会话，包括 `duration_sec=0` 和策略尝试自动录制，都在这个时间后自动停止，停止后是正常的 `READY`。设为 0 关闭。
+- **磁盘下限 `stop_free_space_bytes`**（仓库配置 10 GB）：录制中每 5 s 检查一次 `recording_root` 所在磁盘的剩余空间，低于下限就停止会话并记 WARN。它必须小于开始录制的预检门限 `min_free_space_bytes`（仓库配置 20 GB），否则刚通过预检的会话会在第一次检查时就被停掉，节点启动时会对此告警。设为 0 关闭。
+
+排查谁开始了录制：在录制容器里看 `docker logs realman_pi-realman_recording-1 | grep "recording service START"`。
 
 `/recording/status` (`RecordingStatus`) 是网页状态的唯一权威来源。倒计时由 recorder 的单调时钟计算，浏览器仅显示它，不能用前端定时器决定结束录制。
 
@@ -189,6 +199,7 @@ session manifest、相机 `media-index.json` 和 LeRobot `lerobot-v3.json` recei
 - `camera_ids` 和 `camera_image_topics` 必须一一对应；后者必须是 `sensor_msgs/msg/Image` 的绝对 topic 名称；
 - `web_state_hz` 是网页快照上限，不是采样或图像帧率。
 - `preflight_max_age_sec`、`preflight_valid_sec` 和 `min_free_space_bytes` 是开始录制前的硬性预检阈值；
+- `max_session_sec` 和 `stop_free_space_bytes` 是录制中的失控保护（见“防止录制失控”），0 关闭；
 - `cartesian_command_frames` 必须与上游 `TwistStamped.header.frame_id` 一致；当前三臂控制器使用
   `l/m/r/work/cell`，若控制器切换 base/tool frame，必须同步修改配置，导出器会拒绝混用；
 - `gripper_limits_topics` 提供 `夹爪状态` 开合度所用的实时开/闭位，留空（`[""]`）时网页只显示原始位置；

@@ -31,7 +31,7 @@ def model(tmp_path, size_mm, object_id="box"):
 
 def test_repo_config_has_grasp_tables():
     section = yaml.safe_load(REPO_YAML.read_text(encoding="utf-8"))["grasp_tables"]
-    assert section["table_check_limit"] == 20 and section["friction_mu"] == 0.5
+    assert section["table_check_limit"] == 60 and section["friction_mu"] == 0.5
 
 
 def test_job_writes_a_draft_and_finishes_done(tmp_path):

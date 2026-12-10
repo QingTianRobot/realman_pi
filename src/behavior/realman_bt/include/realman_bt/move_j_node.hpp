@@ -48,7 +48,8 @@ using MoveJCancellationDrainSink =
 inline constexpr char kMoveJCancellationDrainSinkBlackboardKey[] =
     "__realman_bt_movej_cancellation_drain_sink__";
 
-class MoveJNode final : public bt_core::ActionNode {
+// MoveJ to six joint angles. MoveLNode (move_l_node.hpp) reuses all of this and only builds a different goal.
+class MoveJNode : public bt_core::ActionNode {
  public:
   using bt_core::ActionNode::ActionNode;
   using Action = realman_msgs::action::ExecuteMotion;
@@ -60,6 +61,18 @@ class MoveJNode final : public bt_core::ActionNode {
   bt_core::NodeStatus tick() override;
   void onHalted() override;
 
+ protected:
+  // Fills the goal from the ports and sets action_name_ and timeout_sec_; throws std::invalid_argument on a bad port.
+  virtual bool readGoal(Action::Goal* goal);
+
+  // True in a dry run when `port` is wired to a blackboard key that is still empty: an upstream node such as
+  // DetectPose6dTarget only fills it in a live run, so a dry run validates the rest and sends nothing.
+  bool unresolvedInDryRun(const std::string& port, const std::string& value) const;
+
+  std::string label_{"MoveJ"};   // motion name in events, logs and failure reasons
+  std::string action_name_;
+  double timeout_sec_{30.0};
+
  private:
   enum class TimeoutState {
     kActive,
@@ -69,7 +82,6 @@ class MoveJNode final : public bt_core::ActionNode {
   };
 
   bool initialize();
-  bool readGoal(Action::Goal* goal);
   bool handoffPendingGoalResponse();
   bool handoffInFlightGoal();
   bool hasInFlightGoal() const;
@@ -85,8 +97,6 @@ class MoveJNode final : public bt_core::ActionNode {
   std::shared_future<GoalHandle::SharedPtr> goal_future_;
   std::shared_future<Client::WrappedResult> result_future_;
   std::chrono::steady_clock::time_point started_at_{};
-  std::string action_name_;
-  double timeout_sec_{30.0};
   bool initialized_{false};
   bool dry_run_{true};
   bool sent_{false};

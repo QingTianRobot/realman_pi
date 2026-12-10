@@ -134,7 +134,9 @@ bool MoveJNode::readGoal(Action::Goal* goal) {
   if (arm_id != "l" && arm_id != "m" && arm_id != "r") {
     throw std::invalid_argument("arm_id must be l, m, or r");
   }
-  const auto joints = parseJoints(getInput<std::string>("joint_degrees").value_or(""));
+  const std::string joint_text = getInput<std::string>("joint_degrees").value_or("");
+  const auto joints = unresolvedInDryRun("joint_degrees", joint_text) ? std::array<double, 6>{}
+                                                                       : parseJoints(joint_text);
   const int velocity = getInput<int>("velocity_percent").value_or(10);
   const int blend = getInput<int>("blend_radius_percent").value_or(0);
   timeout_sec_ = getInput<double>("timeout_sec").value_or(30.0);
@@ -158,6 +160,11 @@ bool MoveJNode::readGoal(Action::Goal* goal) {
   goal->timeout_sec = static_cast<float>(timeout_sec_);
   action_name_ = "/" + arm_id + "/execute_motion";
   return true;
+}
+
+bool MoveJNode::unresolvedInDryRun(const std::string& port, const std::string& value) const {
+  return value.empty() && config().port_remap.count(port) != 0 &&
+         getInput<bool>("dry_run").value_or(true);
 }
 
 bool MoveJNode::initialize() {
@@ -234,14 +241,14 @@ bt_core::NodeStatus MoveJNode::tick() {
     if (!initialize()) return bt_core::NodeStatus::FAILURE;
   } catch (const std::exception& error) {
     setFailureReason(error.what());
-    if (ros_node_) RCLCPP_ERROR(ros_node_->get_logger(), "[%s] invalid MoveJ goal: %s", name().c_str(), error.what());
+    if (ros_node_) RCLCPP_ERROR(ros_node_->get_logger(), "[%s] invalid %s goal: %s", name().c_str(), label_.c_str(), error.what());
     return bt_core::NodeStatus::FAILURE;
   }
   if (completed_) return bt_core::NodeStatus::SUCCESS;
   if (failed_) return bt_core::NodeStatus::FAILURE;
   if (dry_run_) {
     if (!dry_run_logged_) {
-      RCLCPP_INFO(ros_node_->get_logger(), "[%s] dry-run validated MoveJ for %s; no goal sent", name().c_str(), action_name_.c_str());
+      RCLCPP_INFO(ros_node_->get_logger(), "[%s] dry-run validated %s for %s; no goal sent", name().c_str(), label_.c_str(), action_name_.c_str());
       dry_run_logged_ = true;
     }
     recordActionEvent("result", "dry-run validation completed; no goal sent");
@@ -261,27 +268,27 @@ bt_core::NodeStatus MoveJNode::tick() {
       failed_ = true;
       setFailureReason(error.what());
       recordActionEvent("goal_rejected", failureReason(), "ERROR");
-      RCLCPP_ERROR(ros_node_->get_logger(), "[%s] cannot receive MoveJ goal response: %s",
-                   name().c_str(), failureReason().c_str());
+      RCLCPP_ERROR(ros_node_->get_logger(), "[%s] cannot receive %s goal response: %s",
+                   name().c_str(), label_.c_str(), failureReason().c_str());
       return bt_core::NodeStatus::FAILURE;
     }
     if (!goal_handle_) {
       failed_ = true;
-      setFailureReason("MoveJ goal rejected by action server");
+      setFailureReason(label_ + " goal rejected by action server");
       recordActionEvent("goal_rejected", failureReason(), "ERROR");
       RCLCPP_ERROR(ros_node_->get_logger(), "[%s] %s", name().c_str(),
                    failureReason().c_str());
       return bt_core::NodeStatus::FAILURE;
     }
-    recordActionEvent("goal_accepted", "MoveJ goal accepted");
+    recordActionEvent("goal_accepted", label_ + " goal accepted");
     try {
       result_future_ = client_->async_get_result(goal_handle_);
     } catch (const std::exception& error) {
       failed_ = true;
       setFailureReason(error.what());
       recordActionEvent("result", failureReason(), "ERROR");
-      RCLCPP_ERROR(ros_node_->get_logger(), "[%s] cannot get MoveJ result: %s",
-                   name().c_str(), error.what());
+      RCLCPP_ERROR(ros_node_->get_logger(), "[%s] cannot get %s result: %s",
+                   name().c_str(), label_.c_str(), error.what());
       return bt_core::NodeStatus::FAILURE;
     }
     if (timeout_state_ == TimeoutState::kAwaitingGoalResponse) {
@@ -302,8 +309,8 @@ bt_core::NodeStatus MoveJNode::tick() {
       failed_ = true;
       setFailureReason(error.what());
       recordActionEvent("result", failureReason(), "ERROR");
-      RCLCPP_ERROR(ros_node_->get_logger(), "[%s] cannot receive MoveJ result: %s",
-                   name().c_str(), failureReason().c_str());
+      RCLCPP_ERROR(ros_node_->get_logger(), "[%s] cannot receive %s result: %s",
+                   name().c_str(), label_.c_str(), failureReason().c_str());
       return bt_core::NodeStatus::FAILURE;
     }
     const std::string result_detail =
@@ -321,23 +328,23 @@ bt_core::NodeStatus MoveJNode::tick() {
                  wrapped.result && wrapped.result->success;
     failed_ = !completed_;
     if (completed_) {
-      RCLCPP_INFO(ros_node_->get_logger(), "[%s] MoveJ completed: %s",
-                  name().c_str(), wrapped.result->message.c_str());
+      RCLCPP_INFO(ros_node_->get_logger(), "[%s] %s completed: %s",
+                  name().c_str(), label_.c_str(), wrapped.result->message.c_str());
       return bt_core::NodeStatus::SUCCESS;
     }
     if (failureReason().empty()) {
       setFailureReason((wrapped.result && !wrapped.result->message.empty())
                            ? wrapped.result->message
-                           : "MoveJ action " + actionResultCode(wrapped.code));
+                           : label_ + " action " + actionResultCode(wrapped.code));
     }
-    RCLCPP_ERROR(ros_node_->get_logger(), "[%s] MoveJ failed: %s", name().c_str(),
+    RCLCPP_ERROR(ros_node_->get_logger(), "[%s] %s failed: %s", name().c_str(), label_.c_str(),
                  failureReason().c_str());
     return bt_core::NodeStatus::FAILURE;
   }
 
   if (deadline_expired && timeout_state_ == TimeoutState::kActive) {
-    recordActionEvent("timeout", "MoveJ action timed out", "ERROR");
-    setFailureReason("MoveJ timed out after " + std::to_string(timeout_sec_) +
+    recordActionEvent("timeout", label_ + " action timed out", "ERROR");
+    setFailureReason(label_ + " timed out after " + std::to_string(timeout_sec_) +
                      " seconds");
     if (!sent_) {
       failed_ = true;
@@ -377,13 +384,13 @@ bt_core::NodeStatus MoveJNode::tick() {
       failed_ = true;
       setFailureReason(error.what());
       recordActionEvent("send_goal", failureReason(), "ERROR");
-      RCLCPP_ERROR(ros_node_->get_logger(), "[%s] cannot send MoveJ goal: %s",
-                   name().c_str(), failureReason().c_str());
+      RCLCPP_ERROR(ros_node_->get_logger(), "[%s] cannot send %s goal: %s",
+                   name().c_str(), label_.c_str(), failureReason().c_str());
       return bt_core::NodeStatus::FAILURE;
     }
     sent_ = true;
-    recordActionEvent("send_goal", "MoveJ goal sent");
-    RCLCPP_INFO(ros_node_->get_logger(), "[%s] sent MoveJ goal to %s", name().c_str(), action_name_.c_str());
+    recordActionEvent("send_goal", label_ + " goal sent");
+    RCLCPP_INFO(ros_node_->get_logger(), "[%s] sent %s goal to %s", name().c_str(), label_.c_str(), action_name_.c_str());
     return bt_core::NodeStatus::RUNNING;
   }
   return bt_core::NodeStatus::RUNNING;
@@ -413,8 +420,8 @@ void MoveJNode::onHalted() {
       return;
     }
     RCLCPP_ERROR(ros_node_->get_logger(),
-                 "[%s] cannot hand off pending MoveJ goal response during halt",
-                 name().c_str());
+                 "[%s] cannot hand off pending %s goal response during halt",
+                 name().c_str(), label_.c_str());
     return;
   }
   if (hasInFlightGoal()) {
@@ -423,8 +430,8 @@ void MoveJNode::onHalted() {
       return;
     }
     RCLCPP_ERROR(ros_node_->get_logger(),
-                 "[%s] cannot hand off in-flight MoveJ goal during halt",
-                 name().c_str());
+                 "[%s] cannot hand off in-flight %s goal during halt",
+                 name().c_str(), label_.c_str());
     return;
   }
   reset();

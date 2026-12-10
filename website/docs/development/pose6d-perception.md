@@ -213,9 +213,9 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 ### XML 示例
 
-> **警告：真机只手动抓过两次（2026-12-09 `l`、2026-12-10 `r` 在一堆 5 个插头里，都按过渡位 → 准备位 → 直线下到抓取位执行）。** `r` 前两次都把指尖送低了约 2 cm（先压到带面，再压到插头底座），原因是 `r` 的实际夹爪比模型长 19 mm（见下文「夹爪的弧形行程」与「实测指长」）。`m` 的 TCP 长度（仍是 0.25 m）和夹爪几何还没核对；行为树里还没有 MoveL 叶子，下面的示例只说明端口如何连接，不要直接用于运动。
+> **警告：** `m` 的 TCP 长度（仍是 0.25 m）和夹爪几何还没核对。下面的片段只说明识别结果如何接到运动节点；完整的抓取流程见下文[行为树抓取](#行为树抓取-pose6d-pick-xml)。
 >
-> 另外，示例在 `dry_run=true` 下会失败：`DetectPose6dTarget` 演练时只把输出写成空串，`MoveJ` 无法解析空的 `joint_degrees`，于是返回 FAILURE。演练只能单独运行识别叶子。
+> `dry_run=true` 时 `DetectPose6dTarget` 只把输出写成空串。`MoveJ`、`MoveL` 和 `GripperOpenTo` 遇到接在黑板键上、但仍为空的位姿或开口时，只校验其余端口并返回 SUCCESS，因此整棵树可以演练；直接写在 XML 里的空值仍然失败。
 
 ```xml
 <Sequence name="pose6d_pick_prepare">
@@ -230,7 +230,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 </Sequence>
 ```
 
-必须先到过渡位再到准备位：服务端只检查了「采集位 → 过渡位 → 准备位 → 抓取位」这一条路径，直接 `MoveJ` 到准备位的路径没检查过（2026-12-09 的碰撞就是这样发生的）。从准备位到抓取位应走直线（MoveL，TCP 为 `tcpgrip`）；关节空间插值会偏离直线约 2–3 cm。行为树还没有 MoveL 叶子，本次不提供。
+必须先到过渡位再到准备位：服务端只检查了「采集位 → 过渡位 → 准备位 → 抓取位」这一条路径，直接 `MoveJ` 到准备位的路径没检查过（2026-12-09 的碰撞就是这样发生的）。从准备位到抓取位要走直线（`MoveL`，TCP 为 `tcpgrip`）；关节空间插值会偏离直线约 2–3 cm。
 
 ### 夹爪的弧形行程
 
@@ -251,6 +251,34 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 | 指尖到带面 | 约 51 mm | 约 24 mm |
 
 27 mm 的差里 19 mm 是夹爪比模型长，因此 `r` 的 `tcpgrip` 改为 0.231 m，`motion_plan.gripper.length_m` 改为 0.261 m（三条臂共用，对 `l` 偏保守）。剩下约 8 mm 是手眼标定或深度的高度误差，在尺子读数的精度附近，暂由 `support_clearance_m`（15 mm）覆盖。`l` 还没量过，量之前不要改它的 TCP。
+
+## 行为树抓取 pose6d_pick.xml
+
+`config/behavior-trees/pose6d_pick.xml` 把 2026-12-10 在 SJD 上手动执行的流程写成一棵树，只用 `r` 臂（采集位关节角和夹爪位置窗口都是在 `r` 上测的）。它抓起一个物体、确认夹住，再放回原处，所以可以反复运行。
+
+| 步骤 | 节点 | 说明 |
+|---|---|---|
+| 1 | `MoveJ capture_pose` | 采集位 `25.99,28.98,105.06,5.48,38.98,-13.19`，腕部相机俯视带面 |
+| 2 | `DetectPose6dTarget detect` | 识别并检查路径，写出过渡位、准备位、抓取位和 `required_opening_m`；`no_candidate` 等直接结束，臂停在采集位 |
+| 3 | `GripperOpenTo open_to_width` | 只张开到 `required_opening_m`，不全开（见上文「夹爪的弧形行程」） |
+| 4 | `MoveJ transit`、`MoveJ prepare` | 先过渡位再准备位 |
+| 5 | `MoveL descend` | 5 % 速度直线下到抓取位 |
+| 6 | `GripperCloseCheck close_on_object` | 闭合后读数须在 7600–8100（夹住 14 mm 插头颈时为 7700–7950；空夹约 8500，夹到角上提前停住约 6700） |
+| 7 | `MoveL lift`、`GripperCloseCheck still_held` | 直线抬回准备位，再闭合一次确认没掉（掉了会合到约 8500） |
+| 8 | `MoveL set_down`、`GripperOpenTo release`、`MoveL leave` | 下到抓取位上方 3 mm（`offset_z_m="0.003"`），张开，直线回准备位 |
+| 9 | `MoveJ transit_back`、`MoveJ capture_back`、`CheckBool` | 经过渡位回采集位；`pose6d_pick_ok` 决定整棵树成功或失败 |
+
+步骤 5–8 任一步失败时，`Fallback` 执行 `back_off`：张开到 `required_opening_m`，再直线回准备位，然后照常经过渡位回采集位，最后 `CheckBool` 让整棵树以 FAILURE 结束。直线回到准备位是安全的，因为下降走的就是这条线。
+
+新节点：
+
+- **`MoveL`**：向 `/<arm>/execute_motion` 发 MOVEL，`pose` 为 `x,y,z,qw,qx,qy,qz`（与识别输出同格式），参考系为工作系 `cell`（各臂单位变换，即基座系）。等待、超时、取消和 halt 与 `MoveJ` 共用同一实现。
+- **`GripperOpenTo`**：调用 `/<gripper>/percentage`，`percentage = opening_m / 0.0965`，截断到 [0, 1]。开口与百分比并非严格线性，但 0.25（24 mm）实测可用。
+- **`GripperCloseCheck`**：调用 `/<gripper>/close`，应答 0.3 s 后读 `/<gripper>/position`，按窗口判断。`grasp_check` 服务会把提前停住误报为夹住，所以不用它。
+
+位置窗口只对这款插头标定过；换物体前先手动闭合几次，看夹住时停在哪里，再改 XML 里的 `min_position` / `max_position`。
+
+在 :8765 的行为树菜单里选 `pose6d_pick.xml` 启动。执行器默认 `dry_run=true`，什么都不发；真机运行前确认 `r` 的夹爪是空的、带面上有插头，并且 `pose6d_perception` 和 GPU 服务都在运行。
 
 ## 配置
 

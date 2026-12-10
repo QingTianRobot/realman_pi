@@ -12,6 +12,7 @@ find_package(std_srvs REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(diagnostic_msgs REQUIRED)
+find_package(gripper_ros2_msgs REQUIRED)
 
 set(BT_VENDOR_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../third_party/behavior_tree_cpp")
 if(NOT TARGET bt::core)
@@ -48,6 +49,7 @@ target_link_libraries(input_mode_nodes PUBLIC
 add_library(move_j_nodes
   src/cartesian_velocity_for_duration_node.cpp
   src/move_j_node.cpp
+  src/move_l_node.cpp
   src/rotate_joint_node.cpp
   src/three_arm_move_j_node.cpp)
 target_include_directories(move_j_nodes PUBLIC
@@ -80,6 +82,15 @@ target_link_libraries(policy_task_nodes
   policy_task_core move_j_nodes runtime_snapshot bt::core)
 ament_target_dependencies(policy_task_nodes
   rclcpp std_msgs std_srvs sensor_msgs diagnostic_msgs geometry_msgs realman_recording_msgs)
+
+add_library(gripper_width_nodes src/gripper_width_nodes.cpp)
+target_include_directories(gripper_width_nodes PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>)
+target_compile_features(gripper_width_nodes PUBLIC cxx_std_17)
+target_link_libraries(gripper_width_nodes policy_task_core runtime_snapshot bt::core)
+ament_target_dependencies(gripper_width_nodes
+  rclcpp rclcpp_action realman_msgs std_msgs std_srvs gripper_ros2_msgs)
 
 add_library(motion_monitor_nodes src/motion_dwell_monitor_node.cpp)
 target_include_directories(motion_monitor_nodes PUBLIC
@@ -120,9 +131,10 @@ target_link_libraries(realman_bt_executor prepare_keyboard_work_node)
 target_link_libraries(realman_bt_executor policy_task_nodes)
 target_link_libraries(realman_bt_executor motion_monitor_nodes)
 target_link_libraries(realman_bt_executor perception_nodes)
+target_link_libraries(realman_bt_executor gripper_width_nodes)
 ament_target_dependencies(realman_bt_executor
   rclcpp rclcpp_action rcl_interfaces realman_msgs std_msgs std_srvs
-  sensor_msgs diagnostic_msgs geometry_msgs)
+  sensor_msgs diagnostic_msgs geometry_msgs gripper_ros2_msgs)
 install(TARGETS realman_bt_executor DESTINATION lib/${PROJECT_NAME})
 install(PROGRAMS scripts/pika_control_router.py
   DESTINATION lib/${PROJECT_NAME}
@@ -172,10 +184,10 @@ if(BUILD_TESTING)
     BT_TEST_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../config/behavior-trees")
   target_link_libraries(test_input_mode_executor
     move_j_nodes input_mode_nodes prepare_keyboard_work_node policy_task_nodes
-    motion_monitor_nodes perception_nodes)
+    motion_monitor_nodes perception_nodes gripper_width_nodes)
   ament_target_dependencies(test_input_mode_executor
     rclcpp rclcpp_action rcl_interfaces realman_msgs std_msgs std_srvs
-    sensor_msgs diagnostic_msgs geometry_msgs)
+    sensor_msgs diagnostic_msgs geometry_msgs gripper_ros2_msgs)
   add_test(NAME test_input_mode_executor COMMAND test_input_mode_executor)
   set_tests_properties(test_input_mode_executor PROPERTIES
     TIMEOUT 45
@@ -271,6 +283,21 @@ if(BUILD_TESTING)
   add_test(NAME test_gripper_ready_node COMMAND test_gripper_ready_node)
   set_tests_properties(test_gripper_ready_node PROPERTIES
     TIMEOUT 60 ENVIRONMENT "ROS_DOMAIN_ID=218;ROS_LOCALHOST_ONLY=1")
+
+  add_executable(test_gripper_width_nodes test/test_gripper_width_nodes.cpp)
+  target_link_libraries(test_gripper_width_nodes gripper_width_nodes)
+  ament_target_dependencies(test_gripper_width_nodes
+    rclcpp rclcpp_action realman_msgs std_msgs std_srvs gripper_ros2_msgs)
+  add_test(NAME test_gripper_width_nodes COMMAND test_gripper_width_nodes)
+  set_tests_properties(test_gripper_width_nodes PROPERTIES
+    TIMEOUT 60 ENVIRONMENT "ROS_DOMAIN_ID=231;ROS_LOCALHOST_ONLY=1")
+
+  add_executable(test_move_l_node test/test_move_l_node.cpp)
+  target_link_libraries(test_move_l_node move_j_nodes)
+  ament_target_dependencies(test_move_l_node rclcpp rclcpp_action realman_msgs)
+  add_test(NAME test_move_l_node COMMAND test_move_l_node)
+  set_tests_properties(test_move_l_node PROPERTIES
+    TIMEOUT 60 ENVIRONMENT "ROS_DOMAIN_ID=232;ROS_LOCALHOST_ONLY=1")
 
   add_executable(test_while_grasp_held_node test/test_while_grasp_held_node.cpp)
   target_include_directories(test_while_grasp_held_node PRIVATE

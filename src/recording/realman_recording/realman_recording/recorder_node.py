@@ -52,6 +52,7 @@ from .preflight import PreflightChecker, PreflightRequirements, PreflightResult,
 from .synthetic_arms import parse_synthetic_arms, preflight_arms, preflight_topics
 from .provenance import snapshot_optional_file
 from .quality_events import MARK_KINDS, LiveQualityTracker, load_quality_reasons
+from .session_guard import describe_request, effective_duration_sec, low_disk_stop_reason
 from .session_store import SessionState, SessionStore
 from .state_archive import McapStateArchive
 from .topic_catalog import build_topic_catalog
@@ -131,6 +132,13 @@ class RecordingRecorderNode(Node):
         self.declare_parameter("alignment_enabled", True)
         self.declare_parameter("preflight_valid_sec", 10.0)
         self.declare_parameter("min_free_space_bytes", 5_000_000_000)
+        # Runaway guards (session_guard.py): every session, including duration_sec=0
+        # ("until STOP"), ends after max_session_sec, and a running session stops once free
+        # space on recording_root falls below stop_free_space_bytes. 0 disables either guard.
+        # Keep stop_free_space_bytes below min_free_space_bytes, or a START that just passed
+        # preflight is stopped on the next disk check.
+        self.declare_parameter("max_session_sec", 1800)
+        self.declare_parameter("stop_free_space_bytes", 2_000_000_000)
         # Live deviation marks from :8765 (realman_recording_msgs/QualityMark). They are archived
         # to MCAP like any input and folded into the session's quality.intervals; an empty topic
         # disables the subscription.
@@ -185,6 +193,11 @@ class RecordingRecorderNode(Node):
         self._cameras_requested = False
         self._state = SessionState.IDLE
         self._deadline_monotonic_ns: int | None = None
+        # Why the countdown stops the session: the caller's duration or max_session_sec.
+        self._deadline_reason = "countdown elapsed"
+        self._disk_check_interval_sec = 5.0
+        self._next_disk_check_monotonic = 0.0
+        self._guard_stop_pending = False
         self._recorded_topics: set[str] = set()
         # Keep a completed session visible to status consumers after ownership of
         # its writers has been released.  This is metadata only, never a writer.
@@ -259,6 +272,12 @@ class RecordingRecorderNode(Node):
             target=self._attempt_worker_main, name="recording-attempt-worker", daemon=True,
         )
         self._attempt_worker.start()
+        stop_floor = int(self.get_parameter("stop_free_space_bytes").value)
+        if stop_floor > 0 and stop_floor >= int(self.get_parameter("min_free_space_bytes").value):
+            self.get_logger().warning(
+                "stop_free_space_bytes is not below min_free_space_bytes: a session admitted near "
+                "the preflight floor is stopped on its first disk check"
+            )
         if bool(self.get_parameter("auto_record_enabled").value):
             self.create_subscription(
                 AttemptEvent, str(self.get_parameter("attempt_topic").value), self._attempt_events.put, 10,
@@ -284,6 +303,7 @@ class RecordingRecorderNode(Node):
         self, request: ManageRecordingService.Request, response: ManageRecordingService.Response
     ) -> ManageRecordingService.Response:
         """Handle bounded upstream lifecycle requests; export work remains asynchronous."""
+        self.get_logger().info(describe_request(request, self._manage_client_nodes()))
         adopted: int | None = None
         try:
             if request.command == ManageRecordingService.Request.PREPARE:
@@ -329,6 +349,31 @@ class RecordingRecorderNode(Node):
             response.state = self._state.value
             response.message = str(error)
         return response
+
+    def _manage_client_nodes(self) -> list[str]:
+        """Nodes holding a client of this recorder's /recording/manage service.
+
+        ROS 2 Humble does not hand the service callback its caller, so the request log names
+        every node that could have sent it; a one-shot ``ros2 service call`` shows up as
+        ``/_ros2cli_<pid>``.
+        """
+        service_name = self._upstream_service.srv_name
+        if not service_name.startswith("/"):
+            # srv_name stays relative ("recording/manage"); the graph reports absolute names.
+            service_name = f"{self.get_namespace().rstrip('/')}/{service_name}"
+        clients: list[str] = []
+        try:
+            nodes = self.get_node_names_and_namespaces()
+        except Exception:  # noqa: BLE001 - logging must never fail a lifecycle request
+            return clients
+        for name, namespace in nodes:
+            try:
+                services = self.get_client_names_and_types_by_node(name, namespace)
+            except Exception:  # noqa: BLE001 - a node can leave the graph mid-query
+                continue
+            if any(service == service_name for service, _types in services):
+                clients.append(f"{namespace.rstrip('/')}/{name}")
+        return clients
 
     def _register_subscriptions(self) -> None:
         """Subscribe to every configured input; one callback archives samples to MCAP."""
@@ -564,11 +609,17 @@ class RecordingRecorderNode(Node):
             self._attempt_open = False
             self._auto_session = False
             self._quality_tracker = LiveQualityTracker(session_start_ns=now_wall_ns, reasons=self._quality_reasons)
-            self._deadline_monotonic_ns = (
-                time.monotonic_ns() + int(goal.duration_sec) * 1_000_000_000
-                if goal.duration_sec > 0
-                else None
+            duration_sec, capped = effective_duration_sec(
+                int(goal.duration_sec), int(self.get_parameter("max_session_sec").value)
             )
+            self._deadline_monotonic_ns = (
+                time.monotonic_ns() + duration_sec * 1_000_000_000 if duration_sec > 0 else None
+            )
+            self._deadline_reason = (
+                f"max_session_sec ({duration_sec} s) reached" if capped else "countdown elapsed"
+            )
+            self._guard_stop_pending = False
+            self._next_disk_check_monotonic = 0.0
             self._scheduled_goal = None
             self._scheduled_start_wall_ns = 0
             self._scheduled_starting = False
@@ -601,6 +652,14 @@ class RecordingRecorderNode(Node):
                     self._session_profile = ""
                     self._state = SessionState.FAILED
                     raise
+        limit = (
+            f"{duration_sec} s, capped by max_session_sec" if capped
+            else (f"{duration_sec} s" if duration_sec else "until STOP (no max_session_sec)")
+        )
+        self.get_logger().info(
+            f"recording session {session.session_id} started: profile={goal.profile.strip()!r} "
+            f"task={goal.task.strip()!r} cameras={bool(goal.record_cameras)} limit={limit}"
+        )
         return session.session_id
 
     def _preflight_requirements(self, record_cameras: bool) -> PreflightRequirements:
@@ -629,6 +688,17 @@ class RecordingRecorderNode(Node):
             max_age_ns=int(max_age_sec * 1e9),
             min_free_space_bytes=int(self.get_parameter("min_free_space_bytes").value),
             alignment_trigger_ns=int(max_skew_sec * 1e9),
+        )
+
+    def _low_disk_reason(self) -> str | None:
+        """Disk-floor verdict for the running session; a failed probe never stops it."""
+        try:
+            free_bytes = self._free_space_bytes()
+        except OSError:
+            return None
+        return low_disk_stop_reason(
+            free_bytes=free_bytes,
+            stop_free_space_bytes=int(self.get_parameter("stop_free_space_bytes").value),
         )
 
     def _free_space_bytes(self) -> int:
@@ -684,6 +754,7 @@ class RecordingRecorderNode(Node):
             if store is None or store.session is None:
                 return None
             session_id = store.session.session_id
+            self.get_logger().info(f"recording session {session_id} stopping: {reason}")
             self._state = SessionState.FINALIZING
             store.transition(self._state)
             self._store = None
@@ -1106,9 +1177,27 @@ class RecordingRecorderNode(Node):
                 if time.monotonic_ns() >= self._deadline_monotonic_ns:
                     # Timer callback is the authoritative countdown; browser timers are display-only.
                     self._deadline_monotonic_ns = None
+                    self._guard_stop_pending = True
                     threading.Thread(
                         target=self._stop_session,
-                        kwargs={"success": True, "reason": "countdown elapsed"},
+                        kwargs={"success": True, "reason": self._deadline_reason},
+                        daemon=True,
+                    ).start()
+            if (
+                self._state is SessionState.RECORDING
+                and self._store is not None
+                and not self._guard_stop_pending
+                and time.monotonic() >= self._next_disk_check_monotonic
+            ):
+                self._next_disk_check_monotonic = time.monotonic() + self._disk_check_interval_sec
+                reason = self._low_disk_reason()
+                if reason is not None:
+                    self._guard_stop_pending = True
+                    self._deadline_monotonic_ns = None
+                    self.get_logger().warning(f"stopping recording: {reason}")
+                    threading.Thread(
+                        target=self._stop_session,
+                        kwargs={"success": True, "reason": reason},
                         daemon=True,
                     ).start()
             self._publish_status_locked()

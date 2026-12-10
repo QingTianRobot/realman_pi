@@ -153,7 +153,7 @@ gripper:
   finger_thickness_m: 0.012
   clearance_m: 0.005                   # per side, added to the object width before comparing
   closing_axis: y                      # TCP axis the jaws close along: x or y
-  # Parts behind the flange in the TCP frame (tcpgrip: 0.212 m in front of the flange on l and r, 0.25 m on m). Conservative
+  # Parts behind the flange in the TCP frame (tcpgrip: 0.212 m in front of the flange on l, 0.231 m on r, 0.25 m on m). Conservative
   # estimate covering RM65 link 6 and the wrist camera bracket on either side; re-measure on the robot.
   wrist_boxes:
     - {name: wrist, center_m: [0.0, 0.0, -0.28], size_m: [0.17, 0.17, 0.08]}
@@ -184,7 +184,7 @@ grasp_tables:
 # Target geometry handed to the screening functions (their motion_config).
 grasp_target:
   # Must be the controller's active tool for /solve_ik. tcpgrip is every arm's default tool: flange +Z
-  # (0.212 m on l and r, 0.25 m on m), identity rotation (config/ros/realman_coordinates.yaml).
+  # (0.212 m on l, 0.231 m on r, 0.25 m on m), identity rotation (config/ros/realman_coordinates.yaml).
   tool_name: tcpgrip
   T_grasp_tcp:
     xyz_m: [0, 0, 0]                   # the controller TCP is the grasp centre between the pads
@@ -231,7 +231,9 @@ motion_plan:
   # Body capsules (radius around the segment), coarse on purpose. base: joint 1 column, upper: shoulder-elbow,
   # fore: elbow-wrist centre, wrist: wrist centre-flange.
   link_radii_m: {base: 0.065, upper: 0.055, fore: 0.05, wrist: 0.045}
-  gripper: {length_m: 0.242, radius_m: 0.05}   # flange to fingertips (AG2F90-C URDF + 14 mm mount), open jaws
+  # Flange to fingertips: 0.242 from the URDF + 14 mm mount, but the real r gripper measured ~0.260 on 2026-12-10;
+  # the longer value is used for every arm (conservative for l until it is measured).
+  gripper: {length_m: 0.261, radius_m: 0.05}
   # Wrist camera: SJD left_wrist calibration puts the colour optical centre 98 mm off the flange axis.
   camera: {flange_xyz_m: [0.098, -0.008, 0.028], radius_m: 0.05}
 

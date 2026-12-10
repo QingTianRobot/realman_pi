@@ -270,7 +270,7 @@ export const nodeDocs: Record<string, NodeDoc> = {
   },
   DetectPose6dTarget: {
     category: "action",
-    summary: "调用 6D 位姿识别（/pose6d_perception/detect_grasp_target）：采集一帧腕部 RGB-D，YOLO+SAM2 分割，WAPR 估计位姿，把标注接触区变成二指夹爪抓取位（闭合方向取物体窄边、开口检查、下压角、工作区、夹爪接近通道碰撞、IK），选 BASE 系接触点最高的目标，并检查「采集位 → 过渡位 → 准备位 → 直线抓取位」整条路径与其他机械臂的间隙。TCP 为 tcpgrip（两指中心；l、r 臂法兰 +Z 0.212 m，m 0.25 m）。不运动。",
+    summary: "调用 6D 位姿识别（/pose6d_perception/detect_grasp_target）：采集一帧腕部 RGB-D，YOLO+SAM2 分割，WAPR 估计位姿，把标注接触区变成二指夹爪抓取位（闭合方向取物体窄边、开口检查、下压角、工作区、夹爪接近通道碰撞、IK），选 BASE 系接触点最高的目标，并检查「采集位 → 过渡位 → 准备位 → 直线抓取位」整条路径与其他机械臂的间隙。TCP 为 tcpgrip（两指中心；l 臂法兰 +Z 0.212 m、r 臂 0.231 m（实测），m 0.25 m）。不运动。",
     success: "reason=ok，把过渡位/准备位/抓取位的位姿、关节角、物体宽度和机械臂间隙写到黑板",
     failure: "motion_unchecked：服务端没做路径检查且 require_motion_check=true；no_object / no_candidate：场景里没有可抓的目标（正常结束循环，不写 policy_failure_reason）；服务端以其他 reason 成功返回（tool_mismatch、capture_failed、calibration_unavailable、ik_unavailable 等）时 reason 端口照写该 reason；服务不在、超时或 goal 未以 SUCCEEDED 结束时 reason 为 vision_failed；这些失败都会写 policy_failure_reason",
     running: "等待识别结果（不超过 timeout_sec + 2 s）",

@@ -1,7 +1,7 @@
 # One 6D pose detection for a parallel gripper: capture one wrist RGB-D frame, segment, estimate object
 # poses, turn the annotated contact regions into gripper grasps (jaws across the object's narrowest side
 # near the contact) and pick the highest reachable one. Nothing moves.
-# Poses are the gripper TCP (tool tcpgrip: the pad centre, flange +Z 0.212 m on l and r, 0.25 m on m) in
+# Poses are the gripper TCP (tool tcpgrip: the pad centre, flange +Z 0.212 m on l, 0.231 m on r, 0.25 m on m) in
 # <arm>/base_link, metres, quaternion order w,x,y,z (same as ExecuteMotion).
 # When motion_checked is true the result is a checked path: MoveJ capture pose -> transit_joint_degrees ->
 # prepare_joint_degrees, then MoveL to the grasp pose (grasp_joint_degrees is the end of a seeded IK chain along

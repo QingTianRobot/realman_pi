@@ -24,7 +24,7 @@ robots:
           # Tool origin in metres; Euler angles are intentionally not authoritative.
           # Gripper pad centre: flange (RealMan end pose) +Z 0.212 m = 14 mm mount + 198 mm pad centre in the
           # AG2F90-C URDF (pads 168-228 mm, fingertips at flange +0.242 m). 0.25 m sat past the fingertips, so the
-          # first real pose6d grasp (2026-12-09) closed ~38 mm above the plug. r uses the same value since 2026-12-10;
+          # first real pose6d grasp (2026-12-09) closed ~38 mm above the plug. r is 0.231 m since 2026-12-10 (measured, see r below);
           # m (powered off, not yet checked) still uses 0.25 m.
           xyz_m: [0.0, 0.0, 0.212]
           # Unit quaternion in w, x, y, z order; loader normalizes valid input.
@@ -77,7 +77,10 @@ robots:
         controller_name: tcpgrip
         ros_frame_id: r/tool/tcpgrip
         pose:
-          xyz_m: [0.0, 0.0, 0.212]       # gripper pad centre, same AG2F90-C as l (see l above)
+          # Pad centre on the real r gripper: 2026-12-10 ruler check measured flange face -> fingertips ~260 mm at a
+          # 24 mm opening, 19 mm longer than the URDF + 14 mm mount (~241 mm). 0.212 + 0.019; at 0.212 two r grasps
+          # drove the fingertips ~2 cm too low (belt, then the plug's flange). l not measured yet.
+          xyz_m: [0.0, 0.0, 0.231]
           quaternion_wxyz: [1.0, 0.0, 0.0, 0.0]
         payload_kg: 0.80
         center_of_mass_m: [0.0, 0.0, 0.060]

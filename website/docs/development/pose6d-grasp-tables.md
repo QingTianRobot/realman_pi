@@ -344,7 +344,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 | `grasp_collision.minimum_cluster_pixels` | — | 触发碰撞所需的 8 连通命中像素数 |
 | `grasp_collision.minimum_observed_fraction` | — | 有效观测覆盖率下限 |
 | `grasp_collision.observed_tip_length_m` | — | 只要求手指靠指尖这一段有深度（m，0 = 整个手指和掌部；配置 0.05） |
-| `grasp_collision.support_clearance_m` | — | 指尖最低点须高出带面平面的距离（m，0 = 不做带面检查；配置 0.015，2026-12-10 前为 0.003，见 pose6d-perception「夹爪的弧形行程」） |
+| `grasp_collision.support_clearance_m` | — | 指尖最低点须高出带面平面的距离（m，0 = 不做带面检查；配置 0.010；2026-12-10 先从 0.003 提到 0.015，修正 r 指长后降到 0.010，见 pose6d-perception「夹爪的弧形行程」） |
 
 拒绝原因格式为 `GRASP_PATH_COLLISION:part`，其中 `part` 为 `finger`、`palm`、`wrist` 或 `support`（指尖低于带面平面）之一（所有腕部盒都归为 `wrist`，不使用 `wrist_boxes` 里的 `name`）。
 

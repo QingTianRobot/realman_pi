@@ -139,7 +139,9 @@ grasp_collision:
   # 15 mm since 2026-12-10: the first r grasp in a pile planned the fingertips ~9 mm above the fitted belt and
   # still hit it while closing (calibration, depth and arm errors exceed a few mm; the AG2F90-C pads also drop
   # ~20 mm on their arc when closed from fully open, so open only to required_opening_m before the descent).
-  support_clearance_m: 0.015
+  # 10 mm since the r finger length fix (tcpgrip 0.231): the measured height error left is ~8 mm. A replay of a
+  # 15-plug SJD pile (2026-12-10) passed 1 instance at 12-15 mm and 3 at 10 mm.
+  support_clearance_m: 0.010
   self_edge_px: 12
   self_edge_min_height_m: 0.008
   observed_tip_length_m: 0.05

@@ -205,7 +205,7 @@ def test_a_broken_upload_is_skipped(tmp_path):
 
 def test_grasp_tables_section_is_validated(tmp_path):
     root, models, _ = config_tree(tmp_path)
-    assert load_settings(root, model_root=models).grasp_tables == {"table_check_limit": 60, "min_width_m": 0.008}   # repo config
+    assert load_settings(root, model_root=models).grasp_tables == {"table_check_limit": 60, "min_width_m": 0.012}   # repo config
     for index, bad in enumerate(({"table_check_limit": 0}, {"table_check_limit": 1.5}, {"n_samples": -1})):
         root2, models2, _ = config_tree(tmp_path / f"case{index}",
                                         mutate=lambda s, bad=bad: s["grasp_tables"].update(bad))

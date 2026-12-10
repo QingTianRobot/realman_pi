@@ -177,7 +177,9 @@ grasp_tables:
   approach_steps: 12           # approach directions around each closing axis (30 deg apart)
   # Narrowest contact width kept, by the generator and again at detection (so older tables obey it too). 8 mm since
   # 2026-12-10: the eu_plug table also grips the 4 mm pins, and a detection on SJD r picked a pin 2 mm from its tip.
-  min_width_m: 0.008
+  # 12 mm since the same evening: a 9 mm grasp (t1386) in a pile closed on something ~17 mm wide and failed, while
+  # every live success that day was on the 14 mm neck (t1266, t1268). Replays of two pile scenes kept those.
+  min_width_m: 0.012
   friction_mu: 0.5
   max_grasps: 500              # passing grasps kept after NMS
   max_rejected: 1000           # rejected grasps kept for the preview

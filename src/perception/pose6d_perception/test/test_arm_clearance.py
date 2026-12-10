@@ -110,3 +110,23 @@ def test_config_validation():
         config(dh={**DH, "a_m": [0, 0]})
     assert config(enabled=False)["enabled"] is False
     assert math.isclose(config()["minimum_clearance_m"], .02)
+
+
+def test_a_fence_box_rejects_a_path_through_it_and_names_it():
+    grasp = [-4.5178, 57.0452, 121.2102, -111.6741, 25.9039, 94.7402]
+    tip = arm_capsules(grasp, np.eye(4), config())[4][2]          # gripper fingertip in l's base = world + (1, 0, 0)
+    world = tip + np.array([-1.0, 0.0, 0.0])
+    fence = {"name": "rail", "min_m": (world + [-.02, -.02, -.02]).tolist(), "max_m": (world + [.02, .02, .02]).tolist()}
+    cfg = config(fences=[fence])
+    near = ArmScene.from_layout(LAYOUT, "l", {"r": {"joint_degrees": R_PARKED, "age_sec": .1}}, cfg)
+    result = path_clearance(near, [grasp, grasp], cfg)
+    assert result["obstacle"] == "fence.rail" and result["clearance_m"] < 0
+
+
+def test_fence_validation():
+    with pytest.raises(ValueError, match="min < max"):
+        config(fences=[{"name": "rail", "min_m": [0, 0, 0], "max_m": [0, 1, 1]}])
+    with pytest.raises(ValueError, match="twice"):
+        box = {"name": "rail", "min_m": [0, 0, 0], "max_m": [1, 1, 1]}
+        config(fences=[box, box])
+    assert config()["fences"] == []

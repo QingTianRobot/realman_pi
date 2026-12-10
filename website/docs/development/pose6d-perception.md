@@ -256,6 +256,8 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 2. **过渡位**：准备位 TCP 沿 BASE +z 抬高 `transit_lift_m`（0.15 m），种子为准备位解；无解为 `TRANSIT_IK_UNREACHABLE`。从采集位到过渡位的大幅摆动因此发生在工作面上方。
 3. **机械臂间隙**：沿「采集位 → 过渡位 → 准备位 → 接近链」的关节插值（每个关节每步不超过 `path_step_deg`），用 `dh` 正解出本臂的胶囊体（底座、大臂、小臂、腕部、夹爪到指尖 0.242 m、腕部相机球），与其他臂的胶囊体求最小距离。其他臂用节点订阅的 `/<arm>/joint_states`（不超过 `maximum_arm_state_age_sec`）；没有关节状态的臂（如断电的 `m`）当作基座上的立柱（`unknown_arm_column`）。间隙小于 `minimum_clearance_m` 淘汰为 `ARM_PATH_COLLISION`，消息写明哪个部件碰到哪只臂的哪个部件，例如「路径上腕部相机碰到 r 臂夹爪」。
 
+**电子围栏 `fences`**：world 系（`layout_file` 的坐标系）中的禁入长方体，每个写 `name`、`min_m`、`max_m`。本臂除底座立柱外的所有胶囊体（大臂、小臂、腕部、夹爪、腕部相机）整条路径上都要与围栏保持 `minimum_clearance_m`，否则以 `ARM_PATH_COLLISION` 淘汰，消息如「路径上小臂碰到电子围栏 rail」。2026-12-10 `l` 臂从采集位 `MoveJ` 到过渡位时（J1 从 +12° 转到 −42°）撞上两臂中间的栏杆，当时的模型里没有它；`rail` 目前是偏大的临时估计，连 12-09 成功的那条路径也会被它拦下，实测接触点后再缩小。
+
 臂的基座位姿取 `layout_file`（`three_robots.yaml`）。该文件的 `pedestal` 底座块是绘图用的近似值，SJD 上成功的那次抓取里腕部相机在它里面，所以默认 `check_pedestal: false`。从调试包重放的识别没有其他臂的关节状态，不做这项检查，结果里 `motion_checked=false`，`message` 结尾写 `arm path NOT checked`。
 
 胶囊半径刻意偏粗（几厘米），`minimum_clearance_m` 是额外余量。这项检查只针对机械臂之间；带面、料箱和物体仍由夹爪通道和指尖检查负责。

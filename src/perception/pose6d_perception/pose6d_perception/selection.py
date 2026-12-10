@@ -12,6 +12,8 @@ def arm_collision_text(own_part, obstacle, clearance=None):
     arm, _, part = (obstacle or "").partition(".")
     if arm == "pedestal" or obstacle == "pedestal":
         target = "底座台面"
+    elif arm == "fence":
+        target = f"电子围栏 {part}"
     else:
         target = f"{arm} 臂{ARM_PART_TEXTS.get(part, part)}"
     gap = f"（间隙 {clearance * 1000:.0f} mm）" if type(clearance) in (int, float) else ""

@@ -1,5 +1,6 @@
 """Whole-arm clearance along joint paths: capsules for this arm's links, wrist camera and gripper against the
-other arms (live joint states), unknown arms (a conservative column) and the shared pedestal.
+other arms (live joint states), unknown arms (a conservative column), keep-out fence boxes (fixed fixtures such as
+the rail between the arms) and the shared pedestal.
 
 Everything is pure numpy in the planning arm's BASE frame (metres, joint angles in degrees). Kinematics is the
 controller's modified DH (``rm_get_DH_data``), so flange poses match the driver's forward kinematics. The body
@@ -15,6 +16,7 @@ import numpy as np
 
 LINK_PARTS = ("base", "upper", "fore", "wrist")
 PEDESTAL_PARTS = ("fore", "wrist", "gripper", "camera")   # base/upper sit on the pedestal by design
+FENCE_PARTS = ("upper", "fore", "wrist", "gripper", "camera")  # the base column never moves
 
 
 def _positive(section, key, name):
@@ -37,6 +39,7 @@ def validate_motion_plan_config(raw) -> dict:
         raise ValueError("motion_plan.approach_steps must be an integer from 2 through 50")
     if type(value.get("check_pedestal")) is not bool:
         raise ValueError("motion_plan.check_pedestal must be true or false")
+    value["fences"] = _validate_fences(value.get("fences", []))
     clearance = value.get("minimum_clearance_m")
     if type(clearance) not in (int, float) or not math.isfinite(clearance) or clearance < 0:
         raise ValueError("motion_plan.minimum_clearance_m must be finite and non-negative")
@@ -63,6 +66,27 @@ def validate_motion_plan_config(raw) -> dict:
         raise ValueError("motion_plan.camera.flange_xyz_m must be three finite numbers")
     value["camera"] = {"flange_xyz_m": xyz.tolist(), "radius_m": _positive(camera, "radius_m", "camera.radius_m")}
     return value
+
+
+def _validate_fences(raw) -> list:
+    """Keep-out boxes [{"name", "min_m", "max_m"}] in the layout's world frame."""
+    if not isinstance(raw, list):
+        raise ValueError("motion_plan.fences must be a list")
+    fences, names = [], set()
+    for entry in raw:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"]:
+            raise ValueError("motion_plan.fences entries need a name")
+        name = entry["name"]
+        lo = np.asarray(entry.get("min_m"), dtype=np.float64)
+        hi = np.asarray(entry.get("max_m"), dtype=np.float64)
+        if lo.shape != (3,) or hi.shape != (3,) or not np.isfinite(lo).all() or not np.isfinite(hi).all() \
+                or np.any(lo >= hi):
+            raise ValueError(f"motion_plan.fences.{name}: min_m and max_m must be three finite numbers, min < max")
+        if name in names:
+            raise ValueError(f"motion_plan.fences.{name} is listed twice")
+        names.add(name)
+        fences.append({"name": name, "min_m": lo.tolist(), "max_m": hi.tolist()})
+    return fences
 
 
 def flange_frames(joint_degrees, dh) -> list:
@@ -128,8 +152,9 @@ def segment_distance(p0, p1, q0, q1) -> float:
     return float(np.linalg.norm(p0 + d1 * s - (q0 + d2 * t)))
 
 
-def _box_distance(p0, p1, lo, hi, samples=9) -> float:
-    """Distance from segment p0-p1 to an axis-aligned box (sampled along the segment)."""
+def _box_distance(p0, p1, lo, hi, spacing_m=0.005) -> float:
+    """Distance from segment p0-p1 to an axis-aligned box, sampled every spacing_m along the segment."""
+    samples = max(2, int(math.ceil(float(np.linalg.norm(p1 - p0)) / spacing_m)) + 1)
     best = math.inf
     for t in np.linspace(0.0, 1.0, samples):
         p = p0 + (p1 - p0) * t
@@ -150,9 +175,10 @@ def _pose_matrix(entry) -> np.ndarray:
 class ArmScene:
     """Obstacles around one planning arm, in that arm's base frame."""
 
-    def __init__(self, obstacles, pedestal):
+    def __init__(self, obstacles, pedestal, fences=()):
         self.obstacles = obstacles       # [(name, p0, p1, radius)]
         self.pedestal = pedestal         # (lo, hi) box or None
+        self.fences = list(fences)       # [(name, lo, hi)] boxes in this base frame
 
     @classmethod
     def from_layout(cls, layout, arm, arm_states, config):
@@ -187,7 +213,13 @@ class ArmScene:
                                 for dx in (-1, 1) for dy in (-1, 1) for z in (block["bottom_z"], block["top_z"])])
             local = (T_base_world @ corners.T).T[:, :3]
             pedestal = (local.min(axis=0), local.max(axis=0))
-        return cls(obstacles, pedestal)
+        fences = []
+        for fence in config["fences"]:
+            lo, hi = fence["min_m"], fence["max_m"]
+            corners = np.array([[x, y, z, 1.0] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+            local = (T_base_world @ corners.T).T[:, :3]
+            fences.append((f"fence.{fence['name']}", local.min(axis=0), local.max(axis=0)))   # AABB of the rotated box
+        return cls(obstacles, pedestal, fences)
 
     def pose_clearance(self, joint_degrees, config):
         """(clearance_m, own_part, obstacle) for one pose of the planning arm."""
@@ -199,6 +231,11 @@ class ArmScene:
                 gap = segment_distance(p0, p1, q0, q1) - radius - other_radius
                 if gap < best[0]:
                     best = (gap, part, name)
+            if part in FENCE_PARTS:
+                for name, lo, hi in self.fences:
+                    gap = _box_distance(p0, p1, lo, hi) - radius
+                    if gap < best[0]:
+                        best = (gap, part, name)
             if self.pedestal is not None and part in PEDESTAL_PARTS:
                 gap = _box_distance(p0, p1, *self.pedestal) - radius
                 if gap < best[0]:

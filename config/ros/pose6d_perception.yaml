@@ -205,6 +205,13 @@ motion_plan:
   layout_file: ros/three_robots.yaml # arm base poses in world (relative to the config root)
   check_pedestal: false              # that file's pedestal is a drawing approximation from realman_ts; on SJD the
                                      # live 2026-12-09 grasp puts the wrist camera inside it
+  # Electronic fence: keep-out boxes in world (the layout_file frame), metres. Every part of the planning arm except
+  # its base column keeps minimum_clearance_m from them along the whole path.
+  # rail: the rail between the arms that arm l hit on 2026-12-10 (MoveJ capture -> transit swinging J1 +12 -> -42 deg,
+  # forearm/wrist at world x -1.25..-1.32, y up to 0.22, z 0.34..0.49). TEMPORARY oversized estimate: it also rejects
+  # the 2026-12-09 successful path; shrink it once the contact point is measured.
+  fences:
+    - {name: rail, min_m: [-1.45, 0.12, 0.25], max_m: [-0.80, 0.24, 0.80]}
   maximum_arm_state_age_sec: 1.0     # an arm with older or no joint states (powered off m) is an unknown column
   unknown_arm_column: {radius_m: 0.10, height_m: 0.50}
   # RM65 modified DH as the controllers report it (rm_get_DH_data); matches /<arm>/forward_kinematics.

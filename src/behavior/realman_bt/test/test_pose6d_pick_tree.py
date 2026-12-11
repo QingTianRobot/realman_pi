@@ -177,15 +177,23 @@ def _all_moves():
     return [m for tag in ("MoveJ", "MoveL") for m in root.iter(tag)]
 
 
-def test_moves_near_the_belt_carry_the_one_current_limit_setting():
+AT_THE_BELT = {"descend", "set_down", "nudge_down", "nudge_push"}
+
+
+def test_moves_near_the_belt_carry_the_shared_current_limit_settings():
     main = _trees()["MainTree"]
-    limits = [c for c in main.iter("SetBlackboard") if c.attrib["output_key"] == "current_limits_ma"]
-    assert len(limits) == 1
-    assert len(limits[0].attrib["value"].split(",")) == 6
-    guarded = {m.attrib["name"] for m in _all_moves() if "current_limits_ma" in m.attrib}
-    assert guarded == GUARDED
-    assert all(m.attrib["current_limits_ma"] == "{current_limits_ma}" for m in _all_moves()
-               if "current_limits_ma" in m.attrib)
+    values = {}
+    for key in ("current_limits_ma", "current_limits_belt_ma"):
+        found = [c for c in main.iter("SetBlackboard") if c.attrib["output_key"] == key]
+        assert len(found) == 1
+        values[key] = [float(v) for v in found[0].attrib["value"].split(",")]
+        assert len(values[key]) == 6
+    # The belt limits are tighter on every joint.
+    assert all(b < a for a, b in zip(values["current_limits_ma"], values["current_limits_belt_ma"]))
+    guarded = {m.attrib["name"]: m.attrib["current_limits_ma"] for m in _all_moves() if "current_limits_ma" in m.attrib}
+    assert set(guarded) == GUARDED
+    for name, value in guarded.items():
+        assert value == ("{current_limits_belt_ma}" if name in AT_THE_BELT else "{current_limits_ma}"), name
 
 
 def test_back_off_retries_with_a_wait_and_is_not_guarded():

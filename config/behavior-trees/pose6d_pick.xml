@@ -26,7 +26,8 @@
      place, so it must not go on to the viewpoints.
 
      Joint-current guard: every MoveJ/MoveL near the belt (transit, prepare, the pick moves and the nudge
-     moves) carries current_limits_ma="{current_limits_ma}" (set once below, mA, absolute, per joint): a joint
+     moves) carries current_limits_ma (set once below, mA, absolute, per joint; the slow moves at the belt -
+     descend, set_down, nudge_down, nudge_push - use the tighter current_limits_belt_ma): a joint
      held over its limit for 0.2 s stops that motion with an overcurrent failure, which the pick moves turn
      into a back-off. back_off_up has no guard: right after a stop on contact the joints are still loaded.
      Every live motion logs its joint peak currents ("currents" events), the data the limits are tuned from.
@@ -56,6 +57,10 @@
       <!-- Joint-current limits (mA) for the guarded moves. Start value = the PolicySupervisor current_guard
            limits (config/ros/policy_task.yaml); tighten from the "currents" peaks of real picks. -->
       <SetBlackboard output_key="current_limits_ma" value="4000,7000,8000,6000,7500,3000"/>
+      <!-- Tighter limits for the slow moves at the belt (descend, set_down, nudge_down, nudge_push), where a
+           hit on the base or the pile must stop the arm before the controller's own collision stop: about 1.5x
+           the highest normal peak of SJD runs 5-8 (2026-12-11: 840,2686,3125,881,961,998 mA). -->
+      <SetBlackboard output_key="current_limits_belt_ma" value="1500,4000,4500,1500,1500,1500"/>
       <Fallback name="pick_or_report">
         <RetryUnlessFault name="pose6d_pick" num_attempts="3">
           <Sequence name="pick_attempt">
@@ -76,13 +81,13 @@
                        velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
                 <Fallback name="pick_or_back_off">
                   <Sequence name="pick_and_put_back">
-                    <MoveL name="descend" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" pose="{grasp_pose}" velocity_percent="5" timeout_sec="60"/>
+                    <MoveL name="descend" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" pose="{grasp_pose}" velocity_percent="5" timeout_sec="60"/>
                     <GripperCloseCheck name="close_on_object" arm_id="r" dry_run="{dry_run}"
                                        object_width_m="{grasp_width_m}" close_position="{close_position}"/>
                     <MoveL name="lift" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
                     <GripperCloseCheck name="still_held" arm_id="r" dry_run="{dry_run}"
                                        object_width_m="{grasp_width_m}" close_position="{held_position}"/>
-                    <MoveL name="set_down" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" pose="{grasp_pose}" offset_z_m="0.003"
+                    <MoveL name="set_down" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" pose="{grasp_pose}" offset_z_m="0.003"
                            velocity_percent="5" timeout_sec="60"/>
                     <GripperOpenTo name="release" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
                     <MoveL name="leave" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
@@ -251,8 +256,8 @@
                velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
         <MoveJ name="nudge_above" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" joint_degrees="{nudge_above_joint_degrees}"
                velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-        <MoveL name="nudge_down" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" pose="{nudge_down_pose}" velocity_percent="5" timeout_sec="60"/>
-        <MoveL name="nudge_push" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" pose="{nudge_end_pose}" velocity_percent="5" timeout_sec="60"/>
+        <MoveL name="nudge_down" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" pose="{nudge_down_pose}" velocity_percent="5" timeout_sec="60"/>
+        <MoveL name="nudge_push" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" pose="{nudge_end_pose}" velocity_percent="5" timeout_sec="60"/>
         <MoveL name="nudge_up" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" pose="{nudge_up_pose}" velocity_percent="5" timeout_sec="60"/>
         <MoveJ name="nudge_transit_back" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" joint_degrees="{nudge_transit_joint_degrees}"
                velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>

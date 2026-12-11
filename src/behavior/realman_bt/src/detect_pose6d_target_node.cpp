@@ -142,12 +142,18 @@ bt_core::NodeStatus DetectPose6dTargetNode::start() {
   setOutput<std::string>("reason", "");
   setOutput<std::string>("screening_profile", "");
   setOutput<bool>("objects_seen", false);
-  setOutput<bool>("nudge_available", false);
-  setOutput<std::string>("nudge_transit_joint_degrees", "");
-  setOutput<std::string>("nudge_above_joint_degrees", "");
-  setOutput<std::string>("nudge_down_pose", "");
-  setOutput<std::string>("nudge_end_pose", "");
-  setOutput<std::string>("nudge_up_pose", "");
+  // Only clear the nudge plan outputs when this node is a plan_nudge=true node: detect_left and
+  // detect_right have plan_nudge=false and no nudge port remaps, so their unremapped setOutput
+  // calls would resolve to the shared blackboard keys and silently overwrite the plan written by
+  // detect_default.  Nodes with plan_nudge=false must never touch those keys.
+  if (getInput<bool>("plan_nudge").value_or(false)) {
+    setOutput<bool>("nudge_available", false);
+    setOutput<std::string>("nudge_transit_joint_degrees", "");
+    setOutput<std::string>("nudge_above_joint_degrees", "");
+    setOutput<std::string>("nudge_down_pose", "");
+    setOutput<std::string>("nudge_end_pose", "");
+    setOutput<std::string>("nudge_up_pose", "");
+  }
   try {
     ros_node_ = &requireRosNode(blackboard());
   } catch (const std::exception& error) {
@@ -275,7 +281,7 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
       const std::string detail = result.reason + ": " + result.message;
       setOutput<std::string>("reason", result.reason);
       setFailureReason(detail);
-      if (result.nudge_available) {
+      if (result.nudge_available && goal_.plan_nudge) {
         setOutput<bool>("nudge_available", true);
         setOutput<std::string>("nudge_transit_joint_degrees", formatJoints(result.nudge_transit_joint_degrees));
         setOutput<std::string>("nudge_above_joint_degrees", formatJoints(result.nudge_above_joint_degrees));

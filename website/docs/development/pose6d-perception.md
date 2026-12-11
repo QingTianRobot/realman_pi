@@ -315,7 +315,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 | 方案 | 变化 |
 |---|---|
 | `strict` | 使用配置的默认参数 |
-| `relaxed` | 仅放宽 `grasp_collision.minimum_cluster_pixels` 3 → 15（允许更稀疏的点云）；下压角仍为 40° |
+| `relaxed` | 仅把 `grasp_collision.minimum_cluster_pixels` 从 3 放宽到 15（需要更多像素才算碰撞，更小的深度聚簇不计为障碍）；下压角仍为 40° |
 
 以下参数在任何方案里都**不放宽**（配置加载时拒绝）：带面间隙 `support_clearance_m`（10 mm）、机械臂间距 / 工作区 / IK（`motion_plan`、`workspace_m`）、被压住检查（`cover_*`）、最小宽度 12 mm（`grasp_tables.min_width_m`）。
 
@@ -358,14 +358,14 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 - 若 3 个视点均未见到任何物体（`seen_default=false`、`seen_left=false`、`seen_right=false`）且没有硬失败：`belt_empty=true`，树以 **SUCCESS** 结束（传送带为空）。
 - 否则（物体可见但没有可抓候选，或上一轮推拨失败后 `policy_fault` 已置位）：`belt_empty=false`，树以 **FAILURE** 结束（`no_graspable_object`）。
 
-**最大检测次数**：3 轮 × 3 视点 = 9 次，不超过规格上限（10 次）。每轮最多 1 次推拨，全流程最多 2 次。
+**最大检测次数**：3 轮 × 3 视点 = 9 次。每次拾取尝试最多 2 次推拨（第 2、3 轮各一次），`nudge_available` 在每次尝试开始时重置。
 
 ### 停止条件（policy_fault）
 
 以下情况立即停止（`policy_fault=true`），后续视点和重试均跳过：
 
 - `DetectPose6dTarget` 返回硬失败：服务不可用、超时、视觉 / 标定 / 工具 / IK 错误。
-- `NudgePile` 中任一运动节点失败（臂通常已被控制器隔离）。
+- `NudgePile` 中任一运动节点失败（臂通常已被控制器隔离）。推拨失败时 `nudge_failed=true`，`nothing_to_pick` 跳过回采集位的 MoveJ——臂停在推拨中途，须人工确认后再运行。
 
 `no_object` 和 `no_candidate` 是正常的"扫了一圈没找到"，不设此位。
 

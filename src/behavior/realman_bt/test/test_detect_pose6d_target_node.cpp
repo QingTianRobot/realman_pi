@@ -575,7 +575,8 @@ int main(int argc, char** argv) {
     assert(state.last_previous_size == 3);
   }
 
-  // Task 7: a server-side refusal sets fault; no_candidate without a plan clears nudge_available.
+  // Task 7: a server-side refusal sets fault; no_candidate with plan_nudge=false does NOT clear
+  // nudge_available (the fix: only plan_nudge=true nodes touch nudge outputs).
   {
     Fixture f;
     state.mode = 4;
@@ -589,7 +590,38 @@ int main(int argc, char** argv) {
     f.blackboard->set<bool>("nudge_available", true);
     Node plain("plain", f.config(ros_node.get(), false));
     assert(tickUntilDone(plain, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
-    assert(!f.blackboard->get<bool>("nudge_available").value_or(true));
+    // plan_nudge not set → false; nudge_available must remain true (not cleared).
+    assert(f.blackboard->get<bool>("nudge_available").value_or(false));
+  }
+
+  // plan_nudge=false does not write nudge outputs in start() or poll(): preset keys survive
+  // regardless of the server result (no nudge plan in mode 1; full nudge plan in mode 6).
+  {
+    // mode 1: no_candidate, server returns no nudge plan.
+    {
+      Fixture f;
+      state.mode = 1;
+      assert(waitFree(state.busy, std::chrono::seconds(5)));
+      f.blackboard->set<bool>("nudge_available", true);
+      f.blackboard->set<std::string>("nudge_down", "0.1,0.2,0.3,1,0,0,0");
+      Node node("plan_false_m1", f.config(ros_node.get(), false));
+      assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+      assert(f.blackboard->get<bool>("nudge_available").value_or(false));
+      assert(f.read("nudge_down") == "0.1,0.2,0.3,1,0,0,0");
+    }
+    // mode 6: no_candidate, server returns a full nudge plan — with plan_nudge=false it must NOT
+    // be written (detect_left / detect_right must never overwrite detect_default's plan).
+    {
+      Fixture f;
+      state.mode = 6;
+      assert(waitFree(state.busy, std::chrono::seconds(5)));
+      f.blackboard->set<bool>("nudge_available", true);
+      f.blackboard->set<std::string>("nudge_down", "0.1,0.2,0.3,1,0,0,0");
+      Node node("plan_false_m6", f.config(ros_node.get(), false));
+      assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+      assert(f.blackboard->get<bool>("nudge_available").value_or(false));
+      assert(f.read("nudge_down") == "0.1,0.2,0.3,1,0,0,0");
+    }
   }
 
   executor.cancel();

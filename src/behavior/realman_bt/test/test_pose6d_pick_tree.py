@@ -23,6 +23,17 @@ def test_three_viewpoints_each_with_its_own_seen_flag_and_the_fault_flag():
     assert [d.attrib.get("plan_nudge", "false") for d in detects] == ["true", "false", "false"]
 
 
+def test_detect_left_and_right_have_no_nudge_ports():
+    """detect_left and detect_right must not remap any nudge_* port: unremapped setOutput calls
+    would otherwise resolve to the shared blackboard keys and silently erase detect_default's plan."""
+    detects = _detects(_trees()["FindTarget"])
+    nudge_attrs = {"nudge_available", "nudge_transit_joint_degrees", "nudge_above_joint_degrees",
+                   "nudge_down_pose", "nudge_end_pose", "nudge_up_pose"}
+    for detect in detects[1:]:  # detect_left, detect_right
+        assert nudge_attrs.isdisjoint(detect.attrib), (
+            f"{detect.attrib.get('name')} must not have nudge_* attributes")
+
+
 def test_every_viewpoint_is_guarded_by_the_fault_flag():
     views = _trees()["FindTarget"].find(".//Fallback[@name='viewpoints']")
     for view in views:
@@ -38,6 +49,21 @@ def test_at_most_three_rounds_and_the_nudge_runs_only_when_planned():
     assert gate[1].tag == "SubTree" and gate[1].attrib["ID"] == "NudgePile"
 
 
+def test_nudge_available_and_nudge_failed_reset_per_pick_attempt():
+    """nudge_available and nudge_failed must be reset inside pick_attempt (not just at MainTree start)
+    so a nudge plan from attempt N never bleeds into attempt N+1."""
+    main = _trees()["MainTree"]
+    attempt = main.find(".//Sequence[@name='pick_attempt']")
+    set_bools = {c.attrib["key"]: c.attrib["value"] for c in attempt if c.tag == "SetBool"}
+    assert set_bools.get("nudge_available") == "false", "nudge_available must be reset in pick_attempt"
+    assert set_bools.get("nudge_failed") == "false", "nudge_failed must be reset in pick_attempt"
+    # Also verify MainTree-level init (belt_empty row is unique to MainTree top-level sequence).
+    top = main.find("Sequence[@name='pose6d_pick_run']")
+    top_bools = {c.attrib["key"]: c.attrib["value"] for c in top if c.tag == "SetBool"}
+    assert top_bools.get("nudge_available") == "false"
+    assert top_bools.get("nudge_failed") == "false"
+
+
 def test_nudge_closes_the_jaws_pushes_slowly_and_stops_the_run_if_a_motion_fails():
     nudge = _trees()["NudgePile"]
     ok, failed = list(nudge.find("Fallback"))
@@ -48,6 +74,42 @@ def test_nudge_closes_the_jaws_pushes_slowly_and_stops_the_run_if_a_motion_fails
     assert [m.attrib["pose"] for m in moves] == ["{nudge_down_pose}", "{nudge_end_pose}", "{nudge_up_pose}"]
     assert all(m.attrib["velocity_percent"] == "5" for m in moves)
     assert any(c.tag == "SetBool" and c.attrib == {"key": "policy_fault", "value": "true"} for c in failed)
+    # nudge_failed=true must be set so nothing_to_pick can skip the capture return move.
+    assert any(c.tag == "SetBool" and c.attrib == {"key": "nudge_failed", "value": "true"} for c in failed)
+
+
+def test_capture_move_skipped_after_failed_nudge():
+    """After a failed nudge the arm is stopped mid-push; moving to capture is unsafe.
+    capture_or_stay must be a Fallback whose first child is CheckBool nudge_failed expected=true."""
+    end = _trees()["FindTarget"].find(".//Sequence[@name='nothing_to_pick']")
+    capture_fb = end.find("Fallback[@name='capture_or_stay']")
+    assert capture_fb is not None, "nothing_to_pick must have a Fallback[@name='capture_or_stay']"
+    guard, move = list(capture_fb)[:2]
+    assert guard.tag == "CheckBool" and guard.attrib == {"key": "nudge_failed", "expected": "true"}
+    assert move.tag == "MoveJ" and move.attrib.get("name") == "capture_after_search"
+    assert move.attrib["joint_degrees"] == CAPTURE
+
+
+def test_search_fault_classification_and_stopped_on_fault_in_nothing_to_pick():
+    """nothing_to_pick must classify search_fault (a pre-existing policy_fault from the search),
+    then end with stopped_on_fault → no_graspable_object → stop_search."""
+    end = _trees()["FindTarget"].find(".//Sequence[@name='nothing_to_pick']")
+    # classify_fault Fallback sets search_fault before the final SetBool policy_fault=true.
+    classify_fb = end.find("Fallback[@name='classify_fault']")
+    assert classify_fb is not None
+    seq, fallback_set = list(classify_fb)
+    assert seq.tag == "Sequence"
+    checks = list(seq)
+    assert checks[0].attrib == {"key": "policy_fault", "expected": "true"}
+    assert checks[1].attrib == {"key": "search_fault", "value": "true"}
+    assert fallback_set.attrib == {"key": "search_fault", "value": "false"}
+    # Terminal sequence: stopped_on_fault → no_graspable_object → stop_search.
+    children = list(end)
+    names = [c.attrib.get("name") for c in children if c.tag == "CheckBool"]
+    assert "stopped_on_fault" in names
+    assert names.index("stopped_on_fault") < names.index("no_graspable_object") < names.index("stop_search")
+    stopped = end.find("CheckBool[@name='stopped_on_fault']")
+    assert stopped.attrib == {"name": "stopped_on_fault", "key": "search_fault", "expected": "false"}
 
 
 def test_belt_empty_only_without_a_fault_and_with_nothing_seen():

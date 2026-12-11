@@ -41,7 +41,8 @@ std::vector<double> parseAvoidPositions(const std::string& text);
 // avoid_positions ("x,y,z;..." in base) makes pose6d skip objects near those points; object_position is the selected
 // object's origin in base, which RememberAvoidPosition appends to that list after a failed grasp.
 // screening_profiles: comma list of profiles (from pose6d_perception.yaml) tried in order; empty = configured order.
-// last_nudge_direction_: remembered across runs; sent as previous_nudge_direction in the next goal.
+// last_nudge_direction_: the direction of the last plan the tree executed (nudge_executed=true at the next start,
+// or every returned plan when nudge_executed is not remapped); sent as previous_nudge_direction in each goal.
 class DetectPose6dTargetNode final : public bt_core::ActionNode {
  public:
   using bt_core::ActionNode::ActionNode;
@@ -75,9 +76,12 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
   Action::Goal goal_;
   bool require_motion_check_{true};
   double timeout_sec_{0.0};  // timeout_sec port value of the current run
-  // Remembered nudge direction from the last result with nudge_available=true; sent as
-  // previous_nudge_direction in the next goal so the server picks a different direction.
+  // Direction of the last nudge plan the tree executed; sent as previous_nudge_direction in every goal so
+  // the server picks a different direction.
   std::vector<double> last_nudge_direction_;
+  // Direction of the plan the last run returned; becomes last_nudge_direction_ at the next start only if the
+  // tree reports it executed that plan (nudge_executed).
+  std::vector<double> pending_nudge_direction_;
   bool started_{false};
   bool sent_{false};
   std::shared_future<GoalHandle::SharedPtr> goal_future_;

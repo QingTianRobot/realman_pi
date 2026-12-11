@@ -85,6 +85,9 @@ bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
       bt_core::InputPort<std::string>("screening_profiles", "",
                                       "Screening profiles to try in order, comma list; empty = pose6d's configured order"),
       bt_core::InputPort<bool>("plan_nudge", "false", "On no_candidate also plan a nudge of the pile (default viewpoint only)"),
+      bt_core::BidirectionalPort<bool>("nudge_executed",
+                                       "Set true by the tree after it pushed along the last nudge plan; read and reset "
+                                       "to false at the next start. Unremapped: every returned plan counts as executed"),
       bt_core::OutputPort<std::string>("object_position", "Selected object's origin x,y,z in base (m)"),
       bt_core::OutputPort<std::string>("transit_pose", "Transit TCP pose above the prepare pose, x,y,z,qw,qx,qy,qz in base (m)"),
       bt_core::OutputPort<std::string>("transit_joint_degrees", "Transit joints a,b,c,d,e,f (deg): MoveJ here first"),
@@ -153,6 +156,18 @@ bt_core::NodeStatus DetectPose6dTargetNode::start() {
     setOutput<std::string>("nudge_down_pose", "");
     setOutput<std::string>("nudge_end_pose", "");
     setOutput<std::string>("nudge_up_pose", "");
+    // The previous nudge direction is the one the tree actually pushed along. A returned plan is only
+    // pending: the tree may never execute it (a later viewpoint found a target, or it was the last round).
+    // The tree reports execution through nudge_executed (NudgePile sets it true); the node reads and resets
+    // it here. Unremapped (older trees): every returned plan counts as executed.
+    if (!pending_nudge_direction_.empty()) {
+      const bool reported = config().port_remap.count("nudge_executed") != 0;
+      if (!reported || getInput<bool>("nudge_executed").value_or(false)) {
+        last_nudge_direction_ = pending_nudge_direction_;
+      }
+      pending_nudge_direction_.clear();
+    }
+    if (config().port_remap.count("nudge_executed")) setOutput<bool>("nudge_executed", false);
   }
   try {
     ros_node_ = &requireRosNode(blackboard());
@@ -288,7 +303,7 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
         setOutput<std::string>("nudge_down_pose", formatPose(result.nudge_down_position_m, result.nudge_quaternion_wxyz));
         setOutput<std::string>("nudge_end_pose", formatPose(result.nudge_end_position_m, result.nudge_quaternion_wxyz));
         setOutput<std::string>("nudge_up_pose", formatPose(result.nudge_up_position_m, result.nudge_quaternion_wxyz));
-        last_nudge_direction_.assign(result.nudge_direction.begin(), result.nudge_direction.end());
+        pending_nudge_direction_.assign(result.nudge_direction.begin(), result.nudge_direction.end());
       }
       recordPolicyEvent(blackboard(), "INFO", name(), "detect", detail);
       RCLCPP_INFO(ros_node_->get_logger(), "[%s] %s", name().c_str(), detail.c_str());

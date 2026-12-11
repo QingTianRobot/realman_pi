@@ -41,6 +41,7 @@
       <SetBool key="belt_empty" value="false"/>
       <SetBool key="nudge_available" value="false"/>
       <SetBool key="nudge_failed" value="false"/>
+      <SetBool key="nudge_executed" value="false"/>
       <Fallback name="pick_or_report">
         <RetryUnlessFault name="pose6d_pick" num_attempts="3">
           <Sequence name="pick_attempt">
@@ -50,6 +51,7 @@
             <SetBool key="policy_fault" value="false"/>
             <SetBool key="nudge_available" value="false"/>
             <SetBool key="nudge_failed" value="false"/>
+            <SetBool key="nudge_executed" value="false"/>
             <SubTree ID="FindTarget"/>
             <GripperOpenTo name="open_to_width" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
             <MoveJ name="transit" arm_id="r" dry_run="{dry_run}" joint_degrees="{transit_joint_degrees}"
@@ -118,7 +120,7 @@
               <DetectPose6dTarget name="detect_default" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
                                   screening_profiles="strict,relaxed" plan_nudge="true"
                                   objects_seen="{seen_default}" fault="{policy_fault}"
-                                  nudge_available="{nudge_available}"
+                                  nudge_available="{nudge_available}" nudge_executed="{nudge_executed}"
                                   nudge_transit_joint_degrees="{nudge_transit_joint_degrees}"
                                   nudge_above_joint_degrees="{nudge_above_joint_degrees}"
                                   nudge_down_pose="{nudge_down_pose}" nudge_end_pose="{nudge_end_pose}"
@@ -222,6 +224,9 @@
         <MoveJ name="nudge_transit_back" arm_id="r" dry_run="{dry_run}" joint_degrees="{nudge_transit_joint_degrees}"
                velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
         <SetBool key="nudge_available" value="false"/>
+        <!-- detect_default sends this push's direction as previous_nudge_direction next time (and only an
+             executed push's direction: a plan that was never pushed is forgotten). -->
+        <SetBool key="nudge_executed" value="true"/>
       </Sequence>
       <Sequence name="nudge_failed">
         <SetBool key="nudge_available" value="false"/>

@@ -27,7 +27,7 @@ def test_detect_left_and_right_have_no_nudge_ports():
     """detect_left and detect_right must not remap any nudge_* port: unremapped setOutput calls
     would otherwise resolve to the shared blackboard keys and silently erase detect_default's plan."""
     detects = _detects(_trees()["FindTarget"])
-    nudge_attrs = {"nudge_available", "nudge_transit_joint_degrees", "nudge_above_joint_degrees",
+    nudge_attrs = {"nudge_available", "nudge_executed", "nudge_transit_joint_degrees", "nudge_above_joint_degrees",
                    "nudge_down_pose", "nudge_end_pose", "nudge_up_pose"}
     for detect in detects[1:]:  # detect_left, detect_right
         assert nudge_attrs.isdisjoint(detect.attrib), (
@@ -155,3 +155,14 @@ def test_a_viewpoint_counts_as_empty_only_after_its_detection_ran():
     round_ = _trees()["FindTarget"].find(".//Sequence[@name='look_round']")
     inits = {c.attrib["key"]: c.attrib["value"] for c in round_ if c.tag == "SetBool"}
     assert inits == {"seen_default": "true", "seen_left": "true", "seen_right": "true"}
+
+
+def test_only_an_executed_push_becomes_the_previous_direction():
+    """NudgePile reports a finished push through nudge_executed; detect_default reads it (and resets it), so a
+    plan that was never pushed does not steer the next direction. Reset per pick attempt."""
+    trees = _trees()
+    assert _detects(trees["FindTarget"])[0].attrib["nudge_executed"] == "{nudge_executed}"
+    ok = trees["NudgePile"].find("Fallback/Sequence[@name='nudge']")
+    assert ok[-1].attrib == {"key": "nudge_executed", "value": "true"}
+    attempt = trees["MainTree"].find(".//Sequence[@name='pick_attempt']")
+    assert {"key": "nudge_executed", "value": "false"} in [c.attrib for c in attempt if c.tag == "SetBool"]

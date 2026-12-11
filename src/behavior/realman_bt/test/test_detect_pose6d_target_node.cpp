@@ -575,6 +575,34 @@ int main(int argc, char** argv) {
     assert(state.last_previous_size == 3);
   }
 
+  // With nudge_executed remapped, only a plan the tree reports as executed becomes the previous direction:
+  // a plan left unused (the search ended, a target was found elsewhere) is forgotten, and the node resets the
+  // flag once it has read it.
+  {
+    Fixture f;
+    state.mode = 6;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    auto config = f.config(ros_node.get(), false);
+    config.port_values["plan_nudge"] = "true";
+    config.port_remap["nudge_executed"] = "nudge_executed";
+    Node node("nudge_executed", config);
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(state.last_previous_size == 0);
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    f.blackboard->set<bool>("nudge_executed", false);           // plan not used
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(state.last_previous_size == 0);
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    f.blackboard->set<bool>("nudge_executed", true);            // NudgePile pushed along the last plan
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(state.last_previous_size == 3);
+    assert(!f.blackboard->get<bool>("nudge_executed").value_or(true));
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    f.blackboard->set<bool>("nudge_executed", false);           // the executed direction is kept
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(state.last_previous_size == 3);
+  }
+
   // Task 7: a server-side refusal sets fault; no_candidate with plan_nudge=false does NOT clear
   // nudge_available (the fix: only plan_nudge=true nodes touch nudge outputs).
   {

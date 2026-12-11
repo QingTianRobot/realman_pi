@@ -102,7 +102,8 @@ class DetectStub final : public bt_core::ActionNode {
   using bt_core::ActionNode::ActionNode;
   static bt_core::PortsList providedPorts() {
     return stringPorts({"arm_id", "dry_run", "timeout_sec", "screening_profiles", "plan_nudge", "objects_seen",
-                        "fault", "nudge_available", "nudge_transit_joint_degrees", "nudge_above_joint_degrees",
+                        "fault", "nudge_available", "nudge_executed", "nudge_transit_joint_degrees",
+                        "nudge_above_joint_degrees",
                         "nudge_down_pose", "nudge_end_pose", "nudge_up_pose", "avoid_positions",
                         "object_position", "transit_joint_degrees", "prepare_joint_degrees", "prepare_pose",
                         "grasp_pose", "required_opening_m"});

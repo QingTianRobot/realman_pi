@@ -121,9 +121,15 @@ flowchart TD
 
 每个臂的驱动是独立进程，`RealManSdkAdapter` 在第一次连接时创建一个 `RoboticArm(mode)`（SDK 在此执行进程级
 `rm_init()`），之后整个进程生命周期都保留这个对象。首次连接失败、断线、`/disconnect` 服务、回调注册失败、
-状态读取异常以及事件通道恢复，都只做两件事：用 `rm_delete_robot_arm()` 释放本臂的旧句柄（仅当旧句柄 id 有效；
-`id=-1` 的无效句柄从未在 SDK 中登记，直接丢弃），再在同一对象上调用 `rm_create_robot_arm()`。失败时对象保留，
-下一次重试继续在同一个 SDK 状态上重建，臂恢复应答后的第一次重试就会连上，不需要重启容器。
+状态读取异常以及事件通道恢复，都只做两件事：用 `rm_delete_robot_arm()` 释放本臂的旧句柄（仅当旧句柄 id 有效），
+再在同一对象上调用 `rm_create_robot_arm()`。失败时对象保留，下一次重试继续在同一个 SDK 状态上重建，臂恢复应答后的
+第一次重试就会连上，不需要重启容器。
+
+连不上的 `rm_create_robot_arm()` 虽然返回 `id=-1`，仍占用 SDK 的一个句柄槽位，所以失败后立即再调用一次
+`rm_delete_robot_arm()` 把它还回去。SDK（C API 1.1.6）每个进程只有 5 个槽位：2026-12-11 在无网络容器里对不可达地址
+实测，不还槽位时第 6 次创建报 `robot num is max` 并返回 NULL（Python 层抛 `NULL pointer access`），之后再也连不上；
+还槽位后连续 79 次创建都只是 `id=-1`。旧实现直接丢弃无效句柄，SJD 的 `r` 臂在碰撞急停断线后、断电的 `m` 臂从启动起
+都因此永久卡住，只能重启驱动进程。
 
 `rm_destroy()` 是类方法，会关闭本进程的全部连接并销毁 SDK 线程；之后即使重新 `RoboticArm(mode)`，
 `rm_create_robot_arm()` 也会一直返回 `id=-1`（日志表现为每 5 s 一次

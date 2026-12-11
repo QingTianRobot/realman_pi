@@ -9,14 +9,17 @@
 #include <utility>
 
 #include "bt_core/xml_parser.hpp"
+#include "bt_nodes/action/always_failure_node.hpp"
 #include "bt_nodes/control/fallback_node.hpp"
 #include "bt_nodes/control/reactive_fallback_node.hpp"
 #include "bt_nodes/control/reactive_sequence_node.hpp"
 #include "bt_nodes/control/sequence_node.hpp"
 #include "bt_nodes/data/check_bool_node.hpp"
+#include "bt_nodes/data/set_blackboard_node.hpp"
 #include "bt_nodes/data/set_bool_node.hpp"
 #include "bt_nodes/decorator/repeat_node.hpp"
 #include "bt_nodes/decorator/retry_node.hpp"
+#include "bt_nodes/timer/delay_node.hpp"
 #include "realman_bt/cartesian_velocity_for_duration_node.hpp"
 #include "realman_bt/detect_pose6d_target_node.hpp"
 #include "realman_bt/gripper_ready_node.hpp"
@@ -164,6 +167,9 @@ RealmanBtExecutorNode::RealmanBtExecutorNode(const rclcpp::NodeOptions& options)
   factory_.registerNodeType<bt_nodes::RetryNode>("Retry");
   factory_.registerNodeType<bt_nodes::SetBoolNode>("SetBool");
   factory_.registerNodeType<bt_nodes::CheckBoolNode>("CheckBool");
+  factory_.registerNodeType<bt_nodes::SetBlackboardNode>("SetBlackboard");
+  factory_.registerNodeType<bt_nodes::DelayNode>("Delay");
+  factory_.registerNodeType<bt_nodes::AlwaysFailureNode>("AlwaysFailure");
   factory_.registerNodeType<RetryUnlessFaultNode>("RetryUnlessFault");
   factory_.registerNodeType<MotionDwellMonitorNode>("MotionDwellMonitor");
   factory_.registerNodeType<GripperReadyNode>("GripperReady");

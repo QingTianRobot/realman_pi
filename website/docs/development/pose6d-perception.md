@@ -290,13 +290,23 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 | 8 | `MoveL set_down`、`GripperOpenTo release`、`MoveL leave` | 下到抓取位上方 3 mm（`offset_z_m="0.003"`），张开，直线回准备位 |
 | 9 | `MoveJ transit_back`、`MoveJ capture_back`、`CheckBool` | 经过渡位回采集位；`pose6d_pick_ok` 决定整棵树成功或失败 |
 
-步骤 5–8 任一步失败时，`Fallback` 执行 `back_off`：张开到 `required_opening_m`，直线回准备位，再用 `RememberAvoidPosition` 把这个物体的位置追加到 `failed_positions`，然后照常经过渡位回采集位，`CheckBool` 让这次尝试失败。直线回到准备位是安全的，因为下降走的就是这条线。
+步骤 5–8 任一步失败时，`Fallback` 执行 `back_off`：张开到 `required_opening_m`，直线回准备位，再用 `RememberAvoidPosition` 把这个物体的位置追加到 `failed_positions`，然后照常经过渡位回采集位，`CheckBool` 让这次尝试失败。直线回到准备位是安全的，因为下降走的就是这条线。回准备位的 `back_off_up` 被拒绝时每 5 s 重试一次，最多 12 次（约 1 分钟）：控制器碰撞急停后驱动会断线再重连，重连之前的运动都会被拒。
+
+找到目标之后，除了步骤 5–8 由 `back_off` 处理以外，任何运动失败（张开、过渡位、准备位、`back_off_up` 12 次都没成功、回过渡位、回采集位）都置位 `policy_fault`，在 `stopped_on_motion_fault` 结束整棵树，不再去换视点。这时机械臂停在哪里不确定；2026-12-11 第 3 次实跑下降时撞到底座、驱动断线后，旧的树仍去换视点，每个视点的运动都被立即拒绝，白白转完所有尝试。
+
+### 关节电流保护
+
+2026-12-11 第 3 次实跑在下降时碰到了机械臂底座，最后由控制器自己的碰撞检测急停。树里现在也看电流：过渡位、准备位、步骤 5–8 的四次直线运动和推拨的各段运动都带 `current_limits_ma="{current_limits_ma}"`，运动进行中只要任一关节电流（`/r/joint_currents`，mA，取绝对值）持续 0.2 s 超过限值，就取消这次运动并以 overcurrent 失败。步骤 5–8 的超限按上面的 `back_off` 处理：直线抬回准备位、跳过这个物体、换下一个，不算故障；其他运动超限按运动故障停下。`back_off_up` 不带保护：刚因接触停下时关节还在受力，带保护会马上再次超限。
+
+限值在树开头用 `SetBlackboard` 设一次，初值取 `config/ros/policy_task.yaml` 中 `current_guard` 的限值 `4000,7000,8000,6000,7500,3000`。这只是不会误停的起点，还没有证明能在控制器急停前发现碰到底座。每次真实运动结束都会记一条 `currents` 事件和日志，给出这次运动各关节的电流峰值（例如 `peak |current| mA 70,1448,9000,...`）；跑几次完整抓取后按各段的正常峰值收紧限值。采集位静止时 `r` 的电流约为 `-70,-1448,-1441,-239,0,92` mA。
 
 整次尝试包在 `RetryUnlessFault num_attempts="3"` 里：抓取失败后重新拍照识别，跳过已失败的物体，最多 3 次。2026-12-10 在 SJD 上连续两次失败都落在同一个插头上（换了抓取位也一样），说明那个插头的位姿本身偏了，换别的插头比反复抓它更有用。`FindTarget` 搜索结束仍没有目标时会先置位 `policy_fault` 再回采集位，所以不再重试（换视点和推拨已经在搜索内部做过）。跳过半径 25 mm 是 pose6d 的默认值（`avoid_radius_m`），比相邻插头的中心距小。
 
 新节点：
 
 - **`MoveL`**：向 `/<arm>/execute_motion` 发 MOVEL，`pose` 为 `x,y,z,qw,qx,qy,qz`（与识别输出同格式），参考系为工作系 `cell`（各臂单位变换，即基座系）。等待、超时、取消和 halt 与 `MoveJ` 共用同一实现。
+- **`MoveJ` / `MoveL` 的电流保护端口**：`current_limits_ma`（六个正数，mA，按绝对值比较；空 = 不保护）和 `current_sustain_sec`（默认 0.2）。保护触发时按超时的方式取消 goal，失败原因形如 `MoveL stopped on overcurrent: J3 9000 mA > 8000 mA for 0.2 s`。
+- **`Delay`、`AlwaysFailure`、`SetBlackboard`**：vendored BehaviorTree 库里现成的节点，执行器从这次起注册它们；`back_off_up` 的等待重试和电流限值设定用到。
 - **`GripperOpenTo`**：调用 `/<gripper>/percentage`，`percentage = opening_m / 0.0965`，截断到 [0, 1]。开口与百分比并非严格线性，但 0.25（24 mm）实测可用。
 - **`GripperCloseCheck`**：调用 `/<gripper>/close`，应答 0.3 s 后读 `/<gripper>/position`，按窗口判断。接了 `object_width_m` 时窗口由物体宽度和压缩量算出，`min_position`/`max_position` 不再起作用；没接时仍用这两个固定值。`grasp_check` 服务会把提前停住误报为夹住，所以不用它。2026-12-11 第一次整棵树实跑：两次夹颈停在 7215、7241，按换算指间距约 14.7 mm、几乎没压缩，现场看到是下降时指尖蹭到插头、插头偏了，软指垫再一变形，没有夹正；这种情况仍判为没夹住。
 - **`RememberAvoidPosition`**：把 `position`（`x,y,z`）追加到 `list` 指向的黑板键（`x,y,z;x,y,z`，键不存在视为空表）。`position` 为空（dry run）时不改动。`DetectPose6dTarget` 的 `avoid_positions` 读同一个键，放进 goal 的 `avoid_positions_m`；pose6d 对原点（基座系）落在任一点 `avoid_radius_m` 内的实例不做抓取筛选，原因记为「跳过：……之前抓取失败」。

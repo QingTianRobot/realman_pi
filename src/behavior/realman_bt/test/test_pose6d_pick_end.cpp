@@ -25,9 +25,11 @@
 #include "bt_core/leaf_node.hpp"
 #include "bt_core/node_factory.hpp"
 #include "bt_core/xml_parser.hpp"
+#include "bt_nodes/action/always_failure_node.hpp"
 #include "bt_nodes/control/fallback_node.hpp"
 #include "bt_nodes/control/sequence_node.hpp"
 #include "bt_nodes/data/check_bool_node.hpp"
+#include "bt_nodes/data/set_blackboard_node.hpp"
 #include "bt_nodes/data/set_bool_node.hpp"
 #include "bt_nodes/decorator/retry_node.hpp"
 #include "realman_bt/retry_unless_fault_node.hpp"
@@ -40,11 +42,14 @@ struct DetectResult {
   bool seen{true};
   bool fault{false};
   bool nudge{false};
+  bool found{false};   // a graspable target: the detection succeeds
 };
 
 // What the stubs do in one scenario, and what they saw.
 struct World {
   std::set<std::string> failing_motions;
+  std::map<std::string, int> fail_first;   // motion -> how many of its first ticks fail
+  int delays{0};                           // Delay leaves ticked (instant in this test)
   std::function<DetectResult(const std::string& name, int call)> detect =
       [](const std::string&, int) { return DetectResult{}; };
   std::vector<std::string> motions;     // motion/gripper leaves ticked, in order
@@ -64,6 +69,11 @@ class MotionStub : public bt_core::ActionNode {
   using bt_core::ActionNode::ActionNode;
   NodeStatus tick() override {
     world->motions.push_back(name());
+    auto first = world->fail_first.find(name());
+    if (first != world->fail_first.end() && first->second > 0) {
+      --first->second;
+      return NodeStatus::FAILURE;
+    }
     return world->failing_motions.count(name()) ? NodeStatus::FAILURE : NodeStatus::SUCCESS;
   }
 };
@@ -72,13 +82,14 @@ struct MoveJStub final : MotionStub {
   using MotionStub::MotionStub;
   static bt_core::PortsList providedPorts() {
     return stringPorts({"arm_id", "dry_run", "joint_degrees", "velocity_percent", "blend_radius_percent",
-                        "timeout_sec"});
+                        "timeout_sec", "current_limits_ma", "current_sustain_sec"});
   }
 };
 struct MoveLStub final : MotionStub {
   using MotionStub::MotionStub;
   static bt_core::PortsList providedPorts() {
-    return stringPorts({"arm_id", "dry_run", "pose", "offset_z_m", "velocity_percent", "timeout_sec"});
+    return stringPorts({"arm_id", "dry_run", "pose", "offset_z_m", "velocity_percent", "timeout_sec",
+                        "current_limits_ma", "current_sustain_sec"});
   }
 };
 struct GripperOpenToStub final : MotionStub {
@@ -89,6 +100,15 @@ struct GripperCloseCheckStub final : MotionStub {
   using MotionStub::MotionStub;
   static bt_core::PortsList providedPorts() {
     return stringPorts({"arm_id", "dry_run", "object_width_m", "close_position"});
+  }
+};
+// Delay is a real wait in the tree (5 s between back-off tries); here it only counts.
+struct DelayStub final : bt_core::ActionNode {
+  using bt_core::ActionNode::ActionNode;
+  static bt_core::PortsList providedPorts() { return stringPorts({"delay_ms"}); }
+  NodeStatus tick() override {
+    ++world->delays;
+    return NodeStatus::SUCCESS;
   }
 };
 struct RememberAvoidPositionStub final : MotionStub {
@@ -120,7 +140,7 @@ class DetectStub final : public bt_core::ActionNode {
     }
     setOutput<bool>("objects_seen", result.seen);
     if (plans && result.nudge) setOutput<bool>("nudge_available", true);
-    return NodeStatus::FAILURE;  // no_object / no_candidate
+    return result.found ? NodeStatus::SUCCESS : NodeStatus::FAILURE;  // else no_object / no_candidate
   }
 };
 
@@ -138,7 +158,7 @@ struct Run {
 };
 
 const std::set<std::string> kEnds = {"stopped_on_fault", "no_graspable_object", "stop_search",
-                                     "capture_move_failed", "nudge_motion_failed"};
+                                     "capture_move_failed", "nudge_motion_failed", "stopped_on_motion_fault"};
 
 Run run(World& scenario) {
   world = &scenario;
@@ -148,6 +168,9 @@ Run run(World& scenario) {
   factory.registerNodeType<bt_nodes::RetryNode>("Retry");
   factory.registerNodeType<bt_nodes::SetBoolNode>("SetBool");
   factory.registerNodeType<bt_nodes::CheckBoolNode>("CheckBool");
+  factory.registerNodeType<bt_nodes::SetBlackboardNode>("SetBlackboard");
+  factory.registerNodeType<bt_nodes::AlwaysFailureNode>("AlwaysFailure");
+  factory.registerNodeType<DelayStub>("Delay");
   factory.registerNodeType<realman_bt::RetryUnlessFaultNode>("RetryUnlessFault");
   factory.registerNodeType<MoveJStub>("MoveJ");
   factory.registerNodeType<MoveLStub>("MoveL");
@@ -252,6 +275,69 @@ void testFailedViewpointMoveIsNotAnEmptyBelt() {
   assert(r.failed_ends == std::vector<std::string>{"no_graspable_object"});
 }
 
+// A pick move stopped on contact (e.g. the joint-current guard on descend): back off, skip that object, try
+// again; three such attempts end without a fault (no stopped_on_motion_fault), never cycling the viewpoints
+// after a motion fault.
+void testStoppedDescendBacksOffAndTriesAgain() {
+  World w;
+  w.failing_motions = {"descend"};
+  w.detect = [](const std::string&, int) { return DetectResult{true, false, false, true}; };
+  const Run r = run(w);
+  assert(r.status == NodeStatus::FAILURE);
+  assert(!r.policy_fault);
+  assert(count(w.motions, "descend") == 3);
+  assert(count(w.motions, "back_off_up") == 3);
+  assert(count(w.motions, "skip_next_time") == 3);
+  assert(count(w.motions, "capture_back") == 3);
+  assert(w.detections == std::vector<std::string>(3, "detect_default"));
+  assert(r.failed_ends.empty());
+}
+
+// The back-off move is rejected while the driver reconnects (controller collision stop): it waits and tries
+// again, then carries on with the pick cycle.
+void testBackOffWaitsForTheDriverToComeBack() {
+  World w;
+  w.fail_first = {{"descend", 1}, {"back_off_up", 4}};
+  w.detect = [](const std::string&, int) { return DetectResult{true, false, false, true}; };
+  const Run r = run(w);
+  assert(r.status == NodeStatus::SUCCESS);
+  assert(!r.policy_fault);
+  assert(count(w.motions, "back_off_up") == 5);
+  assert(w.delays == 4);
+  assert(count(w.motions, "skip_next_time") == 1);
+  assert(count(w.motions, "descend") == 2);   // the second attempt picked
+}
+
+// A back-off that never gets up is a fault: the run stops where the arm is, with no viewpoint, return or
+// further pick move after it.
+void testBackOffThatNeverGetsUpStopsTheRun() {
+  World w;
+  w.failing_motions = {"descend", "back_off_up"};
+  w.detect = [](const std::string&, int) { return DetectResult{true, false, false, true}; };
+  const Run r = run(w);
+  assert(r.status == NodeStatus::FAILURE);
+  assert(r.policy_fault);
+  assert(count(w.motions, "back_off_up") == 12);
+  assert(w.motions.back() == "back_off_up");
+  assert(w.detections.size() == 1);
+  assert(r.failed_ends == std::vector<std::string>{"stopped_on_motion_fault"});
+}
+
+// Any other motion failure after the target was found (here the return move) stops the run the same way.
+void testFailedPickMotionStopsTheRun() {
+  for (const char* motion : {"open_to_width", "transit", "prepare", "transit_back", "capture_back"}) {
+    World w;
+    w.failing_motions = {motion};
+    w.detect = [](const std::string&, int) { return DetectResult{true, false, false, true}; };
+    const Run r = run(w);
+    assert(r.status == NodeStatus::FAILURE);
+    assert(r.policy_fault);
+    assert(w.motions.back() == motion);
+    assert(w.detections.size() == 1);
+    assert(r.failed_ends == std::vector<std::string>{"stopped_on_motion_fault"});
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -261,6 +347,10 @@ int main() {
   testDetectionErrorStopsTheRun();
   testFailedReturnMoveStillEndsTheRun();
   testFailedViewpointMoveIsNotAnEmptyBelt();
-  std::cout << "test_pose6d_pick_end: 6 scenarios passed\n";
+  testStoppedDescendBacksOffAndTriesAgain();
+  testBackOffWaitsForTheDriverToComeBack();
+  testBackOffThatNeverGetsUpStopsTheRun();
+  testFailedPickMotionStopsTheRun();
+  std::cout << "test_pose6d_pick_end: 10 scenarios passed\n";
   return 0;
 }

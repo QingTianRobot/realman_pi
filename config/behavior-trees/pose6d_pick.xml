@@ -17,8 +17,19 @@
      3. If FindTarget succeeded: GripperOpenTo, MoveJ transit+prepare, Fallback pick_or_back_off.
         4. MoveL descend, GripperCloseCheck, MoveL lift, GripperCloseCheck, MoveL set_down, GripperOpenTo release,
            MoveL leave: picks and puts back; sets pose6d_pick_ok.
-        Any failure from step 4 on runs back_off: open, MoveL up to prepare, remember position.
+        Any failure from step 4 on runs back_off: open, MoveL up to prepare (retried every 5 s for about a
+        minute, so a driver that lost its link after a controller collision stop can reconnect first),
+        remember position. A pick that backed off is a failed attempt, not a fault.
      5. MoveJ transit_back, MoveJ capture_back, CheckBool pose6d_pick_ok.
+     Any other motion failure after FindTarget (open, transit, prepare, a back-off that never got up, the
+     return moves) sets policy_fault and ends the run at stopped_on_motion_fault: the arm is in an unknown
+     place, so it must not go on to the viewpoints.
+
+     Joint-current guard: every MoveJ/MoveL near the belt (transit, prepare, the pick moves and the nudge
+     moves) carries current_limits_ma="{current_limits_ma}" (set once below, mA, absolute, per joint): a joint
+     held over its limit for 0.2 s stops that motion with an overcurrent failure, which the pick moves turn
+     into a back-off. back_off_up has no guard: right after a stop on contact the joints are still loaded.
+     Every live motion logs its joint peak currents ("currents" events), the data the limits are tuned from.
      RetryUnlessFault(3) wraps steps 2-5; FindTarget sets policy_fault before its return move, so a search that
      found nothing never restarts, and pick_or_report turns belt_empty=true into SUCCESS.
 
@@ -42,6 +53,9 @@
       <SetBool key="nudge_available" value="false"/>
       <SetBool key="nudge_failed" value="false"/>
       <SetBool key="nudge_executed" value="false"/>
+      <!-- Joint-current limits (mA) for the guarded moves. Start value = the PolicySupervisor current_guard
+           limits (config/ros/policy_task.yaml); tighten from the "currents" peaks of real picks. -->
+      <SetBlackboard output_key="current_limits_ma" value="4000,7000,8000,6000,7500,3000"/>
       <Fallback name="pick_or_report">
         <RetryUnlessFault name="pose6d_pick" num_attempts="3">
           <Sequence name="pick_attempt">
@@ -53,36 +67,52 @@
             <SetBool key="nudge_failed" value="false"/>
             <SetBool key="nudge_executed" value="false"/>
             <SubTree ID="FindTarget"/>
-            <GripperOpenTo name="open_to_width" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
-            <MoveJ name="transit" arm_id="r" dry_run="{dry_run}" joint_degrees="{transit_joint_degrees}"
-                   velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-            <MoveJ name="prepare" arm_id="r" dry_run="{dry_run}" joint_degrees="{prepare_joint_degrees}"
-                   velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-            <Fallback name="pick_or_back_off">
-              <Sequence name="pick_and_put_back">
-                <MoveL name="descend" arm_id="r" dry_run="{dry_run}" pose="{grasp_pose}" velocity_percent="5" timeout_sec="60"/>
-                <GripperCloseCheck name="close_on_object" arm_id="r" dry_run="{dry_run}"
-                                   object_width_m="{grasp_width_m}" close_position="{close_position}"/>
-                <MoveL name="lift" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
-                <GripperCloseCheck name="still_held" arm_id="r" dry_run="{dry_run}"
-                                   object_width_m="{grasp_width_m}" close_position="{held_position}"/>
-                <MoveL name="set_down" arm_id="r" dry_run="{dry_run}" pose="{grasp_pose}" offset_z_m="0.003"
-                       velocity_percent="5" timeout_sec="60"/>
-                <GripperOpenTo name="release" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
-                <MoveL name="leave" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
-                <SetBool key="pose6d_pick_ok" value="true"/>
+            <Fallback name="pick_or_stop">
+              <Sequence name="pick_motion">
+                <GripperOpenTo name="open_to_width" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
+                <MoveJ name="transit" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" joint_degrees="{transit_joint_degrees}"
+                       velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+                <MoveJ name="prepare" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" joint_degrees="{prepare_joint_degrees}"
+                       velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+                <Fallback name="pick_or_back_off">
+                  <Sequence name="pick_and_put_back">
+                    <MoveL name="descend" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" pose="{grasp_pose}" velocity_percent="5" timeout_sec="60"/>
+                    <GripperCloseCheck name="close_on_object" arm_id="r" dry_run="{dry_run}"
+                                       object_width_m="{grasp_width_m}" close_position="{close_position}"/>
+                    <MoveL name="lift" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
+                    <GripperCloseCheck name="still_held" arm_id="r" dry_run="{dry_run}"
+                                       object_width_m="{grasp_width_m}" close_position="{held_position}"/>
+                    <MoveL name="set_down" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" pose="{grasp_pose}" offset_z_m="0.003"
+                           velocity_percent="5" timeout_sec="60"/>
+                    <GripperOpenTo name="release" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
+                    <MoveL name="leave" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
+                    <SetBool key="pose6d_pick_ok" value="true"/>
+                  </Sequence>
+                  <Sequence name="back_off">
+                    <GripperOpenTo name="back_off_open" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
+                    <Retry name="back_off_up_retry" num_attempts="12">
+                      <Fallback>
+                        <MoveL name="back_off_up" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
+                        <Sequence>
+                          <Delay delay_ms="5000"/>
+                          <AlwaysFailure name="back_off_up_wait"/>
+                        </Sequence>
+                      </Fallback>
+                    </Retry>
+                    <RememberAvoidPosition name="skip_next_time" position="{object_position}" list="{failed_positions}"/>
+                  </Sequence>
+                </Fallback>
+                <MoveJ name="transit_back" arm_id="r" dry_run="{dry_run}" joint_degrees="{transit_joint_degrees}"
+                       velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+                <MoveJ name="capture_back" arm_id="r" dry_run="{dry_run}"
+                       joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
+                       velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
               </Sequence>
-              <Sequence name="back_off">
-                <GripperOpenTo name="back_off_open" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
-                <MoveL name="back_off_up" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
-                <RememberAvoidPosition name="skip_next_time" position="{object_position}" list="{failed_positions}"/>
+              <Sequence name="motion_fault">
+                <SetBool key="policy_fault" value="true"/>
+                <CheckBool name="stopped_on_motion_fault" key="policy_fault" expected="false"/>
               </Sequence>
             </Fallback>
-            <MoveJ name="transit_back" arm_id="r" dry_run="{dry_run}" joint_degrees="{transit_joint_degrees}"
-                   velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-            <MoveJ name="capture_back" arm_id="r" dry_run="{dry_run}"
-                   joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
-                   velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
             <CheckBool key="pose6d_pick_ok" expected="true"/>
           </Sequence>
         </RetryUnlessFault>
@@ -217,14 +247,14 @@
                joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
                velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
         <GripperOpenTo name="close_for_nudge" arm_id="r" dry_run="{dry_run}" opening_m="0.001"/>
-        <MoveJ name="nudge_transit" arm_id="r" dry_run="{dry_run}" joint_degrees="{nudge_transit_joint_degrees}"
+        <MoveJ name="nudge_transit" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" joint_degrees="{nudge_transit_joint_degrees}"
                velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-        <MoveJ name="nudge_above" arm_id="r" dry_run="{dry_run}" joint_degrees="{nudge_above_joint_degrees}"
+        <MoveJ name="nudge_above" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" joint_degrees="{nudge_above_joint_degrees}"
                velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-        <MoveL name="nudge_down" arm_id="r" dry_run="{dry_run}" pose="{nudge_down_pose}" velocity_percent="5" timeout_sec="60"/>
-        <MoveL name="nudge_push" arm_id="r" dry_run="{dry_run}" pose="{nudge_end_pose}" velocity_percent="5" timeout_sec="60"/>
-        <MoveL name="nudge_up" arm_id="r" dry_run="{dry_run}" pose="{nudge_up_pose}" velocity_percent="5" timeout_sec="60"/>
-        <MoveJ name="nudge_transit_back" arm_id="r" dry_run="{dry_run}" joint_degrees="{nudge_transit_joint_degrees}"
+        <MoveL name="nudge_down" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" pose="{nudge_down_pose}" velocity_percent="5" timeout_sec="60"/>
+        <MoveL name="nudge_push" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" pose="{nudge_end_pose}" velocity_percent="5" timeout_sec="60"/>
+        <MoveL name="nudge_up" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" pose="{nudge_up_pose}" velocity_percent="5" timeout_sec="60"/>
+        <MoveJ name="nudge_transit_back" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" joint_degrees="{nudge_transit_joint_degrees}"
                velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
         <SetBool key="nudge_available" value="false"/>
         <!-- detect_default sends this push's direction as previous_nudge_direction next time (and only an

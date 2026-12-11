@@ -166,3 +166,43 @@ def test_only_an_executed_push_becomes_the_previous_direction():
     assert ok[-1].attrib == {"key": "nudge_executed", "value": "true"}
     attempt = trees["MainTree"].find(".//Sequence[@name='pick_attempt']")
     assert {"key": "nudge_executed", "value": "false"} in [c.attrib for c in attempt if c.tag == "SetBool"]
+
+
+GUARDED = {"transit", "prepare", "descend", "lift", "set_down", "leave",
+           "nudge_transit", "nudge_above", "nudge_down", "nudge_push", "nudge_up", "nudge_transit_back"}
+
+
+def _all_moves():
+    root = ET.parse(TREE).getroot()
+    return [m for tag in ("MoveJ", "MoveL") for m in root.iter(tag)]
+
+
+def test_moves_near_the_belt_carry_the_one_current_limit_setting():
+    main = _trees()["MainTree"]
+    limits = [c for c in main.iter("SetBlackboard") if c.attrib["output_key"] == "current_limits_ma"]
+    assert len(limits) == 1
+    assert len(limits[0].attrib["value"].split(",")) == 6
+    guarded = {m.attrib["name"] for m in _all_moves() if "current_limits_ma" in m.attrib}
+    assert guarded == GUARDED
+    assert all(m.attrib["current_limits_ma"] == "{current_limits_ma}" for m in _all_moves()
+               if "current_limits_ma" in m.attrib)
+
+
+def test_back_off_retries_with_a_wait_and_is_not_guarded():
+    back_off = _trees()["MainTree"].find(".//Sequence[@name='back_off']")
+    retry = back_off.find("Retry[@name='back_off_up_retry']")
+    assert int(retry.attrib["num_attempts"]) >= 6
+    up = retry.find(".//MoveL[@name='back_off_up']")
+    assert "current_limits_ma" not in up.attrib
+    assert retry.find(".//Delay") is not None and retry.find(".//AlwaysFailure") is not None
+
+
+def test_a_motion_failure_after_the_target_was_found_is_a_fault():
+    attempt = _trees()["MainTree"].find(".//Sequence[@name='pick_attempt']")
+    stop = attempt.find("Fallback[@name='pick_or_stop']")
+    names = [c.attrib.get("name") for c in stop.find("Sequence[@name='pick_motion']")]
+    assert names[:3] == ["open_to_width", "transit", "prepare"]
+    assert names[-2:] == ["transit_back", "capture_back"]
+    fault = stop.find("Sequence[@name='motion_fault']")
+    assert fault[0].attrib == {"key": "policy_fault", "value": "true"}
+    assert fault[1].attrib["name"] == "stopped_on_motion_fault"

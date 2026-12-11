@@ -126,13 +126,13 @@ class MoveJNode : public bt_core::ActionNode {
   // Joint-current guard and peak log; the subscription callback runs on the executor thread.
   std::optional<std::array<double, 6>> current_limits_ma_;
   double current_sustain_sec_{0.2};
-  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr current_subscription_;
-  std::mutex current_mutex_;
+  std::mutex current_mutex_;   // declared before the subscription so it outlives an in-flight callback
   bool current_watching_{false};
   bool have_currents_{false};
   std::array<double, 6> peak_ma_{};
   std::optional<std::chrono::steady_clock::time_point> over_since_;
   std::string trip_reason_;
+  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr current_subscription_;
 };
 
 }  // namespace realman_bt

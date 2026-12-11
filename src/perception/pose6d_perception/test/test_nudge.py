@@ -7,7 +7,8 @@ from pose6d_perception.nudge import (belt_height, nudge_poses, nudge_targets, pl
                                      start_distance, validate_nudge_config)
 from pose6d_perception.scene_fixtures import BASE_CAMERA, K as SCENE_K, object_box, pose as scene_pose, render
 
-CFG = validate_nudge_config({"enabled": True, "start_margin_m": 0.005, "push_m": 0.06, "above_m": 0.15,
+CFG = validate_nudge_config({"enabled": True, "start_margin_m": 0.005, "max_reach_m": 0.045, "push_m": 0.06,
+                             "above_m": 0.15,
                              "tip_clearance_m": 0.015, "cluster_radius_m": 0.04, "margin_m": 0.02,
                              "directions": 8, "min_turn_deg": 45.0, "probe_m": 0.10, "max_plans": 12})
 WORKSPACE = [[-0.5, -0.33, -0.21], [0.17, 0.21, 0.36]]
@@ -87,7 +88,7 @@ def test_directions_that_leave_the_workspace_are_dropped():
     assert kept and len(kept) < CFG["directions"]    # strictly fewer than 8
     assert not any(d[0] > 0.5 for d in kept)        # no direction with strong +x component
     for d in kept:
-        assert edge[0] + (CFG["push_m"] - 0.03) * d[0] <= WORKSPACE[1][0] - CFG["margin_m"] + 1e-9
+        assert edge[0] + (CFG["start_margin_m"] + CFG["push_m"] - 0.03) * d[0] <= WORKSPACE[1][0] - CFG["margin_m"] + 1e-9
     assert push_directions(np.array([0.16, 0.0]), {}, WORKSPACE, None, CFG, 0.03) == []   # target past the margin
 
 
@@ -97,7 +98,7 @@ def test_poses_close_axis_faces_the_push_and_heights_follow_the_belt():
         assert np.allclose(pose[:3, 2], [0, 0, -1])      # TCP z straight down
         assert np.allclose(pose[:3, 1], [0, 1, 0])       # closing axis y along the push
     assert np.isclose(down[2, 3], -0.12 + 0.015 + 0.03)
-    assert np.allclose(down[:2, 3], [0.1, -0.03]) and np.allclose(end[:2, 3], [0.1, 0.03])
+    assert np.allclose(down[:2, 3], [0.1, -0.03]) and np.allclose(end[:2, 3], [0.1, 0.035])   # margin + push_m
     assert np.isclose(above[2, 3], down[2, 3] + 0.15) and np.isclose(up[2, 3], end[2, 3] + 0.15)
 
 
@@ -302,8 +303,8 @@ def test_start_distance_grows_with_target_extent():
     half_along, _ = nudge.closed_jaw_half_extents(GRIPPER)
     assert np.isclose(half_along, 0.0005 + 0.012)            # closed gap + one finger thickness
     d = np.array([1.0, 0.0])
-    small = start_distance(_square([0, 0, 0], 0.01)[:, :2], [0, 0], d, half_along, 0.005)
-    large = start_distance(_square([0, 0, 0], 0.02)[:, :2], [0, 0], d, half_along, 0.005)
+    small = start_distance(_square([0, 0, 0], 0.01)[:, :2], [0, 0], d, half_along, 0.005, 0.045)
+    large = start_distance(_square([0, 0, 0], 0.02)[:, :2], [0, 0], d, half_along, 0.005, 0.045)
     assert np.isclose(small, 0.01 + half_along + 0.005) and np.isclose(large, 0.02 + half_along + 0.005)
 
 
@@ -318,7 +319,27 @@ def test_push_starts_clear_of_the_target_and_still_runs_push_m_through_it(monkey
     behind = float(-(down @ d))
     reach = 0.02 * (abs(d[0]) + abs(d[1]))                    # the square's corner along -d
     assert np.isclose(behind, reach + 0.0125 + 0.005) and np.isclose(out["start_distance_m"], behind)
-    assert np.isclose(np.linalg.norm(end - down), CFG["push_m"]) and end @ d > 0   # through the centre
+    # the jaws reach the target after start_margin_m, then push it push_m: through the centre
+    assert np.isclose(np.linalg.norm(end - down), CFG["start_margin_m"] + CFG["push_m"]) and end @ d > 0
+
+
+def test_points_beyond_max_reach_do_not_move_the_start_back():
+    """A covered target's mask also holds the plug lying on it: those far points must not push the start past
+    that plug, where a 60 mm push would stop short of the target (SJD scene 20261210T062319)."""
+    d = np.array([1.0, 0.0])
+    half_along = 0.0125
+    target = _square([0, 0, 0], 0.02)[:, :2]
+    occluder = _square([-0.07, 0, 0], 0.02)[:, :2]            # 50-90 mm behind the centre
+    alone = start_distance(target, [0, 0], d, half_along, 0.005, 0.045)
+    with_occluder = start_distance(np.concatenate([target, occluder]), [0, 0], d, half_along, 0.005, 0.045)
+    assert np.isclose(alone, 0.02 + half_along + 0.005) and np.isclose(with_occluder, alone)
+    travel = 0.005 + 0.06
+    assert travel - with_occluder + half_along > 0.0            # the jaws' front face still passes the centre
+
+
+def test_max_reach_is_required():
+    with pytest.raises(ValueError, match="max_reach_m"):
+        validate_nudge_config({k: v for k, v in CFG.items() if k != "max_reach_m"})
 
 
 def test_a_neighbour_right_behind_the_target_rejects_that_direction(monkeypatch):
@@ -341,7 +362,7 @@ def test_a_neighbour_right_behind_the_target_rejects_that_direction(monkeypatch)
     start = -out["start_distance_m"] * d
     assert nudge._footprint_blocked(start, d, half_along, half_across, 0.005, clouds["n"][:, :2],
                                     np.empty((0, 2))) == ""
-    plus_x = -start_distance(clouds["t"][:, :2], [0, 0], np.array([1.0, 0.0]), half_along, 0.005) * np.array([1, 0])
+    plus_x = -start_distance(clouds["t"][:, :2], [0, 0], np.array([1.0, 0.0]), half_along, 0.005, 0.045) * np.array([1, 0])
     assert nudge._footprint_blocked(plus_x, np.array([1.0, 0.0]), half_along, half_across, 0.005,
                                     clouds["n"][:, :2], np.empty((0, 2))) == "neighbour"
 

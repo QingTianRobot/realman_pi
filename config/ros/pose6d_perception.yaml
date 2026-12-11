@@ -272,7 +272,9 @@ nudge:
   # belt inside the footprint (pad width x closed jaw thickness). On 5 recorded SJD r/l pile scenes
   # (2026-12-11) 6-13 directions per scene stayed clear.
   start_margin_m: 0.005
-  push_m: 0.06            # straight push length from the start (through the target)
+  max_reach_m: 0.045      # target points farther than this from its centre are ignored for the start distance
+                          # (a covered target's mask also holds the plug lying on it; eu_plug reach 28-41 mm)
+  push_m: 0.06            # how far the target is pushed after the jaws reach it (jaws travel start_margin_m + push_m)
   above_m: 0.15           # approach / leave height above the push start / end
   tip_clearance_m: 0.015  # fingertips above the fitted belt plane during the push
   cluster_radius_m: 0.04  # neighbours closer than this make a cluster

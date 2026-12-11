@@ -7,8 +7,9 @@ previous push, ordered by free space probe_m along the push (distance to the nea
 jaws, broad side (TCP closing axis y) facing the push, TCP z straight down: above -> down -> end -> up.
 
 The push starts clear of the target: start distance = how far the target's points reach back along -d from its
-centre + half the closed jaws' thickness along d + start_margin_m, and push_m is measured from there (the jaws meet
-the target after start_margin_m and move it push_m - start_margin_m). A direction is skipped when the closed jaws
+centre (only points within max_reach_m of the centre count: a covered target's mask also holds the object lying on
+it) + half the closed jaws' thickness along d + start_margin_m. The jaws travel start_margin_m + push_m: they meet
+the target after start_margin_m and then move it push_m. A direction is skipped when the closed jaws
 would land on something at the descent spot: any other instance's point within the jaw footprint grown by
 start_margin_m, or any depth point inside the footprint between tip_clearance_m and tip_clearance_m + above_m above
 the belt plane (the fingertips' column from the above pose down to the push height).
@@ -24,7 +25,7 @@ from .frames import to_pose
 from .object_render import validate_clutter_config
 from .support_plane import fit_support_plane, supports
 
-_POSITIVE = ("push_m", "above_m", "cluster_radius_m", "probe_m")
+_POSITIVE = ("push_m", "above_m", "cluster_radius_m", "probe_m", "max_reach_m")
 # Belt plane rejected if its base-frame normal is more than this from vertical: the fingertip height is taken
 # from the plane up to ~10 cm from the target, and 5° there is ~9 mm, about the measured height error.
 _MAX_TILT_DEG = 5.0
@@ -87,11 +88,19 @@ def instance_points_base(obs):
     return {iid: np.median(cloud, axis=0) for iid, cloud in instance_clouds_base(obs).items()}
 
 
-def start_distance(cloud_xy, centre_xy, d, half_along, margin_m):
+def start_distance(cloud_xy, centre_xy, d, half_along, margin_m, max_reach_m):
     """How far behind the centre (along -d) the closed jaws come down: the target's extent along -d, plus half the
-    jaws' thickness along d, plus margin_m."""
-    back = (np.asarray(centre_xy, dtype=np.float64) - np.asarray(cloud_xy, dtype=np.float64)) @ np.asarray(d)
+    jaws' thickness along d, plus margin_m. Only points within max_reach_m of the centre count, so an object lying
+    on a covered target (inside its mask) does not push the start back past it."""
+    offset = np.asarray(centre_xy, dtype=np.float64) - np.asarray(cloud_xy, dtype=np.float64)
+    near = offset[np.linalg.norm(offset, axis=1) <= max_reach_m]
+    back = near @ np.asarray(d)
     return max(0.0, float(back.max(initial=0.0))) + half_along + margin_m
+
+
+def push_travel(config):
+    """How far the jaws move along the push: start_margin_m to reach the target, then push_m with it."""
+    return config["start_margin_m"] + config["push_m"]
 
 
 def _tall_points_xy(obs, plane_info, minimum_depth_m, config):
@@ -222,7 +231,7 @@ def push_directions(target_xy, points, workspace_m, previous, config, start_m):
         if previous_xy is not None and np.dot(d, previous_xy) >= math.cos(math.radians(config["min_turn_deg"])) - 1e-9:
             continue
         start = target_xy - (start_m(d) if callable(start_m) else float(start_m)) * d
-        end = start + config["push_m"] * d
+        end = start + push_travel(config) * d
         if not (np.all(start >= lo) and np.all(start <= hi) and np.all(end >= lo) and np.all(end <= hi)):
             continue
         probe = target_xy + config["probe_m"] * d
@@ -238,7 +247,7 @@ def nudge_poses(target, direction, belt_z, tip_below_tcp_m, config, start_m):
     rotation = np.column_stack([np.cross(d, z), d, z])
     down_z = belt_z + config["tip_clearance_m"] + tip_below_tcp_m
     start = np.array([target[0], target[1], down_z]) - start_m * d
-    end = start + config["push_m"] * d
+    end = start + push_travel(config) * d
     def pose(p):
         T = np.eye(4)
         T[:3, :3], T[:3, 3] = rotation, p
@@ -281,14 +290,14 @@ def plan_nudge(obs, rows, settings, planner, avoid_positions_m, avoid_radius_m, 
         others_xy = np.concatenate(others) if others else np.empty((0, 2))
 
         def start_m(d, cloud_xy=cloud_xy, centre_xy=target[:2]):
-            return start_distance(cloud_xy, centre_xy, d, half_along, margin)
+            return start_distance(cloud_xy, centre_xy, d, half_along, margin, config["max_reach_m"])
 
         for d in push_directions(target[:2], points, workspace, previous_direction, config, start_m):
             behind = start_m(d)
             start_xy = target[:2] - behind * d
             if _footprint_blocked(start_xy, d, half_along, half_across, margin, others_xy, tall_xy):
                 continue                         # the closed jaws would land on something
-            end_xy = start_xy + config["push_m"] * d
+            end_xy = start_xy + push_travel(config) * d
             # Fingertips clear the highest belt point under the closed jaws anywhere along the push.
             corners = _footprint_corners(start_xy, d, half_along, half_across) + \
                 _footprint_corners(end_xy, d, half_along, half_across)

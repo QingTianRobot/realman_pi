@@ -336,13 +336,13 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 **推拨运动**：夹爪全闭（`opening_m=0.001`，宽面朝前，要求 `gripper.closing_axis: y`，否则配置加载时拒绝）；从起点上方 150 mm 下到指尖离带面 15 mm；直推 60 mm；直线回原高度。整条路径经完整 IK 求解和臂间距检查（`motion_plan`）及工作区盒边界收缩 20 mm（`nudge.margin_m`）。
 
-**起点离开目标**：起点在目标中心后方（沿推拨方向的反方向）的距离按目标和方向逐个计算 = 目标自身分割点云在该方向后方伸出的最远距离 + 闭合夹爪沿推拨方向厚度的一半（闭合间隙 1 mm 加一根手指厚 `gripper.finger_thickness_m`，即 12.5 mm）+ `start_margin_m`（5 mm）。40 mm 的插头约为 20 + 12.5 + 5 ≈ 38 mm。`push_m`（60 mm）从这个起点算起，夹爪走 `start_margin_m` 后碰到目标，把它推动约 55 mm。（此前固定 30 mm，手指常落在目标自身边沿或后面的邻居上；旧键 `behind_m` 现在加载时拒绝。）
+**起点离开目标**：起点在目标中心后方（沿推拨方向的反方向）的距离按目标和方向逐个计算 = 目标自身分割点云在该方向后方伸出的最远距离 + 闭合夹爪沿推拨方向厚度的一半（闭合间隙 1 mm 加一根手指厚 `gripper.finger_thickness_m`，即 12.5 mm）+ `start_margin_m`（5 mm）。只算离目标中心 `max_reach_m`（45 mm）以内的点：被压住的目标，分割掩码里也包含压在它上面的插头，若把那些点也算进去，起点会退到压着它的插头后面，推完还碰不到目标（2026-12-10 的 SJD 场景 062319 曾算出 100 mm）。40 mm 的插头约为 20 + 12.5 + 5 ≈ 38 mm。夹爪共走 `start_margin_m` + `push_m`（65 mm）：先走 `start_margin_m` 碰到目标，再把它推动 `push_m`（60 mm）。（此前固定 30 mm，手指常落在目标自身边沿或后面的邻居上；旧键 `behind_m` 现在加载时拒绝。）
 
 **落点检查**：在起点处，闭合夹爪的落地范围为 指垫宽（`GripperModel.pad_width_m`，23 mm）× 闭合厚度（25 mm）。以下任一情况跳过这个方向（不计入 `max_plans`）：其他检测实例的任一点落在该范围外扩 `start_margin_m` 之内；或任一深度点（近于 `grasp_collision.self_view_max_depth_m` 的像素除外）落在该范围内，且高出带面 `tip_clearance_m` 到 `tip_clearance_m + above_m` 之间（即指尖从上方下降到推拨高度经过的柱体）——没被分割出来的物体也会挡住。在 5 个 SJD 乱堆识别记录（r、l，2026-12-11）上，每个场景仍有 6–13 个方向通过。
 
 **带面平面**：用整帧（去掉所有实例掩码及其邻域、近于 `self_view_max_depth_m` 的像素）拟合一个平面；与竖直方向夹角超过 5° 时不推拨（在离目标约 10 cm 处 5° 约等于 9 mm，与实测高度误差相当；r 的一个记录为 5.2°，该场景不推拨）；对每个目标还要用与管线相同的 `supports()` 检查这个平面确实在目标下方（目标掩码中位高度在平面上方 −10–80 mm），否则换下一个目标。指尖高度取闭合夹爪在推拨起点和终点覆盖范围内带面的最高点。
 
-相关配置键均在 `config/ros/pose6d_perception.yaml` 的 `nudge:` 节：`start_margin_m`、`push_m`、`above_m`、`tip_clearance_m`、`cluster_radius_m`、`margin_m`、`directions`、`min_turn_deg`、`probe_m`、`max_plans`。
+相关配置键均在 `config/ros/pose6d_perception.yaml` 的 `nudge:` 节：`start_margin_m`、`max_reach_m`、`push_m`、`above_m`、`tip_clearance_m`、`cluster_radius_m`、`margin_m`、`directions`、`min_turn_deg`、`probe_m`、`max_plans`。
 
 ### 升级链流程
 

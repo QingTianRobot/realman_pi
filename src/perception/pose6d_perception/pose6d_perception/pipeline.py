@@ -9,6 +9,7 @@ from .frames import to_pose
 from .motion_plan import MotionPlanner
 from .observation import ObservationStore
 from .grasp_screening import _discard, classify_wapr_results, screen_gripper_grasps
+from .profiles import with_profile
 from .selection import batch_rejection_summary, select_highest_grasp_candidate
 from .table_screening import screen_table_grasps, select_table_candidate
 from .vision import VisionError
@@ -51,6 +52,7 @@ class DetectionOutcome:
     transit_joint_degrees: list = field(default_factory=lambda: [0.0] * 6)
     arm_clearance_m: float = 0.0
     motion_checked: bool = False
+    screening_profile: str = ""
 
 
 def _motion_planner(frame, settings, ik_port, obs):
@@ -173,6 +175,84 @@ def _screen_table_instance(item, obs, table, settings, ik_port, model, planner=N
     return kept, rejected, stats
 
 
+def _screen_all(classified, obs, model, table, table_problem, settings, ik_port, planner,
+                avoid_positions_m, avoid_radius_m, trace, check_cancel):
+    """Screen every reliable pose with one settings object; (eligible, unavailable, rows)."""
+    eligible, unavailable, rows = [], [], []
+    for item in classified:
+        row = {"instance_id": item.get("instance_id"), "status": item.get("status"),
+               "selection_status": item.get("selection_status"), "selection_reason": item.get("selection_reason"),
+               "pose_reliable": item.get("pose_reliable"), "within_group": item.get("within_group"),
+               "reliability_threshold": item.get("reliability_threshold")}
+        avoided = None
+        if item.get("status") == "ok" and item.get("pose_reliable") is True and len(avoid_positions_m):
+            base_object = np.asarray(obs["T_base_camera"], dtype=np.float64) @ np.asarray(
+                item["pose_camera_object"], dtype=np.float64)
+            avoided = avoided_by(base_object, avoid_positions_m, avoid_radius_m)
+        if avoided is not None:
+            row.update(selection_status="unavailable", selection_reason="AVOIDED",
+                       grasp_block_reason=f"位于第 {avoided + 1} 个避开位置 {avoid_radius_m * 1000:.0f} mm 内（之前抓取失败）")
+        elif item.get("status") == "ok" and item.get("pose_reliable") is True:
+            if not model["grasp_enabled"]:
+                row.update(selection_status="unavailable", selection_reason="GRASP_DISABLED_FOR_MODEL")
+            elif table is None and table_problem and settings.profile.get("bin"):
+                # Table-enabled object whose table cannot be loaded: discs ignore the bin, so no fallback.
+                trace.setdefault("table_problems", {})[str(item.get("instance_id"))] = table_problem
+                row.update(selection_status="unavailable", selection_reason="GRASP_TABLE_FAILED",
+                           grasp_block_reason=table_problem, table_problem=table_problem)
+            elif table is not None or model["annotation"] is not None:
+                check_cancel()
+                if table is not None:
+                    try:
+                        candidates, rejected, stats = _screen_table_instance(item, obs, table, settings, ik_port, model,
+                                                                           planner)
+                        trace.setdefault("table", {})[str(item.get("instance_id"))] = stats
+                        best = select_table_candidate(candidates)
+                    except (Canceled, TimeoutError):
+                        raise
+                    except Exception as exc:
+                        # Recorded per instance: a later instance must not overwrite an earlier failure.
+                        screening_problem = f"{type(exc).__name__}: {exc}"
+                        failures = trace.setdefault("table_problems", {})
+                        failures[str(item.get("instance_id"))] = screening_problem
+                        trace["table_problem"] = "; ".join(f"{iid}: {text}" for iid, text in failures.items())
+                        row["table_problem"] = screening_problem
+                        if settings.profile.get("bin"):
+                            # Contact discs ignore the bin walls and the clutter checks: no fallback in a bin.
+                            row.update(selection_status="unavailable", selection_reason="GRASP_TABLE_FAILED",
+                                       grasp_block_reason=screening_problem)
+                            rows.append(row)
+                            continue
+                        if model["annotation"] is not None:
+                            candidates, rejected = _screen_instance(item, obs, model, settings, ik_port, planner)
+                            best = select_highest_grasp_candidate(candidates)
+                        else:
+                            row.update(selection_status="unavailable",
+                                       selection_reason="GRASP_TABLE_UNAVAILABLE",
+                                       grasp_block_reason=screening_problem)
+                            rows.append(row)
+                            continue
+                else:
+                    candidates, rejected = _screen_instance(item, obs, model, settings, ik_port, planner)
+                    best = select_highest_grasp_candidate(candidates)
+                trace.setdefault("candidates", {})[str(item.get("instance_id"))] = candidates
+                if best is not None:
+                    eligible.append((item, best))
+                    row.update(selection_status="eligible", grasp_ready=True)
+                else:
+                    reasons = [r.get("reason") for r in rejected]
+                    if "GRASP_CHECK_UNAVAILABLE" in reasons:
+                        unavailable.append(next(r for r in rejected if r.get("reason") == "GRASP_CHECK_UNAVAILABLE"))
+                    row.update(selection_status="no_candidate", grasp_screening_rejections=rejected)
+            elif table_problem:
+                row.update(selection_status="unavailable", selection_reason="GRASP_TABLE_UNAVAILABLE",
+                           grasp_block_reason=table_problem)
+            else:
+                row.update(selection_status="unavailable", selection_reason="GRASP_ANNOTATION_UNAVAILABLE")
+        rows.append(row)
+    return eligible, unavailable, rows
+
+
 def select_across_instances(eligible):
     """Clear the pile top-down: highest object first (table candidates: object top z in base; contact-disc
     candidates: contact z), then least joint travel."""
@@ -200,7 +280,8 @@ def avoided_by(base_object, avoid_positions_m, radius_m):
 
 def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage: None,
            check_cancel=lambda: None, deadline=None, trace=None, tool_problem=lambda: None,
-           avoid_positions_m=(), avoid_radius_m=DEFAULT_AVOID_RADIUS_M) -> DetectionOutcome:
+           avoid_positions_m=(), avoid_radius_m=DEFAULT_AVOID_RADIUS_M,
+           screening_profiles=()) -> DetectionOutcome:
     """Run one detection. deadline (time.monotonic(), or None) caps every vision service wait.
 
     ``trace`` (a dict, optional) receives the intermediate results for the debug bundle:
@@ -236,6 +317,11 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
     trace["gripper"] = settings.gripper
     if frame["T_base_camera"] is None:
         return DetectionOutcome("calibration_unavailable", frame["calibration_detail"])
+    configured = getattr(settings, "screening_profiles", None) or {"order": ["strict"], "profiles": {"strict": {}}}
+    names = list(screening_profiles) or list(configured["order"])
+    unknown = [name for name in names if name not in configured["profiles"]]
+    if unknown:
+        return DetectionOutcome("invalid_goal", f"unknown screening profile {unknown[0]}")
     store = ObservationStore()
     oid = store.freeze(rgb=frame["rgb"], depth_m=frame["depth_m"], K=frame["K"], timestamp_ns=frame["timestamp_ns"],
                        camera_frame=frame["camera_frame"], T_base_camera=frame["T_base_camera"],
@@ -275,78 +361,15 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
         obs = store.get(oid)
         planner = _motion_planner(frame, settings, ik_port, obs)
         trace["motion_plan_checked"] = planner is not None
-        eligible, unavailable, rows = [], [], []
-        for item in classified:
-            row = {"instance_id": item.get("instance_id"), "status": item.get("status"),
-                   "selection_status": item.get("selection_status"), "selection_reason": item.get("selection_reason"),
-                   "pose_reliable": item.get("pose_reliable"), "within_group": item.get("within_group"),
-                   "reliability_threshold": item.get("reliability_threshold")}
-            avoided = None
-            if item.get("status") == "ok" and item.get("pose_reliable") is True and len(avoid_positions_m):
-                base_object = np.asarray(obs["T_base_camera"], dtype=np.float64) @ np.asarray(
-                    item["pose_camera_object"], dtype=np.float64)
-                avoided = avoided_by(base_object, avoid_positions_m, avoid_radius_m)
-            if avoided is not None:
-                row.update(selection_status="unavailable", selection_reason="AVOIDED",
-                           grasp_block_reason=f"位于第 {avoided + 1} 个避开位置 {avoid_radius_m * 1000:.0f} mm 内（之前抓取失败）")
-            elif item.get("status") == "ok" and item.get("pose_reliable") is True:
-                if not model["grasp_enabled"]:
-                    row.update(selection_status="unavailable", selection_reason="GRASP_DISABLED_FOR_MODEL")
-                elif table is None and table_problem and settings.profile.get("bin"):
-                    # Table-enabled object whose table cannot be loaded: discs ignore the bin, so no fallback.
-                    trace.setdefault("table_problems", {})[str(item.get("instance_id"))] = table_problem
-                    row.update(selection_status="unavailable", selection_reason="GRASP_TABLE_FAILED",
-                               grasp_block_reason=table_problem, table_problem=table_problem)
-                elif table is not None or model["annotation"] is not None:
-                    check_cancel()
-                    if table is not None:
-                        try:
-                            candidates, rejected, stats = _screen_table_instance(item, obs, table, settings, ik_port, model,
-                                                                               planner)
-                            trace.setdefault("table", {})[str(item.get("instance_id"))] = stats
-                            best = select_table_candidate(candidates)
-                        except (Canceled, TimeoutError):
-                            raise
-                        except Exception as exc:
-                            # Recorded per instance: a later instance must not overwrite an earlier failure.
-                            screening_problem = f"{type(exc).__name__}: {exc}"
-                            failures = trace.setdefault("table_problems", {})
-                            failures[str(item.get("instance_id"))] = screening_problem
-                            trace["table_problem"] = "; ".join(f"{iid}: {text}" for iid, text in failures.items())
-                            row["table_problem"] = screening_problem
-                            if settings.profile.get("bin"):
-                                # Contact discs ignore the bin walls and the clutter checks: no fallback in a bin.
-                                row.update(selection_status="unavailable", selection_reason="GRASP_TABLE_FAILED",
-                                           grasp_block_reason=screening_problem)
-                                rows.append(row)
-                                continue
-                            if model["annotation"] is not None:
-                                candidates, rejected = _screen_instance(item, obs, model, settings, ik_port, planner)
-                                best = select_highest_grasp_candidate(candidates)
-                            else:
-                                row.update(selection_status="unavailable",
-                                           selection_reason="GRASP_TABLE_UNAVAILABLE",
-                                           grasp_block_reason=screening_problem)
-                                rows.append(row)
-                                continue
-                    else:
-                        candidates, rejected = _screen_instance(item, obs, model, settings, ik_port, planner)
-                        best = select_highest_grasp_candidate(candidates)
-                    trace.setdefault("candidates", {})[str(item.get("instance_id"))] = candidates
-                    if best is not None:
-                        eligible.append((item, best))
-                        row.update(selection_status="eligible", grasp_ready=True)
-                    else:
-                        reasons = [r.get("reason") for r in rejected]
-                        if "GRASP_CHECK_UNAVAILABLE" in reasons:
-                            unavailable.append(next(r for r in rejected if r.get("reason") == "GRASP_CHECK_UNAVAILABLE"))
-                        row.update(selection_status="no_candidate", grasp_screening_rejections=rejected)
-                elif table_problem:
-                    row.update(selection_status="unavailable", selection_reason="GRASP_TABLE_UNAVAILABLE",
-                               grasp_block_reason=table_problem)
-                else:
-                    row.update(selection_status="unavailable", selection_reason="GRASP_ANNOTATION_UNAVAILABLE")
-            rows.append(row)
+        trace["screening"] = []
+        for name in names:
+            profiled = with_profile(settings, configured["profiles"][name])
+            eligible, unavailable, rows = _screen_all(classified, obs, model, table, table_problem, profiled, ik_port,
+                                                      planner, avoid_positions_m, avoid_radius_m, trace, check_cancel)
+            trace["screening"].append({"profile": name, "eligible": len(eligible)})
+            if eligible or unavailable:
+                break
+        trace["screening_profile"] = name
         trace["rows"] = rows
         trace["eligible"] = eligible
 
@@ -356,16 +379,17 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
             if unavailable:
                 errors = sorted({e for r in unavailable for e in r.get("check_errors", [])})
                 return DetectionOutcome("ik_unavailable", "grasp IK checks could not run: " + "; ".join(errors),
-                                        observation_id=oid, instance_count=len(usable))
+                                        observation_id=oid, instance_count=len(usable), screening_profile=name)
             if model["annotation"] is None and table is None and not (table_problem and settings.profile.get("bin")):
                 detail = (f"抓取表不可用：{table_problem}" if table_problem
                           else "模型没有抓取标注，也没有启用的抓取表")
             else:
                 detail = batch_rejection_summary(rows)
-            return DetectionOutcome("no_candidate", detail, observation_id=oid, instance_count=len(usable))
+            return DetectionOutcome("no_candidate", detail, observation_id=oid, instance_count=len(usable),
+                                    screening_profile=name)
         item, best = select_across_instances(eligible)
         trace["selected"] = (item, best)
-        return _outcome(oid, item, best, obs, len(usable), len(eligible))
+        return _outcome(oid, item, best, obs, len(usable), len(eligible), name)
     except Canceled:
         return DetectionOutcome("canceled", "detection canceled", observation_id=oid)
 
@@ -374,7 +398,7 @@ def _floats(values) -> list:
     return [float(v) for v in values]
 
 
-def _outcome(oid, item, best, obs, instance_count, candidate_count) -> DetectionOutcome:
+def _outcome(oid, item, best, obs, instance_count, candidate_count, screening_profile="") -> DetectionOutcome:
     base_camera = np.asarray(obs["T_base_camera"], dtype=np.float64)
     prepare_position, prepare_quaternion = to_pose(base_camera @ np.asarray(best["T_camera_prepare_tcp"]))
     grasp_position, grasp_quaternion = to_pose(base_camera @ np.asarray(best["T_camera_grasp_tcp"]))
@@ -392,7 +416,8 @@ def _outcome(oid, item, best, obs, instance_count, candidate_count) -> Detection
         grasp_joint_degrees=_floats(best["grasp_ik"]["joint_solution_degrees"]),
         object_width_m=float(best["object_width_m"]),
         required_opening_m=float(best["required_opening_m"]),
-        candidate_count=candidate_count, instance_count=instance_count, **_motion_fields(best.get("motion_plan")))
+        candidate_count=candidate_count, instance_count=instance_count, screening_profile=screening_profile,
+        **_motion_fields(best.get("motion_plan")))
 
 
 def _motion_fields(plan) -> dict:

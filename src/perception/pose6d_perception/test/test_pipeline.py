@@ -69,9 +69,11 @@ class FakeVision:
              "pose_camera_object": object_pose.tolist()}]
         self.fail = fail
         self.deadlines = []
+        self.segment_calls = 0
 
     def detect_and_segment(self, observation_id, rgb, deadline=None):
         self.deadlines.append(deadline)
+        self.segment_calls += 1
         if self.fail == "segment":
             raise VisionError("yolo down")
         return {f"{observation_id}:0": item for item in self.instances.values()}
@@ -266,6 +268,36 @@ def test_table_without_a_reachable_grasp_explains_the_filters(tmp_path):
     outcome = detect(frame_, "plug", table_settings(tmp_path, annotation=None), vision,
                      ik((False, 1, [], "no solution")))
     assert outcome.reason == "no_candidate" and "抓取表" in outcome.message and "IK 无解" in outcome.message
+
+
+def test_profiles_are_tried_in_order_on_one_observation(tmp_path, monkeypatch):
+    import pose6d_perception.pipeline as pl
+
+    s = table_settings(tmp_path)
+    s.screening_profiles = {"order": ["strict", "relaxed"], "profiles": {
+        "strict": {}, "relaxed": {"grasp_collision": {"minimum_cluster_pixels": 15}}}}
+    seen = []
+    real = pl._screen_table_instance
+
+    def spy(item, obs, table, settings, ik_port, model, planner=None):
+        seen.append(settings.raw["grasp_collision"]["minimum_cluster_pixels"])
+        if settings.raw["grasp_collision"]["minimum_cluster_pixels"] < 15:
+            return [], [{"grasp_id": "*", "reason": "GRASP_PATH_COLLISION"}], {}
+        return real(item, obs, table, settings, ik_port, model, planner)
+
+    monkeypatch.setattr(pl, "_screen_table_instance", spy)
+    frame_, vision = scene_frame()
+    trace = {}
+    out = detect(frame_, "", s, vision, ik(), trace=trace)
+    assert out.reason == "ok" and out.screening_profile == "relaxed"
+    assert seen[0] == 3 and seen[-1] == 15
+    assert [row["profile"] for row in trace["screening"]] == ["strict", "relaxed"]
+    assert vision.segment_calls == 1          # one capture, one segmentation for both profiles
+
+
+def test_unknown_profile_is_invalid_goal(tmp_path):
+    out = detect(scene_frame()[0], "", table_settings(tmp_path), FakeVision(), ik(), screening_profiles=["nope"])
+    assert out.reason == "invalid_goal" and "nope" in out.message
 
 
 def test_nan_contact_width_counts_as_WIDTH_EXCEEDS_GRIPPER(tmp_path):

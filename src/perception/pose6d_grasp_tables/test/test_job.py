@@ -41,7 +41,8 @@ def test_job_writes_a_draft_and_finishes_done(tmp_path):
     assert record["counts"]["passing"] > 0
     table = read_table(directory / "draft")
     assert table.meta["object_id"] == "box" and table.meta["mesh_sha256"] == mesh_sha256(directory / "mesh.obj")
-    assert np.allclose(table.grasps["contact_width_m"][table.grasps["closure_ok"]], .04, atol=1e-6)
+    normal_rays = table.grasps["closure_ok"] & (table.grasps["stage"] == "antipodal")   # support grasps: edges too
+    assert normal_rays.any() and np.allclose(table.grasps["contact_width_m"][normal_rays], .04, atol=1e-6)
     assert not (directory / "enabled").exists()
     assert read_job(directory)["finished_at"]
 

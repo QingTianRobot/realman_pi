@@ -207,6 +207,16 @@ grasp_tables:
   nms_distance_m: 0.003
   nms_angle_deg: 8.0
   seed: 0
+  # Pad-support pairs (since 2026-12-11): a flat pad touches the outermost point under its footprint, which the
+  # normal rays above almost never hit on a ridge or a rounded rim. For each of support_directions closing
+  # directions the dense sample is cut into lines support_spacing_m apart and the outermost points on both sides
+  # are paired; the jaw is then fitted to the pad footprint and checked like every other grasp. These grasps get
+  # their own NMS budget (support_max_grasps), so the normal-ray grasps above are unchanged. Prototype replay of
+  # 50 SJD r scenes: scenes with a grasp 12 -> 20 (new grasps on the eu_plug's 40 mm base for plugs on their side,
+  # tilted or pins down), screening 0.1 -> ~0.7 s per plug; budget 600 gave 17 scenes at 0.2 s. 0 = off.
+  support_directions: 48
+  support_spacing_m: 0.003
+  support_max_grasps: 2000
 
 # Target geometry handed to the screening functions (their motion_config).
 grasp_target:

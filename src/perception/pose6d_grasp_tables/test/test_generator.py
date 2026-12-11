@@ -179,3 +179,57 @@ def test_a_single_zero_offset_keeps_every_row_centred(tmp_path):
     params = GeneratorParams(**{**asdict(FAST), "pad_offsets_m": (0.0,)})
     grasps, _ = generate(vertices, faces, GRIPPER, params)
     assert len(grasps["pad_offset_m"]) > 0 and np.all(grasps["pad_offset_m"] == 0)
+
+
+# Pad-support pairs: a flat pad touches the outermost point under its footprint, which a ray along one surface
+# normal rarely finds on a ridge or a rounded edge.
+
+def ridge_obj():
+    """A 30 mm-long bar whose +-y sides are 1 mm ridges (rhombus cross-section 10 mm tall, 34 mm wide)."""
+    from pose6d_grasp_tables.fixtures import _obj
+    section = [(0.0, -.017), (.005, 0.0), (0.0, .017), (-.005, 0.0)]   # (x, y)
+    vertices = [(x, y, z) for z in (-.015, .015) for x, y in section]
+    faces = [(0, 3, 2), (0, 2, 1), (4, 5, 6), (4, 6, 7)]
+    for k in range(4):
+        n = (k + 1) % 4
+        faces += [(k, n, 4 + n), (k, 4 + n, 4 + k)]
+    return _obj(vertices, faces)
+
+
+SUPPORT = GeneratorParams(n_samples=600, n_dense=4000, max_pairs=2000, approach_steps=6,
+                          support_directions=24, support_spacing_m=.003, support_max_grasps=2000)
+NO_SUPPORT = GeneratorParams(**{**asdict(SUPPORT), "support_directions": 0})
+
+
+def test_support_params_default_off_and_validate():
+    assert GeneratorParams().support_directions == 0
+    params = GeneratorParams.from_config({"support_directions": 0, "support_spacing_m": .004, "support_max_grasps": 10})
+    assert params.support_directions == 0 and params.support_max_grasps == 10
+    with pytest.raises(ValueError, match="support_directions"):
+        GeneratorParams.from_config({"support_directions": -1})
+    with pytest.raises(ValueError, match="support_spacing_m"):
+        GeneratorParams.from_config({"support_spacing_m": 0})
+
+
+def test_support_pairs_find_the_ridge_grasp_the_normal_rays_miss(tmp_path):
+    vertices, faces = mesh(tmp_path, ridge_obj())
+    plain, _ = generate(vertices, faces, GRIPPER, NO_SUPPORT)
+    across = lambda g: [i for i in passing(g) if abs(g["T_O_G"][i, 1, 1]) > .9 and g["contact_width_m"][i] > .03]
+    assert across(plain) == []                         # the sloped faces' normals never point across the ridges
+    grasps, report = generate(vertices, faces, GRIPPER, SUPPORT)
+    rows = across(grasps)
+    assert rows and report["pairs"]["support"] > 0 and report["pairs"]["support_kept"] > 0
+    assert np.allclose(grasps["contact_width_m"][rows], .034, atol=.002)
+    assert set(grasps["stage"][rows]) == {"support"}
+
+
+def test_support_grasps_have_their_own_budget(tmp_path):
+    vertices, faces = mesh(tmp_path, ridge_obj())
+    alone, _ = generate(vertices, faces, GRIPPER, NO_SUPPORT)
+    both, _ = generate(vertices, faces, GRIPPER, SUPPORT)
+    anti = lambda g: g["T_O_G"][passing(g)][g["stage"][passing(g)] == "antipodal"]
+    assert np.array_equal(anti(alone), anti(both))     # the normal-ray grasps are kept exactly as before
+    few, _ = generate(vertices, faces, GRIPPER, GeneratorParams(**{**asdict(SUPPORT), "support_max_grasps": 4}))
+    poses = {tuple(np.round(t[:3, 3], 6)) + tuple(np.round(np.abs(t[:3, 1]), 3))
+             for t in few["T_O_G"][passing(few)][few["stage"][passing(few)] == "support"]}
+    assert 0 < len(poses) <= 2                         # 4 rows = 2 poses x 2 rolls (each at its passing offsets)

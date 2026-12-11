@@ -7,6 +7,7 @@ import numpy as np
 from .arm_clearance import ArmScene
 from .frames import to_pose
 from .motion_plan import MotionPlanner
+from .nudge import plan_nudge as _plan_nudge_path
 from .observation import ObservationStore
 from .grasp_screening import _discard, classify_wapr_results, screen_gripper_grasps
 from .profiles import with_profile
@@ -53,6 +54,17 @@ class DetectionOutcome:
     arm_clearance_m: float = 0.0
     motion_checked: bool = False
     screening_profile: str = ""
+    nudge_available: bool = False
+    nudge_reason: str = ""
+    nudge_instance_id: str = ""
+    nudge_target_m: list = field(default_factory=lambda: [0.0] * 3)
+    nudge_direction: list = field(default_factory=lambda: [0.0] * 3)
+    nudge_quaternion_wxyz: list = field(default_factory=lambda: [1.0, 0.0, 0.0, 0.0])
+    nudge_transit_joint_degrees: list = field(default_factory=lambda: [0.0] * 6)
+    nudge_above_joint_degrees: list = field(default_factory=lambda: [0.0] * 6)
+    nudge_down_position_m: list = field(default_factory=lambda: [0.0] * 3)
+    nudge_end_position_m: list = field(default_factory=lambda: [0.0] * 3)
+    nudge_up_position_m: list = field(default_factory=lambda: [0.0] * 3)
 
 
 def _motion_planner(frame, settings, ik_port, obs):
@@ -281,7 +293,7 @@ def avoided_by(base_object, avoid_positions_m, radius_m):
 def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage: None,
            check_cancel=lambda: None, deadline=None, trace=None, tool_problem=lambda: None,
            avoid_positions_m=(), avoid_radius_m=DEFAULT_AVOID_RADIUS_M,
-           screening_profiles=()) -> DetectionOutcome:
+           screening_profiles=(), plan_nudge=False, previous_nudge_direction=None) -> DetectionOutcome:
     """Run one detection. deadline (time.monotonic(), or None) caps every vision service wait.
 
     ``trace`` (a dict, optional) receives the intermediate results for the debug bundle:
@@ -385,8 +397,15 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                           else "模型没有抓取标注，也没有启用的抓取表")
             else:
                 detail = batch_rejection_summary(rows)
-            return DetectionOutcome("no_candidate", detail, observation_id=oid, instance_count=len(usable),
-                                    screening_profile=name)
+            outcome = DetectionOutcome("no_candidate", detail, observation_id=oid, instance_count=len(usable),
+                                       screening_profile=name)
+            if plan_nudge and getattr(settings, "nudge", {}).get("enabled"):
+                plan = _plan_nudge_path(obs, rows, settings, planner, list(avoid_positions_m), avoid_radius_m,
+                                        previous_nudge_direction)
+                trace["nudge"] = plan
+                if plan is not None:
+                    outcome = _with_nudge(outcome, plan)
+            return outcome
         item, best = select_across_instances(eligible)
         trace["selected"] = (item, best)
         return _outcome(oid, item, best, obs, len(usable), len(eligible), name)
@@ -427,3 +446,19 @@ def _motion_fields(plan) -> dict:
             "transit_quaternion_wxyz": _floats(plan["transit_quaternion_wxyz"]),
             "transit_joint_degrees": _floats(plan["transit_joint_degrees"]),
             "arm_clearance_m": float(plan["arm_clearance_m"]), "motion_checked": True}
+
+
+def _with_nudge(outcome, plan):
+    outcome.nudge_available = True
+    outcome.nudge_reason = plan["reason"]
+    outcome.nudge_instance_id = str(plan["instance_id"])
+    outcome.nudge_target_m = _floats(plan["target_m"])
+    outcome.nudge_direction = _floats(plan["direction"])
+    outcome.nudge_quaternion_wxyz = _floats(plan["quaternion_wxyz"])
+    outcome.nudge_transit_joint_degrees = _floats(plan["transit_joint_degrees"])
+    outcome.nudge_above_joint_degrees = _floats(plan["above_joint_degrees"])
+    outcome.nudge_down_position_m = _floats(plan["down_position_m"])
+    outcome.nudge_end_position_m = _floats(plan["end_position_m"])
+    outcome.nudge_up_position_m = _floats(plan["up_position_m"])
+    outcome.message += f"; nudge {plan['reason']} instance {plan['instance_id']}"
+    return outcome

@@ -300,6 +300,40 @@ def test_unknown_profile_is_invalid_goal(tmp_path):
     assert out.reason == "invalid_goal" and "nope" in out.message
 
 
+def test_no_candidate_with_plan_nudge_returns_the_plan(tmp_path, monkeypatch):
+    import pose6d_perception.pipeline as pl
+
+    plan = {"reason": "densest_cluster", "instance_id": "0", "target_m": [0.1, 0.0, -0.1],
+            "direction": [0.0, 1.0, 0.0], "quaternion_wxyz": [0, 1, 0, 0], "transit_joint_degrees": [1] * 6,
+            "above_joint_degrees": [2] * 6, "down_position_m": [0.1, -0.03, -0.075],
+            "end_position_m": [0.1, 0.03, -0.075], "up_position_m": [0.1, 0.03, 0.075]}
+    calls = []
+    monkeypatch.setattr(pl, "_plan_nudge_path", lambda *a, **k: calls.append(a) or plan)
+    s = table_settings(tmp_path, annotation=None)
+    s.nudge = {"enabled": True}
+    frame_, vision = scene_frame()
+    blocked = frame_
+    out = detect(blocked, "", s, vision, ik((False, 1, [], "no solution")), plan_nudge=True,
+                 previous_nudge_direction=[1.0, 0.0, 0.0])
+    assert out.reason == "no_candidate" and out.nudge_available
+    assert out.nudge_reason == "densest_cluster" and out.nudge_up_position_m == [0.1, 0.03, 0.075]
+    assert list(calls[0][6]) == [1.0, 0.0, 0.0]   # previous direction reaches the planner
+
+
+def test_no_nudge_unless_asked_or_planned(tmp_path, monkeypatch):
+    import pose6d_perception.pipeline as pl
+
+    monkeypatch.setattr(pl, "_plan_nudge_path", lambda *a, **k: None)
+    s = table_settings(tmp_path, annotation=None)
+    s.nudge = {"enabled": True}
+    frame_, vision = scene_frame()
+    blocked = frame_
+    out = detect(blocked, "", s, vision, ik((False, 1, [], "no solution")), plan_nudge=True)
+    assert out.reason == "no_candidate" and not out.nudge_available
+    monkeypatch.setattr(pl, "_plan_nudge_path", lambda *a, **k: pytest.fail("planned without plan_nudge"))
+    assert not detect(blocked, "", s, vision, ik((False, 1, [], "no solution"))).nudge_available
+
+
 def test_nan_contact_width_counts_as_WIDTH_EXCEEDS_GRIPPER(tmp_path):
     """NaN contact_width_m must be rejected as WIDTH_EXCEEDS_GRIPPER in the cheap filter."""
     from pose6d_grasp_tables.table import GraspTable

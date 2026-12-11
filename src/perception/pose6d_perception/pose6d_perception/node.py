@@ -291,6 +291,9 @@ class Pose6dPerceptionNode(Node):
             return DetectionOutcome("invalid_goal", "avoid_positions_m must be finite x,y,z triples")
         if not (np.isfinite(goal.avoid_radius_m) and goal.avoid_radius_m >= 0):
             return DetectionOutcome("invalid_goal", "avoid_radius_m must be >= 0 and finite")
+        previous = [float(v) for v in goal.previous_nudge_direction]
+        if previous and (len(previous) != 3 or not np.all(np.isfinite(previous))):
+            return DetectionOutcome("invalid_goal", "previous_nudge_direction must be empty or x,y,z")
         avoid_radius = goal.avoid_radius_m or DEFAULT_AVOID_RADIUS_M
         deadline = time.monotonic() + goal.timeout_sec
 
@@ -333,7 +336,10 @@ class Pose6dPerceptionNode(Node):
                 return detect(frame, goal.object_id, channel.settings, self.vision, DriverIkPort(self._solve),
                               on_stage=stage, check_cancel=check_cancel, deadline=deadline, trace=trace,
                               tool_problem=self._tool_problem, avoid_positions_m=avoid.reshape(-1, 3),
-                              avoid_radius_m=avoid_radius)
+                              avoid_radius_m=avoid_radius,
+                              screening_profiles=list(goal.screening_profiles),
+                              plan_nudge=bool(goal.plan_nudge),
+                              previous_nudge_direction=previous or None)
             except Canceled:
                 return DetectionOutcome("canceled", "detection canceled")
             except TimeoutError as error:

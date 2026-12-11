@@ -296,6 +296,8 @@ def build_report(run: dict, trace: dict, outcome: Any) -> dict:
         "grasp": grasp,
         "table_problem": trace.get("table_problem"),
         "table_problems": trace.get("table_problems"),
+        "screening": trace.get("screening"),
+        "nudge": trace.get("nudge"),
         "image_size": list(frame["rgb"].shape[1::-1]) if frame else None,
         "camera_frame": frame.get("camera_frame") if frame else None,
         "T_base_camera": frame.get("T_base_camera") if frame else None,

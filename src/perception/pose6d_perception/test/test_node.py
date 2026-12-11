@@ -115,7 +115,8 @@ def test_bad_timeout_is_invalid_goal(graph):
 
 @pytest.mark.parametrize("fields", [{"avoid_positions_m": [0.1, 0.2]},
                                     {"avoid_positions_m": [0.1, 0.2, float("nan")]},
-                                    {"avoid_radius_m": -0.01}])
+                                    {"avoid_radius_m": -0.01},
+                                    {"previous_nudge_direction": [1.0, 0.0]}])
 def test_bad_avoid_list_is_invalid_goal(graph, fields):
     _, helper = graph
     _, handle = send(helper, {"arm_id": "r", "object_id": "", "timeout_sec": 5.0, **fields})

@@ -1013,8 +1013,12 @@ class WebControlServer:
         except ValueError:
             top = 50
         include_excluded = request.query.get("include_excluded") == "1"
+        try:
+            width_mm = int(request.query["width_mm"]) if request.query.get("width_mm") else None
+        except ValueError:
+            width_mm = None
         return await self._pose6d_models_json(
-            lambda store: store.table_preview(object_id, which, top, include_excluded))
+            lambda store: store.table_preview(object_id, which, top, include_excluded, width_mm))
 
     @staticmethod
     async def _pose6d_json_body(request: Any) -> Any:

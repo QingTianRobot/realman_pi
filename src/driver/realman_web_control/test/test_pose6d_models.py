@@ -157,6 +157,31 @@ def test_table_preview_returns_the_best_first(tmp_path):
         s.table_preview("cube", "other", 10)
 
 
+def test_table_preview_filters_by_width_before_taking_the_top(tmp_path):
+    """Low-scoring narrow grasps must be reachable: the width filter applies before the top-N cut."""
+    s = store(tmp_path)
+    s.create("cube", "方块", "mm", box_obj(40, 40, 40).encode(), False)
+    grasps, meta = hand_built_table([np.eye(4)] * 4, widths=[.04, .04, .014, .0142], scores=[.9, .8, .5, .4],
+                                    mesh_sha256=mesh_sha256(s.root / "cube" / "mesh.obj"))
+    meta["mesh_scale_to_m"] = .001
+    write_table(s.root / "cube" / "draft", grasps, meta)
+    everything = s.table_preview("cube", "draft", 1)
+    assert [g["score"] for g in everything["grasps"]] == [.9]
+    assert everything["width_counts"] == {"14": 2, "40": 2}
+    narrow = s.table_preview("cube", "draft", 1, width_mm=14)
+    assert [g["score"] for g in narrow["grasps"]] == [.5]
+    assert narrow["width_counts"] == {"14": 2, "40": 2}
+    assert len(s.table_preview("cube", "draft", 10, width_mm=14)["grasps"]) == 2
+    assert s.table_preview("cube", "draft", 10, width_mm=20)["grasps"] == []
+
+
+def test_table_preview_shows_up_to_2000(tmp_path):
+    s = store(tmp_path)
+    s.create("cube", "方块", "mm", box_obj(40, 40, 40).encode(), False)
+    draft(s, "cube", scores=[.5] * 2100)
+    assert len(s.table_preview("cube", "draft", 5000)["grasps"]) == 2000
+
+
 def test_missing_models_root_is_service_unavailable(tmp_path):
     s = ModelStore(tmp_path / "absent", config(tmp_path))
     assert s.list_models()["models"] == []

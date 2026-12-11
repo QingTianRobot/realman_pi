@@ -226,6 +226,25 @@ test("the enabled table preview has no editing controls", async ({ page }) => {
   await expect(page.locator("#edit-lists")).toBeHidden();
 });
 
+test("the width filter asks the server for one width and lists every width with its count", async ({ page }) => {
+  const queries: string[] = [];
+  await cubeWithDraft(page, () => [AUTO_ROW], { annotations: () => [], excluded: () => [] });
+  await page.route("**/api/pose6d/models/cube/table?**", (route) => {
+    const url = new URL(route.request().url());
+    queries.push(url.searchParams.get("width_mm") ?? "");
+    route.fulfill({ json: { which: "draft", mesh_scale_to_m: 1, rejected_by: {}, meta: {}, draft_version: "v1",
+      width_counts: { "40": 688, "14": 346 }, grasps: [AUTO_ROW] } });
+  });
+  await page.goto("pose6d-models.html");
+  await page.locator("#models tbody tr").first().getByRole("button", { name: "预览草稿" }).click();
+  const select = page.locator("#preview-width");
+  await expect(select.locator("option")).toHaveText(["全部（1034）", "14 mm（346）", "40 mm（688）"]);
+  await select.selectOption("14");
+  await expect(page.locator("#preview-stats")).toContainText("14 mm 宽的抓取");
+  expect(queries).toEqual(["", "14"]);
+  await expect(page.locator("#preview-top")).toHaveAttribute("max", "2000");
+});
+
 // ---- Round-1 review findings -------------------------------------------------------------------
 
 test("a canvas drag sends no pick and no request", async ({ page }) => {

@@ -127,3 +127,31 @@ def test_the_search_starts_and_ends_at_the_capture_pose():
     find = _trees()["FindTarget"]
     assert find.find(".//MoveJ[@name='view_default_pose']").attrib["joint_degrees"] == CAPTURE
     assert find.find(".//MoveJ[@name='capture_after_search']").attrib["joint_degrees"] == CAPTURE
+
+
+def test_fault_is_set_before_the_return_move_so_a_failed_return_still_ends_the_run():
+    """A failed capture_after_search must not let RetryUnlessFault restart the search: belt_empty and
+    search_fault are classified and policy_fault=true is set before capture_or_stay runs."""
+    end = _trees()["FindTarget"].find(".//Sequence[@name='nothing_to_pick']")
+    order = [c.attrib.get("name") or f"{c.tag}:{c.attrib.get('key')}={c.attrib.get('value')}" for c in end]
+    assert order[:4] == ["why_nothing", "classify_fault", "SetBool:policy_fault=true", "capture_or_stay"]
+    assert order[4:] == ["stopped_on_fault", "no_graspable_object", "stop_search"]
+
+
+def test_a_failed_return_move_is_a_fault_not_an_empty_belt():
+    """capture_or_stay: when the return MoveJ fails, belt_empty is withdrawn (no false SUCCESS with the arm
+    away from the capture pose) and the end is stopped_on_fault."""
+    end = _trees()["FindTarget"].find(".//Sequence[@name='nothing_to_pick']")
+    failed = end.find("Fallback[@name='capture_or_stay']/Sequence[@name='capture_failed']")
+    assert failed is not None
+    sets = [c.attrib for c in failed if c.tag == "SetBool"]
+    assert {"key": "belt_empty", "value": "false"} in sets and {"key": "search_fault", "value": "true"} in sets
+    assert failed[-1].tag == "CheckBool"            # the branch itself fails
+
+
+def test_a_viewpoint_counts_as_empty_only_after_its_detection_ran():
+    """seen_* start true each round: a viewpoint whose MoveJ failed never ran its detection (which writes
+    objects_seen=false first), so it cannot make the round look empty."""
+    round_ = _trees()["FindTarget"].find(".//Sequence[@name='look_round']")
+    inits = {c.attrib["key"]: c.attrib["value"] for c in round_ if c.tag == "SetBool"}
+    assert inits == {"seen_default": "true", "seen_left": "true", "seen_right": "true"}

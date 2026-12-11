@@ -1,21 +1,26 @@
 <?xml version="1.0"?>
 <!-- One pose6d pick on the right arm: at most 3 rounds of up to 3 viewpoints each; each round nudges the pile
      first when the previous round planned a nudge, then tries the default, left and right viewpoints (strict
-     then relaxed screening on each). Ends at the capture pose with either belt_empty (tree SUCCESS, no object
-     seen at any viewpoint in the last round and no detection error) or no_graspable_object (tree FAILURE,
-     objects visible but nothing graspable after all rounds).
+     then relaxed screening on each). When nothing can be picked the search ends with one of three reasons:
+       - belt_empty (tree SUCCESS): every viewpoint of the last round ran its detection and saw no object, no
+         detection error, and the arm is back at the capture pose;
+       - no_graspable_object (tree FAILURE): objects were seen but nothing was graspable after all rounds
+         (a viewpoint whose move failed counts as "objects seen"); the arm is back at the capture pose;
+       - stopped_on_fault (tree FAILURE): a detection error, a failed nudge motion (the arm stays where it
+         stopped) or a failed return move to the capture pose.
 
      1. SetBool initialises policy_fault / belt_empty / nudge_available / nudge_failed.
      2. FindTarget subtree: Retry(3) over look rounds; each round optionally nudges then tries 3 viewpoints.
-        Nothing found: MoveJ back to capture (skipped after a failed nudge), classify belt_empty vs
-        no_graspable_object, set policy_fault.
+        Nothing found (nothing_to_pick): classify belt_empty and search_fault, set policy_fault, then MoveJ
+        back to capture (skipped after a failed nudge; a failed return withdraws belt_empty), then end with
+        stopped_on_fault / no_graspable_object / stop_search.
      3. If FindTarget succeeded: GripperOpenTo, MoveJ transit+prepare, Fallback pick_or_back_off.
         4. MoveL descend, GripperCloseCheck, MoveL lift, GripperCloseCheck, MoveL set_down, GripperOpenTo release,
            MoveL leave: picks and puts back; sets pose6d_pick_ok.
         Any failure from step 4 on runs back_off: open, MoveL up to prepare, remember position.
      5. MoveJ transit_back, MoveJ capture_back, CheckBool pose6d_pick_ok.
-     RetryUnlessFault(3) wraps steps 2–5; if FindTarget set policy_fault (belt_empty or no_graspable),
-     RetryUnlessFault stops and pick_or_report turns belt_empty=true into SUCCESS.
+     RetryUnlessFault(3) wraps steps 2-5; FindTarget sets policy_fault before its return move, so a search that
+     found nothing never restarts, and pick_or_report turns belt_empty=true into SUCCESS.
 
      Detection errors other than no_object / no_candidate stop the run at once (policy_fault=true).
      A motion failure in NudgePile also stops the run (policy_fault=true; arm quarantined); the return
@@ -86,17 +91,20 @@
 
   <!-- Look for a grasp: up to 3 rounds; each round nudges the pile first when the previous round planned a
        nudge, then tries the default, left and right viewpoints (strict, then relaxed screening on each).
-       Nothing found: back to the capture pose (unless a nudge motion failed), policy_fault set (no more pick
-       attempts), belt_empty set when no viewpoint of the last round saw any object and no detection error
-       happened. -->
+       Nothing found: belt_empty set when every viewpoint of the last round ran its detection and saw no
+       object and no detection error happened; policy_fault set (no more pick attempts); then back to the
+       capture pose (unless a nudge motion failed); ends stopped_on_fault, no_graspable_object or stop_search
+       (belt empty). -->
   <BehaviorTree ID="FindTarget">
     <Fallback name="find_target">
       <Retry name="look_rounds" num_attempts="3">
         <Sequence name="look_round">
           <CheckBool key="policy_fault" expected="false"/>
-          <SetBool key="seen_default" value="false"/>
-          <SetBool key="seen_left" value="false"/>
-          <SetBool key="seen_right" value="false"/>
+          <!-- true until a detection actually runs: DetectPose6dTarget writes objects_seen=false when it
+               starts, so a viewpoint whose MoveJ failed can never make the round look empty. -->
+          <SetBool key="seen_default" value="true"/>
+          <SetBool key="seen_left" value="true"/>
+          <SetBool key="seen_right" value="true"/>
           <Fallback name="nudge_if_planned">
             <CheckBool key="nudge_available" expected="false"/>
             <SubTree ID="NudgePile"/>
@@ -153,14 +161,6 @@
         </Sequence>
       </Retry>
       <Sequence name="nothing_to_pick">
-        <!-- Skip the return move when a nudge motion failed: the arm stopped mid-push; a person must
-             inspect and clear the arm before the next run. -->
-        <Fallback name="capture_or_stay">
-          <CheckBool key="nudge_failed" expected="true"/>
-          <MoveJ name="capture_after_search" arm_id="r" dry_run="{dry_run}"
-                 joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
-                 velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-        </Fallback>
         <Fallback name="why_nothing">
           <Sequence name="belt_is_empty">
             <CheckBool key="policy_fault" expected="false"/>
@@ -178,7 +178,23 @@
           </Sequence>
           <SetBool key="search_fault" value="false"/>
         </Fallback>
+        <!-- Set before the return move: if that MoveJ fails, the Sequence fails with policy_fault already
+             true, so RetryUnlessFault ends the run instead of restarting the search. -->
         <SetBool key="policy_fault" value="true"/>
+        <!-- Skip the return move when a nudge motion failed: the arm stopped mid-push; a person must
+             inspect and clear the arm before the next run. A failed return move is a fault, never an
+             empty belt (the arm is not at the capture pose). -->
+        <Fallback name="capture_or_stay">
+          <CheckBool key="nudge_failed" expected="true"/>
+          <MoveJ name="capture_after_search" arm_id="r" dry_run="{dry_run}"
+                 joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
+                 velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+          <Sequence name="capture_failed">
+            <SetBool key="belt_empty" value="false"/>
+            <SetBool key="search_fault" value="true"/>
+            <CheckBool name="capture_move_failed" key="policy_fault" expected="false"/>
+          </Sequence>
+        </Fallback>
         <CheckBool name="stopped_on_fault" key="search_fault" expected="false"/>
         <CheckBool name="no_graspable_object" key="belt_empty" expected="true"/>
         <CheckBool name="stop_search" key="policy_fault" expected="false"/>

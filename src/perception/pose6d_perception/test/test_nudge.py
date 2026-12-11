@@ -45,7 +45,7 @@ def test_push_goes_to_the_empty_side_and_not_back_the_previous_way():
 
 
 def test_directions_that_leave_the_workspace_are_dropped():
-    # x=0.14: only 30 mm from the +x face (hi_x=0.15 with margin), so +x-ward directions are dropped.
+    # x=0.14: only 10 mm from hi_x=0.15, so +x-ward directions are dropped.
     edge = np.array([0.14, 0.0])
     kept = push_directions(edge, {"t": np.array([0.14, 0.0, 0.0])}, WORKSPACE, None, CFG)
     assert kept and len(kept) < CFG["directions"]    # strictly fewer than 8
@@ -66,18 +66,33 @@ def test_poses_close_axis_faces_the_push_and_heights_follow_the_belt():
 
 
 def test_steep_plane_normal_gives_belt_height_none(monkeypatch):
-    """A belt plane more than 20° from vertical is rejected."""
-    import pose6d_perception.support_plane as sp
+    """A belt plane more than 20° from vertical is rejected; patch nudge.fit_support_plane (the bound name)."""
+    import pose6d_perception.nudge as nudge_module
 
     tilt = math.radians(30)                       # 30° > 20° max tilt → rejected
     # Normal pointing toward camera, tilted 30° from -z (camera looks along +z)
     steep = [math.sin(tilt), 0.0, -math.cos(tilt)]
-    monkeypatch.setattr(sp, "fit_support_plane",
+    monkeypatch.setattr(nudge_module, "fit_support_plane",
                         lambda *a, **kw: {"normal": steep, "offset": -0.5, "inliers": 100, "fraction": 0.3})
     obs = {"depth_m": np.ones((10, 10)) * 0.5,
            "K": np.array([[100.0, 0.0, 5.0], [0.0, 100.0, 5.0], [0.0, 0.0, 1.0]]),
            "T_base_camera": np.eye(4), "instances": {}}
     assert belt_height(obs, [0.0, 0.0]) is None
+
+
+def test_flat_plane_gives_finite_belt_height(monkeypatch):
+    """A ≤10° tilted plane passes the vertical check and returns a finite z; counterpart to the steep test."""
+    import pose6d_perception.nudge as nudge_module
+
+    tilt = math.radians(10)                       # 10° < 20° max tilt → accepted
+    flat = [math.sin(tilt), 0.0, -math.cos(tilt)]
+    monkeypatch.setattr(nudge_module, "fit_support_plane",
+                        lambda *a, **kw: {"normal": flat, "offset": -0.5, "inliers": 100, "fraction": 0.3})
+    obs = {"depth_m": np.ones((10, 10)) * 0.5,
+           "K": np.array([[100.0, 0.0, 5.0], [0.0, 100.0, 5.0], [0.0, 0.0, 1.0]]),
+           "T_base_camera": np.eye(4), "instances": {}}
+    z = belt_height(obs, [0.0, 0.0])
+    assert z is not None and math.isfinite(z)
 
 
 class FakePlanner:
@@ -129,13 +144,29 @@ def test_disabled_or_no_belt_plane_plans_nothing(monkeypatch):
     assert plan_nudge({}, [], settings, FakePlanner(), [], 0.025, None) is None
 
 
+def test_plan_nudge_belt_z_outside_workspace_gives_none(monkeypatch):
+    """Belt z below workspace zmin → rejected immediately with zero planner calls."""
+    import pose6d_perception.nudge as nudge
+
+    # belt_z = workspace zmin - 0.05 → rejected by belt-z bounds check in plan_nudge
+    LOW_BELT_Z = WORKSPACE[0][2] - 0.05          # = -0.21 - 0.05 = -0.26, below workspace z
+    low_plane = {"point_b": np.array([0.0, 0.0, LOW_BELT_Z]), "normal_b": np.array([0.0, 0.0, 1.0])}
+    monkeypatch.setattr(nudge, "instance_points_base",
+                        lambda obs: {"a": np.array([0.0, 0.0, LOW_BELT_Z - 0.05])})
+    monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m=0.0: low_plane)
+    settings = type("S", (), {"nudge": CFG, "profile": {"workspace_m": WORKSPACE}, "tip_below_tcp_m": 0.03})()
+    planner = FakePlanner()
+    result = plan_nudge({}, [], settings, planner, [], 0.025, None)
+    assert result is None and len(planner.calls) == 0
+
+
 def test_plan_nudge_skips_direction_when_poses_leave_z_box(monkeypatch):
     """Belt z near workspace zmax: above/up exceed the z margin → all directions skipped, zero planner calls."""
     import pose6d_perception.nudge as nudge
 
-    # down_z = belt_z + 0.015 + 0.03 = belt_z + 0.045; above/up z = down_z + 0.15
-    # For down_z to exceed hi_z_margin=0.34: belt_z > 0.34 - 0.045 = 0.295
-    HIGH_BELT_Z = 0.31                          # 0.31 is in workspace z [-0.21, 0.36] but poses leave it
+    # down_z = belt_z + tip_clearance_m + tip_below_tcp_m = belt_z + 0.045
+    # For down_z to exceed hi_z_margin=0.34: belt_z > 0.295; use 0.31 (within workspace z [-0.21,0.36])
+    HIGH_BELT_Z = 0.31
     high_plane = {"point_b": np.array([0.0, 0.0, HIGH_BELT_Z]), "normal_b": np.array([0.0, 0.0, 1.0])}
     monkeypatch.setattr(nudge, "instance_points_base",
                         lambda obs: {"a": np.array([0.0, 0.0, HIGH_BELT_Z - 0.05])})
@@ -144,3 +175,20 @@ def test_plan_nudge_skips_direction_when_poses_leave_z_box(monkeypatch):
     planner = FakePlanner()
     result = plan_nudge({}, [], settings, planner, [], 0.025, None)
     assert result is None and len(planner.calls) == 0
+
+
+def test_out_of_box_directions_do_not_consume_max_plans(monkeypatch):
+    """Target at x=0.14: 6 of 8 directions exit workspace in xy (pre-filtered by push_directions).
+    Those 6 rejections must NOT count against max_plans; only the 2 in-box directions consume tries."""
+    import pose6d_perception.nudge as nudge
+
+    # At x=0.14 with behind_m=0.03/push_m=0.06, only d=[0,±1] fit inside workspace (hi_x=0.15 with margin).
+    n_in_box = 2
+    monkeypatch.setattr(nudge, "instance_points_base",
+                        lambda obs: {"a": np.array([0.14, 0.0, -0.1])})
+    monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m=0.0: _FLAT_BELT_AT_NEG012)
+    settings = type("S", (), {"nudge": {**CFG, "max_plans": n_in_box},
+                              "profile": {"workspace_m": WORKSPACE}, "tip_below_tcp_m": 0.03})()
+    planner = FakePlanner(refuse=999)
+    result = plan_nudge({}, [], settings, planner, [], 0.025, None)
+    assert result is None and len(planner.calls) == n_in_box

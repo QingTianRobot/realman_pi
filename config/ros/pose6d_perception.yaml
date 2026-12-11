@@ -171,20 +171,22 @@ grasp_tables:
   # pose is checked at every offset; offsets > 0 keep the fingertips off the bin floor (score x 0.9, x 0.8,
   # x 0.75). 25 mm leaves the contact 5 mm from the tip: a flat plug on the belt (~16 mm tall) needs it.
   pad_offsets_m: [0.0, 0.010, 0.020, 0.025]
-  n_samples: 4000              # surface samples paired through the body
+  # Denser since 2026-12-11: replaying 23 SJD r scenes (171 plugs) the old table found a grasp on 22 plugs, this one
+  # on 26, with 346 plug-neck rows instead of 32 (the only family that passes in piles). ~1 min per object.
+  n_samples: 8000              # surface samples paired through the body
   n_dense: 30000               # surface samples for the gripper collision check
-  max_pairs: 800               # contact pairs kept after de-duplication (x approach_steps x 2 rolls)
-  approach_steps: 12           # approach directions around each closing axis (30 deg apart)
+  max_pairs: 3000              # contact pairs kept after de-duplication (x approach_steps x 2 rolls)
+  approach_steps: 36           # approach directions around each closing axis (10 deg apart)
   # Narrowest contact width kept, by the generator and again at detection (so older tables obey it too). 8 mm since
   # 2026-12-10: the eu_plug table also grips the 4 mm pins, and a detection on SJD r picked a pin 2 mm from its tip.
   # 12 mm since the same evening: a 9 mm grasp (t1386) in a pile closed on something ~17 mm wide and failed, while
   # every live success that day was on the 14 mm neck (t1266, t1268). Replays of two pile scenes kept those.
   min_width_m: 0.012
   friction_mu: 0.5
-  max_grasps: 500              # passing grasps kept after NMS
+  max_grasps: 6000             # passing grasps kept after NMS
   max_rejected: 1000           # rejected grasps kept for the preview
-  nms_distance_m: 0.005
-  nms_angle_deg: 10.0
+  nms_distance_m: 0.003
+  nms_angle_deg: 8.0
   seed: 0
 
 # Target geometry handed to the screening functions (their motion_config).

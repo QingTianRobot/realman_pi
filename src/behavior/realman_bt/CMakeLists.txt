@@ -180,7 +180,9 @@ if(BUILD_TESTING)
   # for the probe (configure environment) and for each test run.
   set(ENV{PYTEST_ADDOPTS} "-p no:anyio")
   macro(realman_bt_add_pytest name path)
-    ament_add_pytest_test(${name} ${path} ENV "PYTEST_ADDOPTS=-p no:anyio")
+    # Own domain on loopback: the image build runs on the robot host's network next to the live stack (65).
+    ament_add_pytest_test(${name} ${path}
+      ENV "PYTEST_ADDOPTS=-p no:anyio" "ROS_DOMAIN_ID=225" "ROS_LOCALHOST_ONLY=1")
   endmacro()
   add_executable(test_input_mode_executor
     test/test_input_mode_executor.cpp

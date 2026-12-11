@@ -9,6 +9,8 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <tuple>
+#include <array>
 #include <unordered_map>
 
 #include "gripper_ros2_msgs/srv/gripper_percentage.hpp"
@@ -222,6 +224,66 @@ void testCloseCheckRejectsAnInvertedWindow() {
   assert(f.run(1s) == NodeStatus::FAILURE);
 }
 
+void testWindowForWidthFollowsTheDriverOpeningMap() {
+  // 14 mm neck, 3..12 mm squeeze: gap 11..2 mm -> raw 8500 - gap / 0.0965 * 8450.
+  const auto neck = GripperCloseCheckNode::windowForWidth(0.014, 0.003, 0.012, 0.0965, 50.0, 8500.0);
+  assert(std::abs(neck.first - (8500.0 - 0.011 / 0.0965 * 8450.0)) < 1e-6);
+  assert(std::abs(neck.second - (8500.0 - 0.002 / 0.0965 * 8450.0)) < 1e-6);
+  // The 2026-12-10 good neck grasps (7700-7950) are inside; 2026-12-11's tip-touched stops (7215, 7241), an empty
+  // close (8519) and an early corner stop (6743) are not.
+  for (const double good : {7700.0, 7950.0}) assert(good >= neck.first && good <= neck.second);
+  for (const double bad : {7215.0, 7241.0, 8519.0, 6743.0}) assert(bad < neck.first || bad > neck.second);
+  // 40 mm body: the 2026-12-11 stop at 5842 (9.6 mm squeeze) counts.
+  const auto body = GripperCloseCheckNode::windowForWidth(0.040, 0.003, 0.012, 0.0965, 50.0, 8500.0);
+  assert(5842.0 >= body.first && 5842.0 <= body.second);
+  // A gap below zero is a fully closed jaw.
+  assert(GripperCloseCheckNode::windowForWidth(0.005, 0.003, 0.012, 0.0965, 50.0, 8500.0).second == 8500.0);
+  for (const auto& bad : {std::array<double, 3>{0.0, 0.003, 0.012}, std::array<double, 3>{0.014, 0.012, 0.003},
+                          std::array<double, 3>{0.014, -0.001, 0.012}}) {
+    bool threw = false;
+    try {
+      (void)GripperCloseCheckNode::windowForWidth(bad[0], bad[1], bad[2], 0.0965, 50.0, 8500.0);
+    } catch (const std::invalid_argument&) {
+      threw = true;
+    }
+    assert(threw);
+  }
+}
+
+void testCloseCheckJudgesAgainstTheObjectWidthWindow() {
+  for (const auto& [width, stop, expected] :
+       {std::tuple<std::string, double, NodeStatus>{"0.014", 7876.0, NodeStatus::SUCCESS},
+        std::tuple<std::string, double, NodeStatus>{"0.014", 7215.0, NodeStatus::FAILURE},
+        std::tuple<std::string, double, NodeStatus>{"0.040", 5842.0, NodeStatus::SUCCESS},
+        std::tuple<std::string, double, NodeStatus>{"0.040", 7876.0, NodeStatus::FAILURE}}) {
+    // min/max_position stay at the 14 mm neck values: the width window replaces them.
+    Fixture<GripperCloseCheckNode> f({{"arm_id", "r"}, {"dry_run", "false"}, {"object_width_m", width},
+                                      {"settle_sec", "0.05"}, {"timeout_sec", "2"}});
+    f.gripper.serve();
+    f.gripper.close_stop = stop;
+    assert(f.run(3s) == expected);
+    if (expected == NodeStatus::FAILURE) {
+      assert(f.node->failureReason().find("outside the grasp window") != std::string::npos);
+    }
+  }
+}
+
+void testCloseCheckDryRunToleratesAWidthOnlyALiveDetectionFills() {
+  bt_core::NodeConfig node_config;
+  PolicyTaskConfig config;
+  FakeGripper gripper;
+  gripper.serve();
+  node_config.blackboard = bt_core::Blackboard::create();
+  node_config.blackboard->set<const PolicyTaskConfig*>(realman_bt::kPolicyTaskConfigBlackboardKey, &config);
+  node_config.blackboard->set<rclcpp::Node*>(realman_bt::kRosNodeBlackboardKey, gripper.node.get());
+  node_config.blackboard->set<std::string>("grasp_width_m", "");
+  node_config.port_values = {{"arm_id", "r"}, {"dry_run", "true"}};
+  node_config.port_remap["object_width_m"] = "grasp_width_m";
+  GripperCloseCheckNode dry("dry_close", node_config);
+  assert(dry.executeTick() == NodeStatus::SUCCESS);
+  assert(gripper.close_calls == 0);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -237,6 +299,9 @@ int main(int argc, char** argv) {
   testCloseCheckFailsOnARefusedClose();
   testCloseCheckDryRunTouchesNothing();
   testCloseCheckRejectsAnInvertedWindow();
+  testWindowForWidthFollowsTheDriverOpeningMap();
+  testCloseCheckJudgesAgainstTheObjectWidthWindow();
+  testCloseCheckDryRunToleratesAWidthOnlyALiveDetectionFills();
   rclcpp::shutdown();
   return 0;
 }

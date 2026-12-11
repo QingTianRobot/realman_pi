@@ -4,6 +4,7 @@
 #include <cmath>
 #include <sstream>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 #include "realman_bt/policy_task_blackboard.hpp"
@@ -154,9 +155,40 @@ bt_core::PortsList GripperCloseCheckNode::providedPorts() {
       bt_core::InputPort<bool>("dry_run", "true", "Validate without touching the gripper"),
       bt_core::InputPort<double>("min_position", "7600", "Lowest raw stop position that counts as a grasp"),
       bt_core::InputPort<double>("max_position", "8100", "Highest raw stop position that counts as a grasp"),
+      bt_core::InputPort<std::string>("object_width_m", "",
+                                      "Object width between the jaws (m), e.g. {grasp_width_m}; when set, the "
+                                      "window comes from it and the squeeze range instead of min/max_position"),
+      bt_core::InputPort<double>("min_squeeze_m", "0.003", "Least the soft pads must squeeze the object (m)"),
+      bt_core::InputPort<double>("max_squeeze_m", "0.012", "Most the pads may squeeze it before it counts as missed (m)"),
+      bt_core::InputPort<double>("full_opening_m", "0.0965", "Jaw opening at percentage 1 (fully open), metres"),
+      bt_core::InputPort<double>("open_raw", "50", "Raw position of the fully open jaws (gripper open_position)"),
+      bt_core::InputPort<double>("closed_raw", "8500", "Raw position of the fully closed jaws (close_position)"),
       bt_core::InputPort<double>("settle_sec", "0.3", "Read the position this long after the close reply"),
       bt_core::InputPort<double>("timeout_sec", "25", "Whole budget for close and reading, seconds"),
       bt_core::OutputPort<std::string>("close_position", "Raw position the jaws stopped at"));
+}
+
+std::pair<double, double> GripperCloseCheckNode::windowForWidth(double object_width_m, double min_squeeze_m,
+                                                                double max_squeeze_m, double full_opening_m,
+                                                                double open_raw, double closed_raw) {
+  if (!std::isfinite(object_width_m) || object_width_m <= 0.0) {
+    throw std::invalid_argument("object_width_m must be positive");
+  }
+  if (!std::isfinite(min_squeeze_m) || !std::isfinite(max_squeeze_m) || min_squeeze_m < 0.0 ||
+      min_squeeze_m > max_squeeze_m) {
+    throw std::invalid_argument("squeeze range must satisfy 0 <= min_squeeze_m <= max_squeeze_m");
+  }
+  if (!std::isfinite(full_opening_m) || full_opening_m <= 0.0) {
+    throw std::invalid_argument("full_opening_m must be positive");
+  }
+  if (!std::isfinite(open_raw) || !std::isfinite(closed_raw) || open_raw >= closed_raw) {
+    throw std::invalid_argument("open_raw must be below closed_raw");
+  }
+  const auto raw = [&](double gap) {
+    return closed_raw - std::max(0.0, gap) / full_opening_m * (closed_raw - open_raw);
+  };
+  // Less squeeze = a wider gap = a lower raw position.
+  return {raw(object_width_m - min_squeeze_m), raw(object_width_m - max_squeeze_m)};
 }
 
 void GripperCloseCheckNode::initialize() {
@@ -195,13 +227,28 @@ bt_core::NodeStatus GripperCloseCheckNode::tick() {
     max_position = getInput<double>("max_position").value_or(8100.0);
     settle = getInput<double>("settle_sec").value_or(0.3);
     timeout = getInput<double>("timeout_sec").value_or(25.0);
+    const bool dry_run = getInput<bool>("dry_run").value_or(true);
+    const std::string width_text = getInput<std::string>("object_width_m").value_or("");
+    const bool width_wired = config().port_remap.count("object_width_m") != 0;
+    if (!width_text.empty() || (width_wired && !dry_run)) {
+      std::tie(min_position, max_position) = windowForWidth(
+          parseNumber(width_text, "object_width_m"), getInput<double>("min_squeeze_m").value_or(0.003),
+          getInput<double>("max_squeeze_m").value_or(0.012), getInput<double>("full_opening_m").value_or(0.0965),
+          getInput<double>("open_raw").value_or(50.0), getInput<double>("closed_raw").value_or(8500.0));
+    }
     if (!std::isfinite(min_position) || !std::isfinite(max_position) || min_position > max_position) {
       throw std::invalid_argument("min_position must not exceed max_position");
     }
     if (!std::isfinite(settle) || settle < 0.0) throw std::invalid_argument("settle_sec must not be negative");
     if (!std::isfinite(timeout) || timeout <= 0.0) throw std::invalid_argument("timeout_sec must be positive");
-    if (getInput<bool>("dry_run").value_or(true)) {
+    if (dry_run) {
       const std::string gripper = gripperForArm(blackboard(), getInput<std::string>("arm_id").value_or("r"));
+      if (width_text.empty() && width_wired) {
+        // Wired to an output (e.g. DetectPose6dTarget's grasp_width_m) that only a live run fills.
+        recordPolicyEvent(blackboard(), "INFO", name(), "dry_run",
+                          "would call /" + gripper + "/close with the window known only in a live run");
+        return bt_core::NodeStatus::SUCCESS;
+      }
       recordPolicyEvent(blackboard(), "INFO", name(), "dry_run",
                         "would call /" + gripper + "/close and accept a stop in [" + formatNumber(min_position) +
                             ", " + formatNumber(max_position) + "]");

@@ -148,7 +148,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `grasp_quaternion_wxyz` | `float64[4]` | 抓取位 TCP 姿态，WXYZ 顺序；TCP +Z 为接近方向，`gripper.closing_axis` 轴为夹爪闭合方向 |
 | `grasp_joint_degrees` | `float64[6]` | 抓取位关节角；`motion_checked` 时为准备位→抓取位直线上逐点种子链 IK 的终点，与准备位同一 IK 分支 |
 | `object_width_m` | `float64` | 两指之间的物体宽度（网格在指深范围内沿闭合方向的跨度）；夹爪开口须大于它 |
-| `required_opening_m` | `float64` | 下降前夹爪应张开到的间距：物体宽度加两侧 `gripper.clearance_m`。筛选只按这个开口检查了指尖与带面、邻近物体的碰撞，**不要全开**再下降（见下文「夹爪的弧形行程」） |
+| `required_opening_m` | `float64` | 下降前夹爪应张开到的间距：物体宽度加两侧 `gripper.clearance_m`（每侧 10 mm；2026-12-11 前为 5 mm，实跑时指尖下降中蹭到插头把它推偏，定位误差约 8 mm。39 个 SJD r 场景回放：有抓取的插头 65 → 46，有抓取的场景 32 → 29）。筛选只按这个开口检查了指尖与带面、邻近物体的碰撞，**不要全开**再下降（见下文「夹爪的弧形行程」） |
 | `candidate_count` | `int32` | 通过全部筛选的候选数 |
 | `instance_count` | `int32` | 有效分割实例数 |
 | `motion_checked` | `bool` | 是否已做过渡位、直线接近和机械臂间隙检查（见 [运动路径检查](#运动路径检查-motion-plan)）；为 false 时不得运动 |
@@ -285,7 +285,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 | 3 | `GripperOpenTo open_to_width` | 只张开到 `required_opening_m`，不全开（见上文「夹爪的弧形行程」） |
 | 4 | `MoveJ transit`、`MoveJ prepare` | 先过渡位再准备位 |
 | 5 | `MoveL descend` | 5 % 速度直线下到抓取位 |
-| 6 | `GripperCloseCheck close_on_object` | 闭合后读数须在 7600–8100（夹住 14 mm 插头颈时为 7700–7950；空夹约 8500，夹到角上提前停住约 6700） |
+| 6 | `GripperCloseCheck close_on_object` | 闭合后读数须落在按这次抓取的物体宽度 `grasp_width_m` 算出的窗口里：软指垫把物体压缩 3–12 mm（`min_squeeze_m`、`max_squeeze_m`）后的指间距，按夹爪驱动的开口换算（原始值 = 8500 − 间距 / 0.0965 × 8450）。14 mm 插头颈约为 7537–8325（2026-12-10 夹好的为 7700–7950；空夹约 8500，夹到角上提前停住约 6700），40 mm 本体约为 5260–6048（2026-12-11 实测 5842） |
 | 7 | `MoveL lift`、`GripperCloseCheck still_held` | 直线抬回准备位，再闭合一次确认没掉（掉了会合到约 8500） |
 | 8 | `MoveL set_down`、`GripperOpenTo release`、`MoveL leave` | 下到抓取位上方 3 mm（`offset_z_m="0.003"`），张开，直线回准备位 |
 | 9 | `MoveJ transit_back`、`MoveJ capture_back`、`CheckBool` | 经过渡位回采集位；`pose6d_pick_ok` 决定整棵树成功或失败 |
@@ -298,7 +298,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 - **`MoveL`**：向 `/<arm>/execute_motion` 发 MOVEL，`pose` 为 `x,y,z,qw,qx,qy,qz`（与识别输出同格式），参考系为工作系 `cell`（各臂单位变换，即基座系）。等待、超时、取消和 halt 与 `MoveJ` 共用同一实现。
 - **`GripperOpenTo`**：调用 `/<gripper>/percentage`，`percentage = opening_m / 0.0965`，截断到 [0, 1]。开口与百分比并非严格线性，但 0.25（24 mm）实测可用。
-- **`GripperCloseCheck`**：调用 `/<gripper>/close`，应答 0.3 s 后读 `/<gripper>/position`，按窗口判断。`grasp_check` 服务会把提前停住误报为夹住，所以不用它。
+- **`GripperCloseCheck`**：调用 `/<gripper>/close`，应答 0.3 s 后读 `/<gripper>/position`，按窗口判断。接了 `object_width_m` 时窗口由物体宽度和压缩量算出，`min_position`/`max_position` 不再起作用；没接时仍用这两个固定值。`grasp_check` 服务会把提前停住误报为夹住，所以不用它。2026-12-11 第一次整棵树实跑：两次夹颈停在 7215、7241，按换算指间距约 14.7 mm、几乎没压缩，现场看到是下降时指尖蹭到插头、插头偏了，软指垫再一变形，没有夹正；这种情况仍判为没夹住。
 - **`RememberAvoidPosition`**：把 `position`（`x,y,z`）追加到 `list` 指向的黑板键（`x,y,z;x,y,z`，键不存在视为空表）。`position` 为空（dry run）时不改动。`DetectPose6dTarget` 的 `avoid_positions` 读同一个键，放进 goal 的 `avoid_positions_m`；pose6d 对原点（基座系）落在任一点 `avoid_radius_m` 内的实例不做抓取筛选，原因记为「跳过：……之前抓取失败」。
 
 位置窗口只对这款插头标定过；换物体前先手动闭合几次，看夹住时停在哪里，再改 XML 里的 `min_position` / `max_position`。

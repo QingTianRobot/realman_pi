@@ -4,6 +4,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 
 #include "bt_core/leaf_node.hpp"
 #include "gripper_ros2_msgs/srv/gripper_percentage.hpp"
@@ -66,6 +67,12 @@ class GripperCloseCheckNode final : public bt_core::ActionNode {
   static bt_core::PortsList providedPorts();
   bt_core::NodeStatus tick() override;
   void onHalted() override;
+
+  // Raw stop window {min, max} for an object object_width_m wide: the jaw gap after the soft pads squeeze it by
+  // min_squeeze_m .. max_squeeze_m, converted the way the gripper driver maps an opening to a raw position
+  // (raw = closed_raw - gap / full_opening_m * (closed_raw - open_raw)); a gap below 0 counts as 0.
+  static std::pair<double, double> windowForWidth(double object_width_m, double min_squeeze_m, double max_squeeze_m,
+                                                  double full_opening_m, double open_raw, double closed_raw);
 
  private:
   using Clock = std::chrono::steady_clock;

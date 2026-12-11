@@ -27,7 +27,7 @@
      move to the capture pose is skipped because the arm stopped mid-push (nudge_failed=true).
      A failed MoveJ to an alternate viewpoint only skips that viewpoint.
 
-     Right arm only: capture joints and gripper window measured on r. dry_run=true (executor default) sends
+     Right arm only: capture joints measured on r; the close window follows grasp_width_m (GripperCloseCheck object_width_m). dry_run=true (executor default) sends
      nothing; detection dry run succeeds with objects_seen=true so the first viewpoint always finds a target. -->
 <root main_tree_to_execute="MainTree"
       realman_arm_id="r"
@@ -62,10 +62,10 @@
               <Sequence name="pick_and_put_back">
                 <MoveL name="descend" arm_id="r" dry_run="{dry_run}" pose="{grasp_pose}" velocity_percent="5" timeout_sec="60"/>
                 <GripperCloseCheck name="close_on_object" arm_id="r" dry_run="{dry_run}"
-                                   min_position="7600" max_position="8100" close_position="{close_position}"/>
+                                   object_width_m="{grasp_width_m}" close_position="{close_position}"/>
                 <MoveL name="lift" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
                 <GripperCloseCheck name="still_held" arm_id="r" dry_run="{dry_run}"
-                                   min_position="7600" max_position="8100" close_position="{held_position}"/>
+                                   object_width_m="{grasp_width_m}" close_position="{held_position}"/>
                 <MoveL name="set_down" arm_id="r" dry_run="{dry_run}" pose="{grasp_pose}" offset_z_m="0.003"
                        velocity_percent="5" timeout_sec="60"/>
                 <GripperOpenTo name="release" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
@@ -129,7 +129,8 @@
                                   transit_joint_degrees="{transit_joint_degrees}"
                                   prepare_joint_degrees="{prepare_joint_degrees}"
                                   prepare_pose="{prepare_pose}" grasp_pose="{grasp_pose}"
-                                  required_opening_m="{required_opening_m}"/>
+                                  required_opening_m="{required_opening_m}"
+                                  grasp_width_m="{grasp_width_m}"/>
             </Sequence>
             <Sequence name="view_left">
               <CheckBool key="policy_fault" expected="false"/>
@@ -143,7 +144,8 @@
                                   transit_joint_degrees="{transit_joint_degrees}"
                                   prepare_joint_degrees="{prepare_joint_degrees}"
                                   prepare_pose="{prepare_pose}" grasp_pose="{grasp_pose}"
-                                  required_opening_m="{required_opening_m}"/>
+                                  required_opening_m="{required_opening_m}"
+                                  grasp_width_m="{grasp_width_m}"/>
             </Sequence>
             <Sequence name="view_right">
               <CheckBool key="policy_fault" expected="false"/>
@@ -157,7 +159,8 @@
                                   transit_joint_degrees="{transit_joint_degrees}"
                                   prepare_joint_degrees="{prepare_joint_degrees}"
                                   prepare_pose="{prepare_pose}" grasp_pose="{grasp_pose}"
-                                  required_opening_m="{required_opening_m}"/>
+                                  required_opening_m="{required_opening_m}"
+                                  grasp_width_m="{grasp_width_m}"/>
             </Sequence>
           </Fallback>
         </Sequence>

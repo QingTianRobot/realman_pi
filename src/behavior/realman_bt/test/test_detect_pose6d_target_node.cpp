@@ -126,6 +126,15 @@ int main(int argc, char** argv) {
     assert(!node.failureReason().empty());
   }
 
+  // Task 7: missing ROS node handle: FAILURE with fault=true (configuration error, not retryable).
+  {
+    Fixture f;
+    Node node("no_ros_node", f.config(nullptr, false));
+    assert(node.executeTick() == bt_core::NodeStatus::FAILURE);
+    assert(!node.failureReason().empty());
+    assert(f.blackboard->get<bool>("fault").value_or(false));
+  }
+
   // Dry run: SUCCESS, outputs written empty.
   {
     Fixture f;
@@ -538,6 +547,7 @@ int main(int argc, char** argv) {
     assert(node.failureReason().find("vision_failed") != std::string::npos);
     // The failure message must include the result code so callers can diagnose the problem.
     assert(node.failureReason().find("ABORTED") != std::string::npos);
+    assert(f.blackboard->get<bool>("fault").value_or(false));
   }
 
   // Task 7: no_candidate with a nudge plan: FAILURE, plan on the blackboard, fault untouched.
@@ -558,6 +568,7 @@ int main(int argc, char** argv) {
     assert(f.read("screening_profile") == "relaxed");
     assert(f.read("nudge_above") == "2,2,2,2,2,2" && f.read("nudge_transit") == "1,1,1,1,1,1");
     assert(f.read("nudge_down") == "0.1,-0.03,-0.075,0,1,0,0");
+    assert(f.read("nudge_end") == "0.1,0.03,-0.075,0,1,0,0");
     assert(f.read("nudge_up") == "0.1,0.03,0.075,0,1,0,0");
     assert(waitFree(state.busy, std::chrono::seconds(5)));
     assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);

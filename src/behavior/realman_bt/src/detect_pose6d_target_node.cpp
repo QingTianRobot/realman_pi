@@ -151,8 +151,8 @@ bt_core::NodeStatus DetectPose6dTargetNode::start() {
   try {
     ros_node_ = &requireRosNode(blackboard());
   } catch (const std::exception& error) {
-    setFailureReason(error.what());
-    return bt_core::NodeStatus::FAILURE;
+    // ros_node_ is still null; fail() guards RCLCPP_ERROR with if (ros_node_).
+    return fail(error.what());
   }
   const auto dry_literal = config().port_values.find("dry_run");
   if (dry_literal != config().port_values.end() && !isBoolLiteral(dry_literal->second)) {

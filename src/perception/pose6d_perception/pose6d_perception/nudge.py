@@ -11,11 +11,18 @@ import math
 
 import numpy as np
 
+from pose6d_grasp_tables.gripper_model import GripperModel
+
 from .frames import to_pose
-from .support_plane import fit_support_plane
+from .object_render import validate_clutter_config
+from .support_plane import fit_support_plane, supports
 
 _POSITIVE = ("behind_m", "push_m", "above_m", "cluster_radius_m", "probe_m")
-_MAX_TILT_DEG = 20.0   # belt plane rejected if its base-frame normal is more than this from vertical
+# Belt plane rejected if its base-frame normal is more than this from vertical: the fingertip height is taken
+# from the plane up to ~10 cm from the target, and 5° there is ~9 mm, about the measured height error.
+_MAX_TILT_DEG = 5.0
+# NudgePile closes the jaws with GripperOpenTo opening_m="0.001" (config/behavior-trees/pose6d_pick.xml).
+CLOSED_OPENING_M = 0.001
 
 
 def validate_nudge_config(raw):
@@ -65,10 +72,32 @@ def instance_points_base(obs):
     return points
 
 
-def _fit_belt_plane(obs, minimum_depth_m=0.0):
-    """Fit support plane excluding all instance masks; return {"point_b", "normal_b"} or None.
+def closed_jaw_half_extents(gripper):
+    """(along, across): half size of the closed jaws' footprint along the push (TCP y, the closing axis: both
+    fingers' thickness plus the closed gap) and across it (the pad width), from the gripper model."""
+    model = GripperModel.from_config(gripper)
+    return 0.5 * CLOSED_OPENING_M + model.finger_thickness_m, 0.5 * model.pad_width_m
 
-    Rejects planes whose base-frame normal is more than _MAX_TILT_DEG degrees from vertical.
+
+def _footprint_corners(centre_xy, d, half_along, half_across):
+    perp = np.array([-d[1], d[0]])
+    return [centre_xy + a * half_along * d + c * half_across * perp for a in (-1, 1) for c in (-1, 1)]
+
+
+def _supports_target(plane, obs, iid):
+    """The pipeline's guard: the fitted plane lies under this target (supports() on its mask)."""
+    mask = (obs.get("instances") or {}).get(iid, {}).get("mask")
+    if mask is None:
+        return False
+    return supports(plane["plane_c"], obs["depth_m"], obs["K"], np.asarray(mask, bool))
+
+
+def _fit_belt_plane(obs, minimum_depth_m):
+    """Fit support plane excluding all instance masks; return {"point_b", "normal_b", "plane_c"} or None.
+
+    ``minimum_depth_m``: pixels nearer than this (the wrist camera's view of the robot's own jaws and bracket)
+    are left out, like the pipeline's grasp_collision.self_view_max_depth_m. Rejects planes whose base-frame
+    normal is more than _MAX_TILT_DEG degrees from vertical; normal_b points up.
     cv2 is imported lazily here so importing nudge does not load OpenCV.
     """
     import cv2  # noqa: PLC0415 — lazy to avoid pulling OpenCV at import time
@@ -86,8 +115,10 @@ def _fit_belt_plane(obs, minimum_depth_m=0.0):
     point_b = (base_camera @ np.append(-plane["offset"] * normal_c, 1.0))[:3]
     normal_b = base_camera[:3, :3] @ normal_c
     if abs(normal_b[2]) < math.cos(math.radians(_MAX_TILT_DEG)):
-        return None                              # more than 20° from vertical — not a belt
-    return {"point_b": point_b, "normal_b": normal_b}
+        return None                              # more than 5° from vertical — not trusted as the belt
+    if normal_b[2] < 0:
+        normal_b = -normal_b
+    return {"point_b": point_b, "normal_b": normal_b, "plane_c": plane}
 
 
 def _eval_belt_z(info, xy):
@@ -173,10 +204,12 @@ def plan_nudge(obs, rows, settings, planner, avoid_positions_m, avoid_radius_m, 
     config = settings.nudge
     if not config.get("enabled") or planner is None:
         return None
-    points = instance_points_base(obs)
-    plane_info = _fit_belt_plane(obs)
+    minimum_depth = validate_clutter_config(settings.raw.get("grasp_collision"))["self_view_max_depth_m"]
+    plane_info = _fit_belt_plane(obs, minimum_depth)
     if plane_info is None:
         return None
+    points = instance_points_base(obs)
+    half_along, half_across = closed_jaw_half_extents(settings.gripper)
     workspace = settings.profile["workspace_m"]
     tries = 0
     for iid, reason in nudge_targets(points, rows, avoid_positions_m, avoid_radius_m, config["cluster_radius_m"]):
@@ -184,8 +217,16 @@ def plan_nudge(obs, rows, settings, planner, avoid_positions_m, avoid_radius_m, 
         belt_z = _eval_belt_z(plane_info, target[:2])
         if not (workspace[0][2] <= belt_z <= workspace[1][2]):
             return None                          # belt plane is at an implausible height
+        if not _supports_target(plane_info, obs, iid):
+            continue                             # the plane is not under this target (pipeline's supports())
         for d in push_directions(target[:2], points, workspace, previous_direction, config):
-            poses = nudge_poses(target, d, belt_z, settings.tip_below_tcp_m, config)
+            start_xy = target[:2] - config["behind_m"] * d
+            end_xy = start_xy + config["push_m"] * d
+            # Fingertips clear the highest belt point under the closed jaws anywhere along the push.
+            corners = _footprint_corners(start_xy, d, half_along, half_across) + \
+                _footprint_corners(end_xy, d, half_along, half_across)
+            push_belt_z = max(_eval_belt_z(plane_info, c) for c in corners)
+            poses = nudge_poses(target, d, push_belt_z, settings.tip_below_tcp_m, config)
             if not _poses_in_workspace(poses, workspace, config["margin_m"]):
                 continue                         # out of workspace — skip without counting as a try
             if tries >= config["max_plans"]:

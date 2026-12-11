@@ -174,6 +174,14 @@ install(FILES
 
 if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
+  # The rm65-humble-rviz image's pip anyio ships a pytest plugin that cannot import under the system pytest:
+  # ament_cmake_pytest's configure-time `python3 -m pytest --version` probe then fails and every
+  # ament_add_pytest_test below is skipped with only a warning (they never ran under colcon). Block the plugin
+  # for the probe (configure environment) and for each test run.
+  set(ENV{PYTEST_ADDOPTS} "-p no:anyio")
+  macro(realman_bt_add_pytest name path)
+    ament_add_pytest_test(${name} ${path} ENV "PYTEST_ADDOPTS=-p no:anyio")
+  endmacro()
   add_executable(test_input_mode_executor
     test/test_input_mode_executor.cpp
     src/realman_bt_executor_node.cpp)
@@ -372,28 +380,24 @@ if(BUILD_TESTING)
   set_tests_properties(test_detect_pose6d_target_node PROPERTIES
     TIMEOUT 60 ENVIRONMENT "ROS_DOMAIN_ID=224;ROS_LOCALHOST_ONLY=1")
 
-  ament_add_pytest_test(test_tree_contract test/test_tree_contract.py)
-  ament_add_pytest_test(test_bt_launcher test/test_bt_launcher.py)
-  ament_add_pytest_test(test_control_router_tree test/test_control_router_tree.py)
-  ament_add_pytest_test(test_pika_control_router test/test_pika_control_router.py)
-  ament_add_pytest_test(test_policy_control_router test/test_policy_control_router.py)
-  ament_add_pytest_test(test_keyboard_control_router
-    test/test_keyboard_control_router.py)
-  ament_add_pytest_test(test_pika_config test/test_pika_config.py)
-  ament_add_pytest_test(test_policy_task_config_file test/test_policy_task_config_file.py)
-  ament_add_pytest_test(test_motion_monitor_config_file test/test_motion_monitor_config_file.py)
-  ament_add_pytest_test(test_coordinate_reference_registry
-    test/test_coordinate_reference_registry.py)
-  ament_add_pytest_test(test_cartesian_velocity_tree
-    test/test_cartesian_velocity_tree.py)
-  ament_add_pytest_test(test_launch_module_imports
-    test/test_launch_module_imports.py)
-  ament_add_pytest_test(test_tree_startup_metadata test/test_tree_startup_metadata.py)
-  ament_add_pytest_test(test_arm_move_tree test/test_arm_move_tree.py)
-  ament_add_pytest_test(test_rotate_joint_tree test/test_rotate_joint_tree.py)
-  ament_add_pytest_test(test_control_pick_tree test/test_control_pick_tree.py)
-  ament_add_pytest_test(test_three_arm_move_tree test/test_three_arm_move_tree.py)
-  ament_add_pytest_test(test_pose6d_pick_tree test/test_pose6d_pick_tree.py)
+  realman_bt_add_pytest(test_tree_contract test/test_tree_contract.py)
+  realman_bt_add_pytest(test_bt_launcher test/test_bt_launcher.py)
+  realman_bt_add_pytest(test_control_router_tree test/test_control_router_tree.py)
+  realman_bt_add_pytest(test_pika_control_router test/test_pika_control_router.py)
+  realman_bt_add_pytest(test_policy_control_router test/test_policy_control_router.py)
+  realman_bt_add_pytest(test_keyboard_control_router test/test_keyboard_control_router.py)
+  realman_bt_add_pytest(test_pika_config test/test_pika_config.py)
+  realman_bt_add_pytest(test_policy_task_config_file test/test_policy_task_config_file.py)
+  realman_bt_add_pytest(test_motion_monitor_config_file test/test_motion_monitor_config_file.py)
+  realman_bt_add_pytest(test_coordinate_reference_registry test/test_coordinate_reference_registry.py)
+  realman_bt_add_pytest(test_cartesian_velocity_tree test/test_cartesian_velocity_tree.py)
+  realman_bt_add_pytest(test_launch_module_imports test/test_launch_module_imports.py)
+  realman_bt_add_pytest(test_tree_startup_metadata test/test_tree_startup_metadata.py)
+  realman_bt_add_pytest(test_arm_move_tree test/test_arm_move_tree.py)
+  realman_bt_add_pytest(test_rotate_joint_tree test/test_rotate_joint_tree.py)
+  realman_bt_add_pytest(test_control_pick_tree test/test_control_pick_tree.py)
+  realman_bt_add_pytest(test_three_arm_move_tree test/test_three_arm_move_tree.py)
+  realman_bt_add_pytest(test_pose6d_pick_tree test/test_pose6d_pick_tree.py)
 endif()
 
 ament_export_targets(export_${PROJECT_NAME})

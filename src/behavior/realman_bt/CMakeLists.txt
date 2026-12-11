@@ -351,6 +351,18 @@ if(BUILD_TESTING)
   target_link_libraries(test_retry_unless_fault_node PRIVATE bt::core)
   add_test(NAME test_retry_unless_fault_node COMMAND test_retry_unless_fault_node)
 
+  # pose6d_pick.xml end-of-search logic on the real control nodes with stub leaves (no ROS).
+  add_executable(test_pose6d_pick_end test/test_pose6d_pick_end.cpp)
+  target_include_directories(test_pose6d_pick_end PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${BT_VENDOR_ROOT}"
+    "${BT_VENDOR_ROOT}/bt_nodes")
+  target_compile_features(test_pose6d_pick_end PRIVATE cxx_std_17)
+  target_compile_definitions(test_pose6d_pick_end PRIVATE
+    BT_TEST_CONFIG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../../config/behavior-trees")
+  target_link_libraries(test_pose6d_pick_end PRIVATE bt::core)
+  add_test(NAME test_pose6d_pick_end COMMAND test_pose6d_pick_end)
+
   add_executable(test_detect_pose6d_target_node test/test_detect_pose6d_target_node.cpp)
   target_include_directories(test_detect_pose6d_target_node PRIVATE
     "${BT_VENDOR_ROOT}" "${BT_VENDOR_ROOT}/bt_nodes")

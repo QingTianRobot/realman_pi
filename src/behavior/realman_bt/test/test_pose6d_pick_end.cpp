@@ -1,0 +1,265 @@
+// The end of a pose6d pick search, ticked on the real config/behavior-trees/pose6d_pick.xml with the real
+// control nodes (Sequence, Fallback, Retry, RetryUnlessFault, SetBool, CheckBool) and stub leaves for every
+// motion, gripper and detection node: a stub motion succeeds unless the scenario names it as failing, a stub
+// detection writes objects_seen / fault / nudge_available like DetectPose6dTarget does (objects_seen=false
+// first, then the result). No ROS: the tree is built by bt_core::XmlParser directly.
+
+// A Release build defines NDEBUG, which would turn every assert below into a no-op.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+
+#include <algorithm>
+#include <cassert>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <initializer_list>
+#include <iostream>
+#include <iterator>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "bt_core/leaf_node.hpp"
+#include "bt_core/node_factory.hpp"
+#include "bt_core/xml_parser.hpp"
+#include "bt_nodes/control/fallback_node.hpp"
+#include "bt_nodes/control/sequence_node.hpp"
+#include "bt_nodes/data/check_bool_node.hpp"
+#include "bt_nodes/data/set_bool_node.hpp"
+#include "bt_nodes/decorator/retry_node.hpp"
+#include "realman_bt/retry_unless_fault_node.hpp"
+
+namespace {
+
+using bt_core::NodeStatus;
+
+struct DetectResult {
+  bool seen{true};
+  bool fault{false};
+  bool nudge{false};
+};
+
+// What the stubs do in one scenario, and what they saw.
+struct World {
+  std::set<std::string> failing_motions;
+  std::function<DetectResult(const std::string& name, int call)> detect =
+      [](const std::string&, int) { return DetectResult{}; };
+  std::vector<std::string> motions;     // motion/gripper leaves ticked, in order
+  std::vector<std::string> detections;  // detection leaves ticked, in order
+};
+
+World* world = nullptr;
+
+bt_core::PortsList stringPorts(std::initializer_list<const char*> names) {
+  bt_core::PortsList ports;
+  for (const char* name : names) ports.insert(bt_core::InputPort<std::string>(name));
+  return ports;
+}
+
+class MotionStub : public bt_core::ActionNode {
+ public:
+  using bt_core::ActionNode::ActionNode;
+  NodeStatus tick() override {
+    world->motions.push_back(name());
+    return world->failing_motions.count(name()) ? NodeStatus::FAILURE : NodeStatus::SUCCESS;
+  }
+};
+
+struct MoveJStub final : MotionStub {
+  using MotionStub::MotionStub;
+  static bt_core::PortsList providedPorts() {
+    return stringPorts({"arm_id", "dry_run", "joint_degrees", "velocity_percent", "blend_radius_percent",
+                        "timeout_sec"});
+  }
+};
+struct MoveLStub final : MotionStub {
+  using MotionStub::MotionStub;
+  static bt_core::PortsList providedPorts() {
+    return stringPorts({"arm_id", "dry_run", "pose", "offset_z_m", "velocity_percent", "timeout_sec"});
+  }
+};
+struct GripperOpenToStub final : MotionStub {
+  using MotionStub::MotionStub;
+  static bt_core::PortsList providedPorts() { return stringPorts({"arm_id", "dry_run", "opening_m"}); }
+};
+struct GripperCloseCheckStub final : MotionStub {
+  using MotionStub::MotionStub;
+  static bt_core::PortsList providedPorts() {
+    return stringPorts({"arm_id", "dry_run", "min_position", "max_position", "close_position"});
+  }
+};
+struct RememberAvoidPositionStub final : MotionStub {
+  using MotionStub::MotionStub;
+  static bt_core::PortsList providedPorts() { return stringPorts({"position", "list"}); }
+};
+
+// Writes its outputs the way DetectPose6dTargetNode does on a no_object / no_candidate / error result.
+class DetectStub final : public bt_core::ActionNode {
+ public:
+  using bt_core::ActionNode::ActionNode;
+  static bt_core::PortsList providedPorts() {
+    return stringPorts({"arm_id", "dry_run", "timeout_sec", "screening_profiles", "plan_nudge", "objects_seen",
+                        "fault", "nudge_available", "nudge_transit_joint_degrees", "nudge_above_joint_degrees",
+                        "nudge_down_pose", "nudge_end_pose", "nudge_up_pose", "avoid_positions",
+                        "object_position", "transit_joint_degrees", "prepare_joint_degrees", "prepare_pose",
+                        "grasp_pose", "required_opening_m"});
+  }
+  NodeStatus tick() override {
+    const bool plans = getInput<std::string>("plan_nudge").value_or("false") == "true";
+    setOutput<bool>("objects_seen", false);
+    if (plans) setOutput<bool>("nudge_available", false);
+    world->detections.push_back(name());
+    const DetectResult result = world->detect(name(), static_cast<int>(world->detections.size()));
+    if (result.fault) {
+      setOutput<bool>("fault", true);
+      return NodeStatus::FAILURE;
+    }
+    setOutput<bool>("objects_seen", result.seen);
+    if (plans && result.nudge) setOutput<bool>("nudge_available", true);
+    return NodeStatus::FAILURE;  // no_object / no_candidate
+  }
+};
+
+std::string readTree() {
+  std::ifstream stream(std::filesystem::path(BT_TEST_CONFIG_DIR) / "pose6d_pick.xml");
+  assert(stream.good());
+  return {std::istreambuf_iterator<char>(stream), {}};
+}
+
+struct Run {
+  NodeStatus status{NodeStatus::IDLE};
+  std::vector<std::string> failed_ends;  // named end checks that returned FAILURE, in order
+  bool belt_empty{false};
+  bool policy_fault{false};
+};
+
+const std::set<std::string> kEnds = {"stopped_on_fault", "no_graspable_object", "stop_search",
+                                     "capture_move_failed", "nudge_motion_failed"};
+
+Run run(World& scenario) {
+  world = &scenario;
+  bt_core::NodeFactory factory;
+  factory.registerNodeType<bt_nodes::SequenceNode>("Sequence");
+  factory.registerNodeType<bt_nodes::FallbackNode>("Fallback");
+  factory.registerNodeType<bt_nodes::RetryNode>("Retry");
+  factory.registerNodeType<bt_nodes::SetBoolNode>("SetBool");
+  factory.registerNodeType<bt_nodes::CheckBoolNode>("CheckBool");
+  factory.registerNodeType<realman_bt::RetryUnlessFaultNode>("RetryUnlessFault");
+  factory.registerNodeType<MoveJStub>("MoveJ");
+  factory.registerNodeType<MoveLStub>("MoveL");
+  factory.registerNodeType<GripperOpenToStub>("GripperOpenTo");
+  factory.registerNodeType<GripperCloseCheckStub>("GripperCloseCheck");
+  factory.registerNodeType<RememberAvoidPositionStub>("RememberAvoidPosition");
+  factory.registerNodeType<DetectStub>("DetectPose6dTarget");
+  bt_core::XmlParser parser(factory);
+  auto tree = parser.loadFromText(readTree());
+  Run result;
+  std::map<uint16_t, std::string> names;
+  for (const auto& node : tree.nodes()) names[node->id()] = node->name();
+  tree.setStatusCallback([&](uint16_t id, NodeStatus, NodeStatus next) {
+    if (next == NodeStatus::FAILURE && kEnds.count(names[id])) result.failed_ends.push_back(names[id]);
+  });
+  result.status = tree.tickWhileRunning(10000);
+  result.belt_empty = tree.blackboard()->get<bool>("belt_empty").value_or(false);
+  result.policy_fault = tree.blackboard()->get<bool>("policy_fault").value_or(false);
+  world = nullptr;
+  return result;
+}
+
+std::size_t count(const std::vector<std::string>& items, const std::string& item) {
+  return static_cast<std::size_t>(std::count(items.begin(), items.end(), item));
+}
+
+// Nothing seen at any viewpoint: belt_empty, root SUCCESS, back at the capture pose, one search (9 detections).
+void testEmptyBeltSucceeds() {
+  World w;
+  w.detect = [](const std::string&, int) { return DetectResult{false, false, false}; };
+  const Run r = run(w);
+  assert(r.status == NodeStatus::SUCCESS);
+  assert(r.belt_empty);
+  assert(w.detections.size() == 9);
+  assert(w.motions.back() == "capture_after_search");
+  assert(r.failed_ends == std::vector<std::string>{"stop_search"});
+}
+
+// Objects seen but nothing graspable: FAILURE ending at no_graspable_object, no second search.
+void testObjectsSeenEndAtNoGraspableObject() {
+  World w;
+  const Run r = run(w);
+  assert(r.status == NodeStatus::FAILURE);
+  assert(!r.belt_empty && r.policy_fault);
+  assert(w.detections.size() == 9);
+  assert(w.motions.back() == "capture_after_search");
+  assert(r.failed_ends == std::vector<std::string>{"no_graspable_object"});
+}
+
+// A failed nudge motion: stopped_on_fault, and no capture move after the push stopped.
+void testFailedNudgeStopsWhereTheArmIs() {
+  World w;
+  w.failing_motions = {"nudge_down"};
+  w.detect = [](const std::string& name, int) { return DetectResult{true, false, name == "detect_default"}; };
+  const Run r = run(w);
+  assert(r.status == NodeStatus::FAILURE);
+  assert(r.policy_fault);
+  const auto failed = std::find(w.motions.begin(), w.motions.end(), "nudge_down");
+  assert(failed != w.motions.end());
+  assert(std::next(failed) == w.motions.end());  // nothing moved after the failed push, capture included
+  assert(count(w.motions, "capture_after_search") == 0);
+  assert(w.detections.size() == 3);              // round 1 only
+  assert(r.failed_ends.back() == "stopped_on_fault");
+}
+
+// A detection error: stopped_on_fault at once (no other viewpoint), back at the capture pose.
+void testDetectionErrorStopsTheRun() {
+  World w;
+  w.detect = [](const std::string&, int) { return DetectResult{true, true, false}; };
+  const Run r = run(w);
+  assert(r.status == NodeStatus::FAILURE);
+  assert(w.detections == std::vector<std::string>{"detect_default"});
+  assert(w.motions.back() == "capture_after_search");
+  assert(r.failed_ends == std::vector<std::string>{"stopped_on_fault"});
+}
+
+// A failed return move still ends the run (policy_fault set first, no second search) and is never an empty
+// belt, whether the belt looked empty or not.
+void testFailedReturnMoveStillEndsTheRun() {
+  for (const bool seen : {false, true}) {
+    World w;
+    w.failing_motions = {"capture_after_search"};
+    w.detect = [seen](const std::string&, int) { return DetectResult{seen, false, false}; };
+    const Run r = run(w);
+    assert(r.status == NodeStatus::FAILURE);
+    assert(r.policy_fault && !r.belt_empty);
+    assert(w.detections.size() == 9);
+    assert(count(w.motions, "capture_after_search") == 1);
+    assert(r.failed_ends == std::vector<std::string>{"capture_move_failed"});
+  }
+}
+
+// A viewpoint whose move failed never ran its detection: the round is not empty, so no belt_empty.
+void testFailedViewpointMoveIsNotAnEmptyBelt() {
+  World w;
+  w.failing_motions = {"view_left_pose", "view_right_pose"};
+  w.detect = [](const std::string&, int) { return DetectResult{false, false, false}; };
+  const Run r = run(w);
+  assert(r.status == NodeStatus::FAILURE);
+  assert(!r.belt_empty);
+  assert(w.detections.size() == 3);   // detect_default once per round
+  assert(r.failed_ends == std::vector<std::string>{"no_graspable_object"});
+}
+
+}  // namespace
+
+int main() {
+  testEmptyBeltSucceeds();
+  testObjectsSeenEndAtNoGraspableObject();
+  testFailedNudgeStopsWhereTheArmIs();
+  testDetectionErrorStopsTheRun();
+  testFailedReturnMoveStillEndsTheRun();
+  testFailedViewpointMoveIsNotAnEmptyBelt();
+  std::cout << "test_pose6d_pick_end: 6 scenarios passed\n";
+  return 0;
+}

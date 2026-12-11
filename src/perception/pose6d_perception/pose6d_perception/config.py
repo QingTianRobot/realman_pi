@@ -295,7 +295,7 @@ def _profile_settings(root: Path, raw: dict, profile: dict, models: dict, limits
                     grasp_tables=validate_grasp_tables_config(raw.get("grasp_tables")),
                     motion_plan=_motion_plan(root, raw.get("motion_plan"), profile["arm"]),
                     screening_profiles=validate_screening_profiles(raw.get("screening_profiles")),
-                    nudge=validate_nudge_config(raw.get("nudge")),
+                    nudge=validate_nudge_config(raw.get("nudge"), raw.get("gripper")),
                     tip_below_tcp_m=tip_below_tcp_m)
 
 

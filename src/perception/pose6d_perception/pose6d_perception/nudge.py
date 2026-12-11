@@ -32,7 +32,10 @@ _MAX_TILT_DEG = 5.0
 CLOSED_OPENING_M = 0.001
 
 
-def validate_nudge_config(raw):
+def validate_nudge_config(raw, gripper=None):
+    """Checked ``nudge:`` section; {"enabled": False} when absent or disabled. With ``gripper`` (the ``gripper:``
+    section) an enabled nudge also requires gripper.closing_axis = y: the poses face the jaws' broad side, TCP y,
+    along the push, and the footprint is measured that way."""
     if raw is None:
         return {"enabled": False}
     out = dict(raw)
@@ -53,6 +56,9 @@ def validate_nudge_config(raw):
         raise ValueError("nudge.directions must be an integer >= 4")
     if type(out.get("max_plans")) is not int or out["max_plans"] < 1:
         raise ValueError("nudge.max_plans must be an integer >= 1")
+    if gripper is not None and gripper.get("closing_axis") != "y":
+        raise ValueError("nudge needs gripper.closing_axis = y (the push faces the jaws' broad side along TCP y); "
+                         f"configured {gripper.get('closing_axis')!r}; set nudge.enabled false or fix the gripper")
     return out
 
 

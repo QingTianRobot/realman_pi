@@ -378,3 +378,12 @@ def test_tall_points_are_what_stands_above_the_belt_in_the_fingers_column():
     tall = nudge._tall_points_xy(obs, plane, 0.25, CFG)
     assert len(tall) > 100
     assert np.all(np.abs(tall[:, 0] - 0.03) <= 0.011) and np.all(np.abs(tall[:, 1]) <= 0.011)
+
+
+def test_nudge_needs_the_jaws_closing_along_tcp_y():
+    """The push faces the jaws' broad side along TCP y; a gripper closing along x is refused at load."""
+    raw = {**CFG}
+    with pytest.raises(ValueError, match="closing_axis"):
+        validate_nudge_config(raw, {**GRIPPER, "closing_axis": "x"})
+    assert validate_nudge_config(raw, GRIPPER)["enabled"]
+    assert validate_nudge_config({"enabled": False}, {**GRIPPER, "closing_axis": "x"}) == {"enabled": False}

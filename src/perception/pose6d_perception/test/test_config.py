@@ -84,6 +84,12 @@ def test_loads_models_profile_and_tool(tmp_path):
     assert settings.nudge["enabled"] is True and abs(settings.tip_below_tcp_m - (0.261 - tcp_z)) < 1e-9
 
 
+def test_nudge_with_jaws_closing_along_x_is_refused_at_load(tmp_path):
+    root, models, _ = config_tree(tmp_path, mutate=lambda s: s["gripper"].update(closing_axis="x"))
+    with pytest.raises(ValueError, match="closing_axis"):
+        load_settings(root, model_root=models)
+
+
 def test_served_settings_cover_both_wrists_and_share_models(tmp_path):
     root, models, _ = config_tree(tmp_path)
     served = load_served_settings(root, model_root=models)

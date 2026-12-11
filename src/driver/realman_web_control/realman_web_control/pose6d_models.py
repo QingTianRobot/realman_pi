@@ -51,6 +51,9 @@ def _remove_upload_entries(directory: Path) -> None:
             shutil.rmtree(path)
 
 
+# Most grasps the preview draws at once (a dense table has a few thousand).
+PREVIEW_LIMIT = 2000
+
 class ModelError(Exception):
     def __init__(self, status: int, message: str):
         super().__init__(message)
@@ -403,7 +406,11 @@ class ModelStore:
                 raise ModelError(400, f"草稿不可用：{error}") from error
         return self.summary(object_id)
 
-    def table_preview(self, object_id, which: str, top: int, include_excluded: bool = False) -> dict:
+    def table_preview(self, object_id, which: str, top: int, include_excluded: bool = False,
+                      width_mm: int | None = None) -> dict:
+        """The best `top` (at most PREVIEW_LIMIT) passing grasps for the 3D preview, optionally only those whose
+        contact width rounds to `width_mm`. The filter applies before the cut, so low-scoring families stay
+        reachable; `width_counts` counts every passing grasp per rounded width for the page's filter."""
         object_id = self._check_id(object_id)
         if which not in ("draft", "enabled"):
             raise ModelError(400, "which 只能是 draft 或 enabled")
@@ -417,16 +424,23 @@ class ModelStore:
         except (OSError, ValueError) as error:
             raise ModelError(400, f"抓取表不可用：{error}") from error
         grasps = table.grasps
-        order = table.passing_order()[:max(1, min(500, int(top)))]
+        widths = np.rint(np.asarray(grasps["contact_width_m"], dtype=float) * 1000).astype(int)
+        order = table.passing_order()
+        width_counts = {str(w): int(n) for w, n in zip(*np.unique(widths[order], return_counts=True))}
+        if width_mm is not None:
+            order = order[widths[order] == int(width_mm)]
+        order = order[:max(1, min(PREVIEW_LIMIT, int(top)))]
         excluded = grasps["reject_reason"] == EXCLUDED_REASON
         if include_excluded:
-            order = np.concatenate([order, np.flatnonzero(excluded)])
+            shown_excluded = excluded if width_mm is None else excluded & (widths == int(width_mm))
+            order = np.concatenate([order, np.flatnonzero(shown_excluded)])
         source = grasps.get("source_id")
         # Use the scale the table was actually generated with; fall back to the record as a last resort.
         scale = table.meta.get("mesh_scale_to_m") or record["mesh_scale_to_m"]
         return {"which": which, "meta": table.meta, "mesh_scale_to_m": float(scale),
                 "draft_version": _draft_version(table.meta) if which == "draft" else None,
                 "rejected_by": (table.meta.get("counts") or {}).get("rejected_by", {}),
+                "width_counts": width_counts, "width_mm": width_mm,
                 "grasps": [{"index": int(i), "T_O_G": grasps["T_O_G"][i].tolist(),
                             "width_m": float(grasps["contact_width_m"][i]), "score": float(grasps["score"][i]),
                             "entry_depth_m": float(grasps["entry_depth_m"][i]),

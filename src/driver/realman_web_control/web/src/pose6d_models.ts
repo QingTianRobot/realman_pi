@@ -16,7 +16,8 @@ type PreviewGrasp = {
   index: number; T_O_G: Mat4; width_m: number; score: number; entry_depth_m: number; pad_offset_m?: number;
   stage?: string; excluded?: boolean; source_id?: string;
 };
-type Preview = { which: string; mesh_scale_to_m: number; rejected_by: Record<string, number>; grasps: PreviewGrasp[]; draft_version?: string | null };
+type Preview = { which: string; mesh_scale_to_m: number; rejected_by: Record<string, number>; grasps: PreviewGrasp[]; draft_version?: string | null;
+  width_counts?: Record<string, number> };
 type ManualGrasp = { T_O_G: Mat4; width_m: number; pad_offset_m: number; feasible: boolean; reason: string; reason_text: string };
 type ManualPreview = { feasible: boolean; reason_text: string; primary: ManualGrasp; neighbours: ManualGrasp[] };
 type Annotation = { id: string; created_at?: string; rows?: number };
@@ -45,7 +46,8 @@ export const MODELS_PANEL_HTML = `
     <div class="table-wrap"><table id="models"><thead><tr><th>物体</th><th>WAPR</th><th>生成</th><th>草稿</th><th>启用</th><th></th></tr></thead><tbody><tr><td colspan="6" class="hint">读取中…</td></tr></tbody></table></div>
     <div id="model-preview" class="model-preview" hidden>
       <div class="preview-head"><strong id="preview-title"></strong>
-        <label>显示前 <input id="preview-top" type="range" min="1" max="500" value="200" /> <span id="preview-top-value">200</span> 个</label>
+        <label>宽度 <select id="preview-width"><option value="">全部</option></select></label>
+        <label>显示前 <input id="preview-top" type="range" min="1" max="2000" value="200" /> <span id="preview-top-value">200</span> 个</label>
         <label class="check"><input id="show-excluded" type="checkbox" checked />显示已删除</label></div>
       <div id="edit-bar" class="edit-bar">
         <button id="annotate-start" class="button ghost" type="button">人工标注</button>
@@ -80,6 +82,7 @@ export function mountModelsPanel(log: (message: string) => void) {
   const canvas = $<HTMLCanvasElement>("#preview-canvas");
   const topInput = $<HTMLInputElement>("#preview-top");
   const showExcluded = $<HTMLInputElement>("#show-excluded");
+  const widthSelect = $<HTMLSelectElement>("#preview-width");
   const editBar = $<HTMLDivElement>("#edit-bar");
   const selectionInfo = $<HTMLSpanElement>("#selection-info");
   const excludeButton = $<HTMLButtonElement>("#exclude-selected");
@@ -202,6 +205,7 @@ export function mountModelsPanel(log: (message: string) => void) {
           excludedList.innerHTML = "";
           $("#edit-summary").textContent = "";
         }
+        if (current?.id !== id) widthSelect.value = "";   // a width filter belongs to one model
         current = { id, which: button.dataset.action === "annotate" ? "draft" : (button.dataset.which ?? "draft") };
         stopAnnotation();
         await showPreview();
@@ -213,14 +217,26 @@ export function mountModelsPanel(log: (message: string) => void) {
 
   topInput.addEventListener("input", () => { $("#preview-top-value").textContent = topInput.value; void showPreview(); });
   showExcluded.addEventListener("change", () => void showPreview());
+  widthSelect.addEventListener("change", () => void showPreview());
   $("#models-refresh").addEventListener("click", () => void refresh());
   window.addEventListener("resize", () => { scene?.resize(); scene?.render(); });
 
   // -- preview ----------------------------------------------------------------------------------------
+  /** One option per contact width (rounded mm) with its passing count; keeps the choice while it still exists. */
+  function fillWidthOptions(counts: Record<string, number>) {
+    const keep = widthSelect.value;
+    const widths = Object.keys(counts).sort((a, b) => Number(a) - Number(b));
+    const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
+    widthSelect.replaceChildren(new Option(`全部（${total}）`, ""),
+      ...widths.map((w) => new Option(`${w} mm（${counts[w]}）`, w)));
+    widthSelect.value = widths.includes(keep) ? keep : "";
+  }
+
   async function loadTable(): Promise<Preview> {
     const { id, which } = current!;
     try {
-      return await api(`/api/pose6d/models/${id}/table?which=${which}&top=${topInput.value}&include_excluded=${showExcluded.checked ? 1 : 0}`);
+      const width = widthSelect.value ? `&width_mm=${encodeURIComponent(widthSelect.value)}` : "";
+      return await api(`/api/pose6d/models/${id}/table?which=${which}&top=${topInput.value}&include_excluded=${showExcluded.checked ? 1 : 0}${width}`);
     } catch (error) {
       if ((error as { status?: number }).status === 404) return { which, mesh_scale_to_m: NaN, rejected_by: {}, grasps: [] };
       throw error;
@@ -238,6 +254,7 @@ export function mountModelsPanel(log: (message: string) => void) {
       if (seq !== previewSeq || current?.id !== id) return;
       meshCache = { id, text: meshText };
       table = loaded;
+      fillWidthOptions(table.width_counts ?? {});
       selected.clear();
       const wasHidden = preview.hidden;
       preview.hidden = false;
@@ -249,7 +266,7 @@ export function mountModelsPanel(log: (message: string) => void) {
       const shown = table.grasps.filter((g) => !g.excluded).length;
       const rejected = Object.entries(table.rejected_by).map(([key, count]) => `${REJECT_TEXT[key] ?? key} ${count}`).join("，");
       $("#preview-stats").textContent = table.grasps.length
-        ? `显示 ${shown} 个抓取（颜色越绿分数越高，蓝色为人工标注${showExcluded.checked ? "，灰色为已删除" : ""}）。生成时淘汰：${rejected || "无"}。`
+        ? `显示 ${shown} 个${widthSelect.value ? ` ${widthSelect.value} mm 宽的` : ""}抓取（颜色越绿分数越高，蓝色为人工标注${showExcluded.checked ? "，灰色为已删除" : ""}）。生成时淘汰：${rejected || "无"}。`
         : `还没有草稿：可以先人工标注，或点“生成抓取表”。`;
       scene ??= new PreviewScene(canvas);
       if (!scene.webgl) $("#preview-stats").textContent += " 浏览器不支持 WebGL，无法显示 3D 预览（仍可点选）。";

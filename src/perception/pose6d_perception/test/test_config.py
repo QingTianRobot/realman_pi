@@ -55,7 +55,7 @@ def test_repo_config_has_the_documented_sections():
     settings = read_yaml(REPO_CONFIG / "ros/pose6d_perception.yaml")
     for key in ("default_profile", "profiles", "capture", "vision", "wapr_reliability", "grasp_selection",
                 "grasp_collision", "gripper", "grasp_target", "ik", "models", "default_object_id", "grasp_tables",
-                "screening_profiles"):
+                "screening_profiles", "nudge"):
         assert key in settings, key
     assert settings["grasp_target"]["tool_name"] == "tcpgrip"
     robots = read_yaml(REPO_CONFIG / "ros/realman_coordinates.yaml")["robots"]
@@ -80,6 +80,8 @@ def test_loads_models_profile_and_tool(tmp_path):
     assert np.asarray(settings.profile["workspace_m"]).shape == (2, 3)
     minimum, maximum = settings.joint_limits_degrees
     assert len(minimum) == len(maximum) == 6 and all(a < b for a, b in zip(minimum, maximum))
+    tcp_z = settings.T_flange_tcp[2][3]
+    assert settings.nudge["enabled"] is True and abs(settings.tip_below_tcp_m - (0.261 - tcp_z)) < 1e-9
 
 
 def test_served_settings_cover_both_wrists_and_share_models(tmp_path):

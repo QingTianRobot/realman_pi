@@ -1,0 +1,107 @@
+import numpy as np
+import pytest
+
+from pose6d_perception.nudge import (nudge_poses, nudge_targets, plan_nudge, push_directions,
+                                     validate_nudge_config)
+
+CFG = validate_nudge_config({"enabled": True, "behind_m": 0.03, "push_m": 0.06, "above_m": 0.15,
+                             "tip_clearance_m": 0.015, "cluster_radius_m": 0.04, "margin_m": 0.02,
+                             "directions": 8, "min_turn_deg": 45.0, "probe_m": 0.10, "max_plans": 12})
+WORKSPACE = [[-0.5, -0.33, -0.21], [0.17, 0.21, 0.36]]
+
+
+def test_missing_section_disables_nudging():
+    assert validate_nudge_config(None) == {"enabled": False}
+
+
+@pytest.mark.parametrize("key,value", [("push_m", 0), ("directions", 2), ("tip_clearance_m", -0.01)])
+def test_invalid_nudge_config_is_rejected(key, value):
+    with pytest.raises(ValueError, match=key):
+        validate_nudge_config({**CFG, key: value})
+
+
+def test_failed_object_comes_first_then_covered_then_densest():
+    points = {"a": np.array([0.0, 0.0, 0.0]), "b": np.array([0.03, 0.0, 0.0]),
+              "c": np.array([0.2, 0.1, 0.0]), "d": np.array([-0.2, -0.1, 0.0])}
+    rows = [{"instance_id": "c", "grasp_screening_rejections": [{"reason": "OBJECT_COVERED"}]},
+            {"instance_id": "d", "selection_reason": "AVOIDED"}]
+    order = nudge_targets(points, rows, [[-0.2, -0.1, 0.0]], 0.025, 0.04)
+    assert order[0] == ("d", "failed_object")
+    assert order[1] == ("c", "covered_object")
+    assert order[2][1] == "densest_cluster" and order[2][0] in ("a", "b")
+
+
+def test_push_goes_to_the_empty_side_and_not_back_the_previous_way():
+    points = {"t": np.array([0.0, 0.0, 0.0]), "n": np.array([0.06, 0.0, 0.0])}
+    best = push_directions(np.zeros(2), points, WORKSPACE, None, CFG)[0]
+    assert best[0] < -0.5                       # away from the neighbour at +x
+    turned = push_directions(np.zeros(2), points, WORKSPACE, np.array([-1.0, 0.0, 0.0]), CFG)
+    assert all(np.dot(d, [-1.0, 0.0]) < np.cos(np.radians(45.0)) + 1e-9 for d in turned)
+
+
+def test_directions_that_leave_the_workspace_are_dropped():
+    edge = np.array([0.12, 0.0])                # 50 mm from the +x workspace face
+    kept = push_directions(edge, {"t": np.array([0.12, 0.0, 0.0])}, WORKSPACE, None, CFG)
+    assert kept and len(kept) < CFG["directions"] + 1
+    for d in kept:
+        assert edge[0] + (CFG["push_m"] - CFG["behind_m"]) * d[0] <= WORKSPACE[1][0] - CFG["margin_m"] + 1e-9
+    assert push_directions(np.array([0.16, 0.0]), {}, WORKSPACE, None, CFG) == []   # target past the margin
+
+
+def test_poses_close_axis_faces_the_push_and_heights_follow_the_belt():
+    above, down, end, up = nudge_poses(np.array([0.1, 0.0, -0.1]), np.array([0.0, 1.0]), -0.12, 0.03, CFG)
+    for pose in (above, down, end, up):
+        assert np.allclose(pose[:3, 2], [0, 0, -1])      # TCP z straight down
+        assert np.allclose(pose[:3, 1], [0, 1, 0])       # closing axis y along the push
+    assert np.isclose(down[2, 3], -0.12 + 0.015 + 0.03)
+    assert np.allclose(down[:2, 3], [0.1, -0.03]) and np.allclose(end[:2, 3], [0.1, 0.03])
+    assert np.isclose(above[2, 3], down[2, 3] + 0.15) and np.isclose(up[2, 3], end[2, 3] + 0.15)
+
+
+class FakePlanner:
+    def __init__(self, refuse=0):
+        self.calls, self.refuse = [], refuse
+
+    def plan_waypoints(self, poses):
+        self.calls.append(poses)
+        if len(self.calls) <= self.refuse:
+            return None, "WAYPOINT_IK_UNREACHABLE", {}
+        return {"transit_joint_degrees": [1] * 6, "waypoint_joint_degrees": [[2] * 6, [3] * 6, [4] * 6, [5] * 6],
+                "arm_clearance_m": 0.05, "transit_position_m": [0, 0, 0], "transit_quaternion_wxyz": [1, 0, 0, 0]}, None, {}
+
+
+def test_plan_nudge_tries_the_next_direction_after_a_refused_plan(monkeypatch):
+    import pose6d_perception.nudge as nudge
+
+    monkeypatch.setattr(nudge, "instance_points_base", lambda obs: {"a": np.array([0.0, 0.0, -0.1]),
+                                                                     "b": np.array([0.03, 0.0, -0.1])})
+    monkeypatch.setattr(nudge, "belt_height", lambda obs, xy: -0.12)
+    settings = type("S", (), {"nudge": CFG, "profile": {"workspace_m": WORKSPACE}, "tip_below_tcp_m": 0.03})()
+    planner = FakePlanner(refuse=1)
+    out = plan_nudge({}, [], settings, planner, [], 0.025, None)
+    assert out["reason"] == "densest_cluster" and len(planner.calls) == 2
+    assert out["above_joint_degrees"] == [2] * 6 and out["transit_joint_degrees"] == [1] * 6
+    assert np.isclose(np.linalg.norm(out["direction"][:2]), 1.0) and out["direction"][2] == 0.0
+
+
+def test_plan_nudge_gives_up_after_max_plans(monkeypatch):
+    import pose6d_perception.nudge as nudge
+
+    monkeypatch.setattr(nudge, "instance_points_base", lambda obs: {"a": np.array([0.0, 0.0, -0.1])})
+    monkeypatch.setattr(nudge, "belt_height", lambda obs, xy: -0.12)
+    settings = type("S", (), {"nudge": {**CFG, "max_plans": 5}, "profile": {"workspace_m": WORKSPACE},
+                              "tip_below_tcp_m": 0.03})()
+    planner = FakePlanner(refuse=999)
+    assert plan_nudge({}, [], settings, planner, [], 0.025, None) is None
+    assert len(planner.calls) == 5              # 8 directions possible, capped at max_plans
+
+
+def test_disabled_or_no_belt_plane_plans_nothing(monkeypatch):
+    import pose6d_perception.nudge as nudge
+
+    monkeypatch.setattr(nudge, "instance_points_base", lambda obs: {"a": np.array([0.0, 0.0, -0.1])})
+    monkeypatch.setattr(nudge, "belt_height", lambda obs, xy: None)
+    settings = type("S", (), {"nudge": CFG, "profile": {"workspace_m": WORKSPACE}, "tip_below_tcp_m": 0.03})()
+    assert plan_nudge({}, [], settings, FakePlanner(), [], 0.025, None) is None
+    settings.nudge = {"enabled": False}
+    assert plan_nudge({}, [], settings, FakePlanner(), [], 0.025, None) is None

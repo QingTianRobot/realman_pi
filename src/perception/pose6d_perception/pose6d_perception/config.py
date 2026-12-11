@@ -16,6 +16,7 @@ from .bin_check import validate_bin_config
 from .frames import from_pose, transform
 from .grasp_screening import validate_gripper_config, validate_grasp_selection_config
 from .arm_clearance import validate_motion_plan_config
+from .nudge import validate_nudge_config
 from .object_render import validate_clutter_config
 from .profiles import validate_screening_profiles
 from pose6d_grasp_tables.generator import GeneratorParams
@@ -75,6 +76,10 @@ class Settings:
     # Validated screening_profiles section: {"order": [str, ...], "profiles": {name: overrides}}.
     screening_profiles: dict = dataclasses.field(
         default_factory=lambda: {"order": ["strict"], "profiles": {"strict": {}}})
+    # Validated nudge section; {"enabled": False} when the section is absent.
+    nudge: dict = dataclasses.field(default_factory=lambda: {"enabled": False})
+    # Flange-to-fingertip length minus flange-to-TCP length: gap between the TCP origin and the fingertips.
+    tip_below_tcp_m: float = 0.0
 
 
 def _positive(section: dict, key: str, name: str) -> float:
@@ -278,15 +283,20 @@ def _profile_settings(root: Path, raw: dict, profile: dict, models: dict, limits
     tool_pose = coordinates["tools"][tool_name]["pose"]
 
     calibration, problem, T_flange_color = _calibration(profile, read_yaml(root / "ros/camera_extrinsics.yaml"))
+    T_flange_tcp = from_pose(tool_pose["xyz_m"], tool_pose["quaternion_wxyz"])
+    tip_below_tcp_m = float(raw["motion_plan"]["gripper"]["length_m"]) - float(T_flange_tcp[2, 3]) \
+        if raw.get("motion_plan") else 0.0
     return Settings(raw=raw, profile=profile, calibration=calibration, calibration_problem=problem,
                     T_flange_color=T_flange_color, models=models, default_object_id=raw["default_object_id"],
-                    tool_name=tool_name, T_flange_tcp=from_pose(tool_pose["xyz_m"], tool_pose["quaternion_wxyz"]),
+                    tool_name=tool_name, T_flange_tcp=T_flange_tcp,
                     selection=validate_grasp_selection_config(raw.get("grasp_selection", {})),
                     gripper=validate_gripper_config(raw.get("gripper")),
                     joint_limits_degrees=(limits[0].tolist(), limits[1].tolist()),
                     grasp_tables=validate_grasp_tables_config(raw.get("grasp_tables")),
                     motion_plan=_motion_plan(root, raw.get("motion_plan"), profile["arm"]),
-                    screening_profiles=validate_screening_profiles(raw.get("screening_profiles")))
+                    screening_profiles=validate_screening_profiles(raw.get("screening_profiles")),
+                    nudge=validate_nudge_config(raw.get("nudge")),
+                    tip_below_tcp_m=tip_below_tcp_m)
 
 
 def _motion_plan(root: Path, section, arm: str):

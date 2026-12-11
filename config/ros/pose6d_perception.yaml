@@ -260,6 +260,22 @@ motion_plan:
   # Wrist camera: SJD left_wrist calibration puts the colour optical centre 98 mm off the flange axis.
   camera: {flange_xyz_m: [0.098, -0.008, 0.028], radius_m: 0.05}
 
+# Nudging the pile when a detection finds nothing to grasp (planned at the default viewpoint, executed by
+# pose6d_pick.xml). The jaws are closed; their broad side (TCP closing axis) faces the push. Plugs are 12-23 mm
+# tall, so fingertips 15 mm above the belt plane push the plug bodies without touching the belt.
+nudge:
+  enabled: true
+  behind_m: 0.03          # push starts this far behind the target centre
+  push_m: 0.06            # straight push length (through the target)
+  above_m: 0.15           # approach / leave height above the push start / end
+  tip_clearance_m: 0.015  # fingertips above the fitted belt plane during the push
+  cluster_radius_m: 0.04  # neighbours closer than this make a cluster
+  margin_m: 0.02          # every TCP waypoint stays this far inside the profile workspace_m box (x, y)
+  directions: 8           # push directions tried, evenly spaced
+  min_turn_deg: 45.0      # a push differs from the previous one by at least this
+  probe_m: 0.10           # free space is measured this far along the push from the target
+  max_plans: 12           # IK/clearance plans tried before giving up
+
 ik:
   service_timeout_sec: 2.0
   # RM65 joint ranges in degrees [[min x6], [max x6]]; keep within the controller soft limits.

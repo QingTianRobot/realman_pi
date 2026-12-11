@@ -208,7 +208,7 @@ vendored NMS（`GraspAsset.select`，距离阈值 `nms_distance_m`，角度 `nms
 
 ## 识别时如何使用
 
-`pose6d_perception` 在夹爪抓取筛选阶段（`screen`）对每个可靠位姿实例调用 `screen_table_grasps`（`pose6d_perception.table_screening`）。
+`pose6d_perception` 在夹爪抓取筛选阶段（`screen`）对每个可靠位姿实例调用 `screen_table_grasps`（`pose6d_perception.table_screening`）。识别时可依次尝试多个筛选方案（`screening_profiles`），第一个能生成抓取的方案命中即返回；方案的放宽规则和不可放宽的参数见 [6D 位姿识别 · 没有可抓取时的自动策略 · 筛选方案](./pose6d-perception#筛选方案screening-profiles)。
 
 ### 廉价过滤（全量通过抓取）
 

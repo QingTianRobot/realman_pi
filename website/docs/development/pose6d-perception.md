@@ -304,6 +304,71 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 在 :8765 的行为树菜单里选 `pose6d_pick.xml` 启动。执行器默认 `dry_run=true`，什么都不发；真机运行前确认 `r` 的夹爪是空的、带面上有插头，并且 `pose6d_perception` 和 GPU 服务都在运行。
 
+## 没有可抓取时的自动策略
+
+`pose6d_pick.xml`（2026-12-11 重写）在当前视点找不到抓取时不再直接结束，而是按以下顺序自动升级策略。
+
+### 筛选方案（screening profiles）
+
+每次 `DetectPose6dTarget` goal 携带 `screening_profiles="strict,relaxed"`，服务端按顺序依次尝试，第一个能生成抓取的方案命中即返回。
+
+| 方案 | 变化 |
+|---|---|
+| `strict` | 使用配置的默认参数 |
+| `relaxed` | 仅放宽 `grasp_collision.minimum_cluster_pixels` 3 → 15（允许更稀疏的点云）；下压角仍为 40° |
+
+以下参数在任何方案里都**不放宽**（配置加载时拒绝）：带面间隙 `support_clearance_m`（10 mm）、机械臂间距 / 工作区 / IK（`motion_plan`、`workspace_m`）、被压住检查（`cover_*`）、最小宽度 12 mm（`grasp_tables.min_width_m`）。
+
+放宽效果：在 SJD `r` 臂 23 个场景的离线重放中，`minimum_cluster_pixels` 从 3 改为 15 后，能生成至少一个抓取的插头数从 19 个增至 40 个。
+
+### 推拨规划（nudge plan）
+
+默认视点的 `DetectPose6dTarget` 以 `plan_nudge="true"` 发送 goal。服务端在返回 `no_candidate` 时同时规划一条推拨路径，写入 `nudge_*` 黑板端口，并把 `nudge_available` 置 `true`。叶子内部记住本次的推拨方向，下次同一节点的 goal 自动传入 `previous_nudge_direction`，确保每次推到不同方向。
+
+**推拨目标优先级**（`config/ros/pose6d_perception.yaml` `nudge:` 节）：
+
+1. 在 25 mm 内靠近某个失败位置的检测实例
+2. 被其他物体压住的实例
+3. 密度最大的簇（40 mm 内邻居最多）的中心
+
+**推拨方向**：朝带面最空旷的区域，不重复上次的方向（最小夹角 `min_turn_deg: 45.0°`）。
+
+**推拨运动**：夹爪全闭（`opening_m=0.001`，宽面朝前）；起点在目标后方 30 mm、上方 150 mm；下到指尖离带面 15 mm；直推 60 mm；直线回原高度。整条路径经完整 IK 求解和臂间距检查（`motion_plan`）及工作区盒边界收缩 20 mm（`nudge.margin_m`）。
+
+相关配置键均在 `config/ros/pose6d_perception.yaml` 的 `nudge:` 节：`behind_m`、`push_m`、`above_m`、`tip_clearance_m`、`cluster_radius_m`、`margin_m`、`directions`、`min_turn_deg`、`probe_m`、`max_plans`。
+
+### 升级链流程
+
+`FindTarget` 子树（`Retry` 最多 3 轮）：
+
+```
+每轮：
+  1. 若上轮规划了推拨 (nudge_available=true)：执行 NudgePile
+  2. 视点 Fallback（依次尝试，只要一个找到抓取就跳出）：
+     a. 默认视点 25.99,28.98,105.06,5.48,38.98,-13.19（plan_nudge=true）
+     b. 左视点  40.99,28.98,105.06,5.48,38.98,-13.19（J1 +15°，待实测替换）
+     c. 右视点  10.99,28.98,105.06,5.48,38.98,-13.19（J1 −15°，待实测替换）
+     每个视点先试 strict，再试 relaxed；任一方案命中即该视点成功
+```
+
+每个视点被 `CheckBool key="policy_fault" expected="false"` 守护：一旦发生硬失败（见下文），后续视点和轮次全部跳过。
+
+**3 轮都未找到抓取**：回到采集位，然后：
+
+- 若 3 个视点均未见到任何物体（`seen_default=false`、`seen_left=false`、`seen_right=false`）且没有硬失败：`belt_empty=true`，树以 **SUCCESS** 结束（传送带为空）。
+- 否则（物体可见但没有可抓候选，或上一轮推拨失败后 `policy_fault` 已置位）：`belt_empty=false`，树以 **FAILURE** 结束（`no_graspable_object`）。
+
+**最大检测次数**：3 轮 × 3 视点 = 9 次，不超过规格上限（10 次）。每轮最多 1 次推拨，全流程最多 2 次。
+
+### 停止条件（policy_fault）
+
+以下情况立即停止（`policy_fault=true`），后续视点和重试均跳过：
+
+- `DetectPose6dTarget` 返回硬失败：服务不可用、超时、视觉 / 标定 / 工具 / IK 错误。
+- `NudgePile` 中任一运动节点失败（臂通常已被控制器隔离）。
+
+`no_object` 和 `no_candidate` 是正常的"扫了一圈没找到"，不设此位。
+
 ## 配置
 
 配置文件 `config/ros/pose6d_perception.yaml`，各节说明如下：

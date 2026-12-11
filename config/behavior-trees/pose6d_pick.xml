@@ -1,25 +1,27 @@
 <?xml version="1.0"?>
-<!-- One pose6d pick on the right arm: look, detect, grasp, lift, check the hold, set the object back down where it was,
-     and return to the capture pose. It is the flow run by hand on SJD on 2026-12-10, as a tree.
+<!-- One pose6d pick on the right arm: at most 3 rounds of up to 3 viewpoints each; each round nudges the pile
+     first when the previous round planned a nudge, then tries the default, left and right viewpoints (strict
+     then relaxed screening on each). Ends at the capture pose with either belt_empty (tree SUCCESS, no object
+     seen at any viewpoint in the last round and no detection error) or no_graspable_object (tree FAILURE,
+     objects visible but nothing graspable after all rounds).
 
-     1. MoveJ to the capture pose (wrist camera over the belt) and DetectPose6dTarget (pose6d_perception). Detection
-        returns a checked transit -> prepare -> grasp path and the jaw opening it needs.
-     2. GripperOpenTo opens to required_opening_m only, so the jaws clear the object but not its neighbours.
-     3. MoveJ transit, MoveJ prepare, then MoveL straight down to the grasp pose at 5 %.
-     4. GripperCloseCheck closes and judges the grasp from where the jaws stopped (raw 7600-8100 for the 14 mm plug
-        neck; an empty close reads ~8500, an early stop on a corner ~6700). grasp_check alone gave a false "held".
-     5. MoveL back up to prepare, then GripperCloseCheck again: a dropped object closes to ~8500 and fails here.
-     6. MoveL down to the grasp pose + 3 mm, open, MoveL up to prepare: the object is back on the belt.
-     Any failure from step 3 on runs back_off: open, MoveL straight up to prepare, and remember the object's position.
-     The arm then goes home through transit either way, and pose6d_pick_ok decides whether the attempt succeeded.
+     1. SetBool initialises policy_fault / belt_empty / nudge_available.
+     2. FindTarget subtree: Retry(3) over look rounds; each round optionally nudges then tries 3 viewpoints.
+        Nothing found: MoveJ back to capture, classify belt_empty vs no_graspable_object, set policy_fault.
+     3. If FindTarget succeeded: GripperOpenTo, MoveJ transit+prepare, Fallback pick_or_back_off.
+        4. MoveL descend, GripperCloseCheck, MoveL lift, GripperCloseCheck, MoveL set_down, GripperOpenTo release,
+           MoveL leave: picks and puts back; sets pose6d_pick_ok.
+        Any failure from step 4 on runs back_off: open, MoveL up to prepare, remember position.
+     5. MoveJ transit_back, MoveJ capture_back, CheckBool pose6d_pick_ok.
+     RetryUnlessFault(3) wraps steps 2–5; if FindTarget set policy_fault (belt_empty or no_graspable),
+     RetryUnlessFault stops and pick_or_report turns belt_empty=true into SUCCESS.
 
-     Up to 3 attempts (RetryUnlessFault). Every failed grasp appends the object's base position to failed_positions,
-     and the next detection skips objects within 25 mm of those (2026-12-10 SJD: two grasps in a row failed on the
-     same plug, whose pose was off). A failed detection (no_candidate: nothing left to pick, or any vision problem)
-     sets policy_fault and ends the run at once instead of looking again at the same scene.
+     Detection errors other than no_object / no_candidate stop the run at once (policy_fault=true).
+     A motion failure in NudgePile also stops the run (policy_fault=true; arm quarantined).
+     A failed MoveJ to an alternate viewpoint only skips that viewpoint.
 
-     Right arm only: the capture joints and the gripper window were measured on r. dry_run=true (the executor
-     default) sends nothing, and the motion nodes accept the poses that only a live detection fills. -->
+     Right arm only: capture joints and gripper window measured on r. dry_run=true (executor default) sends
+     nothing; detection dry run succeeds with objects_seen=true so the first viewpoint always finds a target. -->
 <root main_tree_to_execute="MainTree"
       realman_arm_id="r"
       realman_required_arms="r"
@@ -27,56 +29,167 @@
       realman_stop_on_terminal="true"
       realman_exit_on_terminal="true">
   <BehaviorTree ID="MainTree">
-    <RetryUnlessFault name="pose6d_pick" num_attempts="3">
-      <Sequence name="pick_attempt">
-        <SetBool key="pose6d_pick_ok" value="false"/>
-        <MoveJ name="capture_pose" arm_id="r" dry_run="{dry_run}"
+    <Sequence name="pose6d_pick_run">
+      <SetBool key="policy_fault" value="false"/>
+      <SetBool key="belt_empty" value="false"/>
+      <SetBool key="nudge_available" value="false"/>
+      <Fallback name="pick_or_report">
+        <RetryUnlessFault name="pose6d_pick" num_attempts="3">
+          <Sequence name="pick_attempt">
+            <SetBool key="pose6d_pick_ok" value="false"/>
+            <SetBool key="policy_fault" value="false"/>
+            <SubTree ID="FindTarget"/>
+            <GripperOpenTo name="open_to_width" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
+            <MoveJ name="transit" arm_id="r" dry_run="{dry_run}" joint_degrees="{transit_joint_degrees}"
+                   velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+            <MoveJ name="prepare" arm_id="r" dry_run="{dry_run}" joint_degrees="{prepare_joint_degrees}"
+                   velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+            <Fallback name="pick_or_back_off">
+              <Sequence name="pick_and_put_back">
+                <MoveL name="descend" arm_id="r" dry_run="{dry_run}" pose="{grasp_pose}" velocity_percent="5" timeout_sec="60"/>
+                <GripperCloseCheck name="close_on_object" arm_id="r" dry_run="{dry_run}"
+                                   min_position="7600" max_position="8100" close_position="{close_position}"/>
+                <MoveL name="lift" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
+                <GripperCloseCheck name="still_held" arm_id="r" dry_run="{dry_run}"
+                                   min_position="7600" max_position="8100" close_position="{held_position}"/>
+                <MoveL name="set_down" arm_id="r" dry_run="{dry_run}" pose="{grasp_pose}" offset_z_m="0.003"
+                       velocity_percent="5" timeout_sec="60"/>
+                <GripperOpenTo name="release" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
+                <MoveL name="leave" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
+                <SetBool key="pose6d_pick_ok" value="true"/>
+              </Sequence>
+              <Sequence name="back_off">
+                <GripperOpenTo name="back_off_open" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
+                <MoveL name="back_off_up" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
+                <RememberAvoidPosition name="skip_next_time" position="{object_position}" list="{failed_positions}"/>
+              </Sequence>
+            </Fallback>
+            <MoveJ name="transit_back" arm_id="r" dry_run="{dry_run}" joint_degrees="{transit_joint_degrees}"
+                   velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+            <MoveJ name="capture_back" arm_id="r" dry_run="{dry_run}"
+                   joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
+                   velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+            <CheckBool key="pose6d_pick_ok" expected="true"/>
+          </Sequence>
+        </RetryUnlessFault>
+        <CheckBool name="belt_empty" key="belt_empty" expected="true"/>
+      </Fallback>
+    </Sequence>
+  </BehaviorTree>
+
+  <!-- Look for a grasp: up to 3 rounds; each round nudges the pile first when the previous round planned a
+       nudge, then tries the default, left and right viewpoints (strict, then relaxed screening on each).
+       Nothing found: back to the capture pose, policy_fault set (no more pick attempts), belt_empty set when no
+       viewpoint of the last round saw any object and no detection error happened. -->
+  <BehaviorTree ID="FindTarget">
+    <Fallback name="find_target">
+      <Retry name="look_rounds" num_attempts="3">
+        <Sequence name="look_round">
+          <CheckBool key="policy_fault" expected="false"/>
+          <SetBool key="seen_default" value="false"/>
+          <SetBool key="seen_left" value="false"/>
+          <SetBool key="seen_right" value="false"/>
+          <Fallback name="nudge_if_planned">
+            <CheckBool key="nudge_available" expected="false"/>
+            <SubTree ID="NudgePile"/>
+          </Fallback>
+          <Fallback name="viewpoints">
+            <Sequence name="view_default">
+              <CheckBool key="policy_fault" expected="false"/>
+              <MoveJ name="view_default_pose" arm_id="r" dry_run="{dry_run}"
+                     joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
+                     velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+              <DetectPose6dTarget name="detect_default" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
+                                  screening_profiles="strict,relaxed" plan_nudge="true"
+                                  objects_seen="{seen_default}" fault="{policy_fault}"
+                                  nudge_available="{nudge_available}"
+                                  nudge_transit_joint_degrees="{nudge_transit_joint_degrees}"
+                                  nudge_above_joint_degrees="{nudge_above_joint_degrees}"
+                                  nudge_down_pose="{nudge_down_pose}" nudge_end_pose="{nudge_end_pose}"
+                                  nudge_up_pose="{nudge_up_pose}"
+                                  avoid_positions="{failed_positions}" object_position="{object_position}"
+                                  transit_joint_degrees="{transit_joint_degrees}"
+                                  prepare_joint_degrees="{prepare_joint_degrees}"
+                                  prepare_pose="{prepare_pose}" grasp_pose="{grasp_pose}"
+                                  required_opening_m="{required_opening_m}"/>
+            </Sequence>
+            <Sequence name="view_left">
+              <CheckBool key="policy_fault" expected="false"/>
+              <MoveJ name="view_left_pose" arm_id="r" dry_run="{dry_run}"
+                     joint_degrees="40.99,28.98,105.06,5.48,38.98,-13.19"
+                     velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+              <DetectPose6dTarget name="detect_left" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
+                                  screening_profiles="strict,relaxed"
+                                  objects_seen="{seen_left}" fault="{policy_fault}"
+                                  avoid_positions="{failed_positions}" object_position="{object_position}"
+                                  transit_joint_degrees="{transit_joint_degrees}"
+                                  prepare_joint_degrees="{prepare_joint_degrees}"
+                                  prepare_pose="{prepare_pose}" grasp_pose="{grasp_pose}"
+                                  required_opening_m="{required_opening_m}"/>
+            </Sequence>
+            <Sequence name="view_right">
+              <CheckBool key="policy_fault" expected="false"/>
+              <MoveJ name="view_right_pose" arm_id="r" dry_run="{dry_run}"
+                     joint_degrees="10.99,28.98,105.06,5.48,38.98,-13.19"
+                     velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+              <DetectPose6dTarget name="detect_right" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
+                                  screening_profiles="strict,relaxed"
+                                  objects_seen="{seen_right}" fault="{policy_fault}"
+                                  avoid_positions="{failed_positions}" object_position="{object_position}"
+                                  transit_joint_degrees="{transit_joint_degrees}"
+                                  prepare_joint_degrees="{prepare_joint_degrees}"
+                                  prepare_pose="{prepare_pose}" grasp_pose="{grasp_pose}"
+                                  required_opening_m="{required_opening_m}"/>
+            </Sequence>
+          </Fallback>
+        </Sequence>
+      </Retry>
+      <Sequence name="nothing_to_pick">
+        <MoveJ name="capture_after_search" arm_id="r" dry_run="{dry_run}"
                joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
                velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-        <Fallback name="detect_or_stop">
-          <DetectPose6dTarget name="detect" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
-                              avoid_positions="{failed_positions}" object_position="{object_position}"
-                              transit_joint_degrees="{transit_joint_degrees}"
-                              prepare_joint_degrees="{prepare_joint_degrees}"
-                              prepare_pose="{prepare_pose}" grasp_pose="{grasp_pose}"
-                              required_opening_m="{required_opening_m}"/>
-          <Sequence name="stop_retrying">
-            <SetBool key="policy_fault" value="true"/>
+        <Fallback name="why_nothing">
+          <Sequence name="belt_is_empty">
             <CheckBool key="policy_fault" expected="false"/>
+            <CheckBool key="seen_default" expected="false"/>
+            <CheckBool key="seen_left" expected="false"/>
+            <CheckBool key="seen_right" expected="false"/>
+            <SetBool key="belt_empty" value="true"/>
           </Sequence>
+          <SetBool key="belt_empty" value="false"/>
         </Fallback>
-        <GripperOpenTo name="open_to_width" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
-        <MoveJ name="transit" arm_id="r" dry_run="{dry_run}" joint_degrees="{transit_joint_degrees}"
-               velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-        <MoveJ name="prepare" arm_id="r" dry_run="{dry_run}" joint_degrees="{prepare_joint_degrees}"
-               velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-        <Fallback name="pick_or_back_off">
-          <Sequence name="pick_and_put_back">
-            <MoveL name="descend" arm_id="r" dry_run="{dry_run}" pose="{grasp_pose}" velocity_percent="5" timeout_sec="60"/>
-            <GripperCloseCheck name="close_on_object" arm_id="r" dry_run="{dry_run}"
-                               min_position="7600" max_position="8100" close_position="{close_position}"/>
-            <MoveL name="lift" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
-            <GripperCloseCheck name="still_held" arm_id="r" dry_run="{dry_run}"
-                               min_position="7600" max_position="8100" close_position="{held_position}"/>
-            <MoveL name="set_down" arm_id="r" dry_run="{dry_run}" pose="{grasp_pose}" offset_z_m="0.003"
-                   velocity_percent="5" timeout_sec="60"/>
-            <GripperOpenTo name="release" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
-            <MoveL name="leave" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
-            <SetBool key="pose6d_pick_ok" value="true"/>
-          </Sequence>
-          <Sequence name="back_off">
-            <GripperOpenTo name="back_off_open" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
-            <MoveL name="back_off_up" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
-            <RememberAvoidPosition name="skip_next_time" position="{object_position}" list="{failed_positions}"/>
-          </Sequence>
-        </Fallback>
-        <MoveJ name="transit_back" arm_id="r" dry_run="{dry_run}" joint_degrees="{transit_joint_degrees}"
-               velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-        <MoveJ name="capture_back" arm_id="r" dry_run="{dry_run}"
+        <SetBool key="policy_fault" value="true"/>
+        <CheckBool name="no_graspable_object" key="belt_empty" expected="true"/>
+        <CheckBool name="stop_search" key="policy_fault" expected="false"/>
+      </Sequence>
+    </Fallback>
+  </BehaviorTree>
+
+  <!-- Push the pile once along the plan of the last default-viewpoint detection: closed jaws, 5 %, then back.
+       Any motion failure stops the run (policy_fault): a stopped push usually means the arm is quarantined. -->
+  <BehaviorTree ID="NudgePile">
+    <Fallback name="nudge_or_stop">
+      <Sequence name="nudge">
+        <MoveJ name="nudge_from_capture" arm_id="r" dry_run="{dry_run}"
                joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
                velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
-        <CheckBool key="pose6d_pick_ok" expected="true"/>
+        <GripperOpenTo name="close_for_nudge" arm_id="r" dry_run="{dry_run}" opening_m="0.001"/>
+        <MoveJ name="nudge_transit" arm_id="r" dry_run="{dry_run}" joint_degrees="{nudge_transit_joint_degrees}"
+               velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+        <MoveJ name="nudge_above" arm_id="r" dry_run="{dry_run}" joint_degrees="{nudge_above_joint_degrees}"
+               velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+        <MoveL name="nudge_down" arm_id="r" dry_run="{dry_run}" pose="{nudge_down_pose}" velocity_percent="5" timeout_sec="60"/>
+        <MoveL name="nudge_push" arm_id="r" dry_run="{dry_run}" pose="{nudge_end_pose}" velocity_percent="5" timeout_sec="60"/>
+        <MoveL name="nudge_up" arm_id="r" dry_run="{dry_run}" pose="{nudge_up_pose}" velocity_percent="5" timeout_sec="60"/>
+        <MoveJ name="nudge_transit_back" arm_id="r" dry_run="{dry_run}" joint_degrees="{nudge_transit_joint_degrees}"
+               velocity_percent="10" blend_radius_percent="0" timeout_sec="120"/>
+        <SetBool key="nudge_available" value="false"/>
       </Sequence>
-    </RetryUnlessFault>
+      <Sequence name="nudge_failed">
+        <SetBool key="nudge_available" value="false"/>
+        <SetBool key="policy_fault" value="true"/>
+        <CheckBool name="nudge_motion_failed" key="policy_fault" expected="false"/>
+      </Sequence>
+    </Fallback>
   </BehaviorTree>
 </root>

@@ -381,6 +381,7 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_rotate_joint_tree test/test_rotate_joint_tree.py)
   ament_add_pytest_test(test_control_pick_tree test/test_control_pick_tree.py)
   ament_add_pytest_test(test_three_arm_move_tree test/test_three_arm_move_tree.py)
+  ament_add_pytest_test(test_pose6d_pick_tree test/test_pose6d_pick_tree.py)
 endif()
 
 ament_export_targets(export_${PROJECT_NAME})

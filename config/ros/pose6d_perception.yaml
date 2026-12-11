@@ -265,8 +265,14 @@ motion_plan:
 # tall, so fingertips 15 mm above the belt plane push the plug bodies without touching the belt.
 nudge:
   enabled: true
-  behind_m: 0.03          # push starts this far behind the target centre
-  push_m: 0.06            # straight push length (through the target)
+  # The push starts clear of the target: start distance = the target's extent behind its centre (from its
+  # segmented depth points) + half the closed jaws along the push (closed gap + gripper.finger_thickness_m)
+  # + start_margin_m. A direction is skipped when another instance lies inside the jaw footprint grown by
+  # start_margin_m, or any depth point stands between tip_clearance_m and tip_clearance_m + above_m above the
+  # belt inside the footprint (pad width x closed jaw thickness). On 5 recorded SJD r/l pile scenes
+  # (2026-12-11) 6-13 directions per scene stayed clear.
+  start_margin_m: 0.005
+  push_m: 0.06            # straight push length from the start (through the target)
   above_m: 0.15           # approach / leave height above the push start / end
   tip_clearance_m: 0.015  # fingertips above the fitted belt plane during the push
   cluster_radius_m: 0.04  # neighbours closer than this make a cluster

@@ -4,9 +4,10 @@ import numpy as np
 import pytest
 
 from pose6d_perception.nudge import (belt_height, nudge_poses, nudge_targets, plan_nudge, push_directions,
-                                     validate_nudge_config)
+                                     start_distance, validate_nudge_config)
+from pose6d_perception.scene_fixtures import BASE_CAMERA, K as SCENE_K, object_box, pose as scene_pose, render
 
-CFG = validate_nudge_config({"enabled": True, "behind_m": 0.03, "push_m": 0.06, "above_m": 0.15,
+CFG = validate_nudge_config({"enabled": True, "start_margin_m": 0.005, "push_m": 0.06, "above_m": 0.15,
                              "tip_clearance_m": 0.015, "cluster_radius_m": 0.04, "margin_m": 0.02,
                              "directions": 8, "min_turn_deg": 45.0, "probe_m": 0.10, "max_plans": 12})
 WORKSPACE = [[-0.5, -0.33, -0.21], [0.17, 0.21, 0.36]]
@@ -23,21 +24,38 @@ def _settings(nudge=None, workspace=None, self_view=0.25):
                           "raw": {"grasp_collision": {"self_view_max_depth_m": self_view}}})()
 
 
+def _clouds(points):
+    """Monkeypatched instance clouds: one point per instance (no extent)."""
+    return {iid: np.asarray(p, dtype=np.float64)[None, :] for iid, p in points.items()}
+
+
+def _square(centre, half):
+    """A flat square cloud of side 2*half around centre (base frame)."""
+    g = np.linspace(-half, half, 9)
+    x, y = np.meshgrid(g, g)
+    return np.stack([x.ravel() + centre[0], y.ravel() + centre[1], np.full(x.size, centre[2])], axis=1)
+
+
 @pytest.fixture(autouse=True)
 def _plane_supports_every_target(monkeypatch):
-    """Monkeypatched planes carry no camera-frame plane: treat them as under every target."""
+    """Monkeypatched planes carry no camera-frame plane: treat them as under every target. Observations without
+    depth (monkeypatched instances) have no tall depth points."""
     import pose6d_perception.nudge as nudge
 
     original = nudge._supports_target
     monkeypatch.setattr(nudge, "_supports_target",
                         lambda plane, obs, iid: True if "plane_c" not in plane else original(plane, obs, iid))
+    tall = nudge._tall_points_xy
+    monkeypatch.setattr(nudge, "_tall_points_xy",
+                        lambda obs, *a: tall(obs, *a) if "depth_m" in obs else np.empty((0, 2)))
 
 
 def test_missing_section_disables_nudging():
     assert validate_nudge_config(None) == {"enabled": False}
 
 
-@pytest.mark.parametrize("key,value", [("push_m", 0), ("directions", 2), ("tip_clearance_m", -0.01)])
+@pytest.mark.parametrize("key,value", [("push_m", 0), ("directions", 2), ("tip_clearance_m", -0.01),
+                                       ("start_margin_m", -0.001)])
 def test_invalid_nudge_config_is_rejected(key, value):
     with pytest.raises(ValueError, match=key):
         validate_nudge_config({**CFG, key: value})
@@ -56,25 +74,25 @@ def test_failed_object_comes_first_then_covered_then_densest():
 
 def test_push_goes_to_the_empty_side_and_not_back_the_previous_way():
     points = {"t": np.array([0.0, 0.0, 0.0]), "n": np.array([0.06, 0.0, 0.0])}
-    best = push_directions(np.zeros(2), points, WORKSPACE, None, CFG)[0]
+    best = push_directions(np.zeros(2), points, WORKSPACE, None, CFG, 0.03)[0]
     assert best[0] < -0.5                       # away from the neighbour at +x
-    turned = push_directions(np.zeros(2), points, WORKSPACE, np.array([-1.0, 0.0, 0.0]), CFG)
+    turned = push_directions(np.zeros(2), points, WORKSPACE, np.array([-1.0, 0.0, 0.0]), CFG, 0.03)
     assert all(np.dot(d, [-1.0, 0.0]) < np.cos(np.radians(45.0)) + 1e-9 for d in turned)
 
 
 def test_directions_that_leave_the_workspace_are_dropped():
     # x=0.14: only 10 mm from hi_x=0.15, so +x-ward directions are dropped.
     edge = np.array([0.14, 0.0])
-    kept = push_directions(edge, {"t": np.array([0.14, 0.0, 0.0])}, WORKSPACE, None, CFG)
+    kept = push_directions(edge, {"t": np.array([0.14, 0.0, 0.0])}, WORKSPACE, None, CFG, 0.03)
     assert kept and len(kept) < CFG["directions"]    # strictly fewer than 8
     assert not any(d[0] > 0.5 for d in kept)        # no direction with strong +x component
     for d in kept:
-        assert edge[0] + (CFG["push_m"] - CFG["behind_m"]) * d[0] <= WORKSPACE[1][0] - CFG["margin_m"] + 1e-9
-    assert push_directions(np.array([0.16, 0.0]), {}, WORKSPACE, None, CFG) == []   # target past the margin
+        assert edge[0] + (CFG["push_m"] - 0.03) * d[0] <= WORKSPACE[1][0] - CFG["margin_m"] + 1e-9
+    assert push_directions(np.array([0.16, 0.0]), {}, WORKSPACE, None, CFG, 0.03) == []   # target past the margin
 
 
 def test_poses_close_axis_faces_the_push_and_heights_follow_the_belt():
-    above, down, end, up = nudge_poses(np.array([0.1, 0.0, -0.1]), np.array([0.0, 1.0]), -0.12, 0.03, CFG)
+    above, down, end, up = nudge_poses(np.array([0.1, 0.0, -0.1]), np.array([0.0, 1.0]), -0.12, 0.03, CFG, 0.03)
     for pose in (above, down, end, up):
         assert np.allclose(pose[:3, 2], [0, 0, -1])      # TCP z straight down
         assert np.allclose(pose[:3, 1], [0, 1, 0])       # closing axis y along the push
@@ -128,8 +146,8 @@ class FakePlanner:
 def test_plan_nudge_tries_the_next_direction_after_a_refused_plan(monkeypatch):
     import pose6d_perception.nudge as nudge
 
-    monkeypatch.setattr(nudge, "instance_points_base", lambda obs: {"a": np.array([0.0, 0.0, -0.1]),
-                                                                     "b": np.array([0.03, 0.0, -0.1])})
+    monkeypatch.setattr(nudge, "instance_clouds_base", lambda obs: _clouds({"a": np.array([0.0, 0.0, -0.1]),
+                                                                     "b": np.array([0.03, 0.0, -0.1])}))
     monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m: _FLAT_BELT_AT_NEG012)
     settings = _settings()
     planner = FakePlanner(refuse=1)
@@ -142,7 +160,7 @@ def test_plan_nudge_tries_the_next_direction_after_a_refused_plan(monkeypatch):
 def test_plan_nudge_gives_up_after_max_plans(monkeypatch):
     import pose6d_perception.nudge as nudge
 
-    monkeypatch.setattr(nudge, "instance_points_base", lambda obs: {"a": np.array([0.0, 0.0, -0.1])})
+    monkeypatch.setattr(nudge, "instance_clouds_base", lambda obs: _clouds({"a": np.array([0.0, 0.0, -0.1])}))
     monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m: _FLAT_BELT_AT_NEG012)
     settings = _settings({**CFG, "max_plans": 5})
     planner = FakePlanner(refuse=999)
@@ -153,7 +171,7 @@ def test_plan_nudge_gives_up_after_max_plans(monkeypatch):
 def test_disabled_or_no_belt_plane_plans_nothing(monkeypatch):
     import pose6d_perception.nudge as nudge
 
-    monkeypatch.setattr(nudge, "instance_points_base", lambda obs: {"a": np.array([0.0, 0.0, -0.1])})
+    monkeypatch.setattr(nudge, "instance_clouds_base", lambda obs: _clouds({"a": np.array([0.0, 0.0, -0.1])}))
     monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m: None)
     settings = _settings()
     assert plan_nudge({}, [], settings, FakePlanner(), [], 0.025, None) is None
@@ -169,11 +187,11 @@ def test_plan_nudge_belt_z_outside_workspace_gives_none(monkeypatch):
 
     LOW_BELT_Z = -0.22
     low_plane = {"point_b": np.array([0.0, 0.0, LOW_BELT_Z]), "normal_b": np.array([0.0, 0.0, 1.0])}
-    monkeypatch.setattr(nudge, "instance_points_base", lambda obs: {"a": np.array([0.0, 0.0, LOW_BELT_Z + 0.02])})
+    monkeypatch.setattr(nudge, "instance_clouds_base", lambda obs: _clouds({"a": np.array([0.0, 0.0, LOW_BELT_Z + 0.02])}))
     monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m: low_plane)
     planner = FakePlanner()
     assert plan_nudge({}, [], _settings(), planner, [], 0.025, None) is None and len(planner.calls) == 0
-    poses = nudge.nudge_poses(np.array([0.0, 0.0]), np.array([1.0, 0.0]), LOW_BELT_Z, 0.03, CFG)
+    poses = nudge.nudge_poses(np.array([0.0, 0.0]), np.array([1.0, 0.0]), LOW_BELT_Z, 0.03, CFG, 0.03)
     assert nudge._poses_in_workspace(poses, WORKSPACE, CFG["margin_m"])   # only the belt-range check rejects
 
 
@@ -185,8 +203,7 @@ def test_plan_nudge_skips_direction_when_poses_leave_z_box(monkeypatch):
     # For down_z to exceed hi_z_margin=0.34: belt_z > 0.295; use 0.31 (within workspace z [-0.21,0.36])
     HIGH_BELT_Z = 0.31
     high_plane = {"point_b": np.array([0.0, 0.0, HIGH_BELT_Z]), "normal_b": np.array([0.0, 0.0, 1.0])}
-    monkeypatch.setattr(nudge, "instance_points_base",
-                        lambda obs: {"a": np.array([0.0, 0.0, HIGH_BELT_Z - 0.05])})
+    monkeypatch.setattr(nudge, "instance_clouds_base", lambda obs: _clouds({"a": np.array([0.0, 0.0, HIGH_BELT_Z - 0.05])}))
     monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m: high_plane)
     settings = _settings()
     planner = FakePlanner()
@@ -199,12 +216,12 @@ def test_out_of_box_directions_do_not_consume_max_plans(monkeypatch):
     Those 6 rejections must NOT count against max_plans; only the 2 in-box directions consume tries."""
     import pose6d_perception.nudge as nudge
 
-    # At x=0.14 with behind_m=0.03/push_m=0.06, only d=[0,±1] fit inside workspace (hi_x=0.15 with margin).
+    # At x=0.14 with a 30 mm start distance and push_m=0.06, only d=[0,±1] fit inside workspace (hi_x=0.15 with margin).
     n_in_box = 2
-    monkeypatch.setattr(nudge, "instance_points_base",
-                        lambda obs: {"a": np.array([0.14, 0.0, -0.1])})
+    monkeypatch.setattr(nudge, "instance_clouds_base", lambda obs: _clouds({"a": np.array([0.14, 0.0, -0.1])}))
     monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m: _FLAT_BELT_AT_NEG012)
-    settings = _settings({**CFG, "max_plans": n_in_box})
+    # start_margin_m 17.5 mm + half the closed jaws (12.5 mm) puts a point target's push start 30 mm behind it.
+    settings = _settings({**CFG, "start_margin_m": 0.0175, "max_plans": n_in_box})
     planner = FakePlanner(refuse=999)
     result = plan_nudge({}, [], settings, planner, [], 0.025, None)
     assert result is None and len(planner.calls) == n_in_box
@@ -229,8 +246,8 @@ def test_a_plane_that_does_not_carry_the_target_skips_it(monkeypatch):
     beside the belt) is not used for it; the next target is tried."""
     import pose6d_perception.nudge as nudge
 
-    monkeypatch.setattr(nudge, "instance_points_base", lambda obs: {"a": np.array([0.0, 0.0, -0.1]),
-                                                                     "b": np.array([-0.1, 0.1, -0.1])})
+    monkeypatch.setattr(nudge, "instance_clouds_base", lambda obs: _clouds({"a": np.array([0.0, 0.0, -0.1]),
+                                                                     "b": np.array([-0.1, 0.1, -0.1])}))
     monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m: _FLAT_BELT_AT_NEG012)
     monkeypatch.setattr(nudge, "_supports_target", lambda plane, obs, iid: iid == "b")
     planner = FakePlanner()
@@ -260,7 +277,7 @@ def test_fingertip_height_follows_the_highest_belt_under_the_push(monkeypatch):
     slope = math.tan(math.radians(3))
     normal = np.array([0.0, -slope, 1.0]) / math.hypot(slope, 1.0)
     rising = {"point_b": np.array([0.0, 0.0, -0.12]), "normal_b": normal}
-    monkeypatch.setattr(nudge, "instance_points_base", lambda obs: {"a": np.array([0.0, 0.0, -0.1])})
+    monkeypatch.setattr(nudge, "instance_clouds_base", lambda obs: _clouds({"a": np.array([0.0, 0.0, -0.1])}))
     monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m: rising)
     out = plan_nudge({}, [], _settings(), FakePlanner(), [], 0.025, None)
     down, end = np.array(out["down_position_m"]), np.array(out["end_position_m"])
@@ -272,3 +289,92 @@ def test_fingertip_height_follows_the_highest_belt_under_the_push(monkeypatch):
     highest = max(-0.12 + slope * c[1] for c in corners)
     assert np.isclose(down[2], highest + CFG["tip_clearance_m"] + 0.03)
     assert down[2] > -0.12 + slope * 0.0 + CFG["tip_clearance_m"] + 0.03   # above the belt at the target
+
+
+def test_the_old_fixed_start_distance_is_refused():
+    with pytest.raises(ValueError, match="behind_m"):
+        validate_nudge_config({**CFG, "behind_m": 0.03})
+
+
+def test_start_distance_grows_with_target_extent():
+    import pose6d_perception.nudge as nudge
+
+    half_along, _ = nudge.closed_jaw_half_extents(GRIPPER)
+    assert np.isclose(half_along, 0.0005 + 0.012)            # closed gap + one finger thickness
+    d = np.array([1.0, 0.0])
+    small = start_distance(_square([0, 0, 0], 0.01)[:, :2], [0, 0], d, half_along, 0.005)
+    large = start_distance(_square([0, 0, 0], 0.02)[:, :2], [0, 0], d, half_along, 0.005)
+    assert np.isclose(small, 0.01 + half_along + 0.005) and np.isclose(large, 0.02 + half_along + 0.005)
+
+
+def test_push_starts_clear_of_the_target_and_still_runs_push_m_through_it(monkeypatch):
+    import pose6d_perception.nudge as nudge
+
+    monkeypatch.setattr(nudge, "instance_clouds_base", lambda obs: {"a": _square([0, 0, -0.1], 0.02)})
+    monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m: _FLAT_BELT_AT_NEG012)
+    out = plan_nudge({}, [], _settings(), FakePlanner(), [], 0.025, None)
+    d = np.array(out["direction"][:2])
+    down, end = np.array(out["down_position_m"][:2]), np.array(out["end_position_m"][:2])
+    behind = float(-(down @ d))
+    reach = 0.02 * (abs(d[0]) + abs(d[1]))                    # the square's corner along -d
+    assert np.isclose(behind, reach + 0.0125 + 0.005) and np.isclose(out["start_distance_m"], behind)
+    assert np.isclose(np.linalg.norm(end - down), CFG["push_m"]) and end @ d > 0   # through the centre
+
+
+def test_a_neighbour_right_behind_the_target_rejects_that_direction(monkeypatch):
+    """The emptiest side is +x, but a neighbour sits where the closed jaws would come down for a +x push: that
+    direction is dropped and a free one is planned."""
+    import pose6d_perception.nudge as nudge
+
+    clouds = {"t": _square([0, 0, -0.1], 0.02), "n": _square([-0.05, 0, -0.1], 0.01)}
+    monkeypatch.setattr(nudge, "instance_clouds_base", lambda obs: clouds)
+    monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m: _FLAT_BELT_AT_NEG012)
+    points = {k: np.median(v, axis=0) for k, v in clouds.items()}
+    assert np.allclose(push_directions(np.zeros(2), points, WORKSPACE, None, CFG, 0.03)[0], [1, 0])
+    planner = FakePlanner()
+    out = plan_nudge({}, [], _settings(), planner, [[0.0, 0.0, -0.1]], 0.025, None)   # t: a grasp failed on it
+    assert out["instance_id"] == "t" and out["reason"] == "failed_object"
+    d = np.array(out["direction"][:2])
+    assert not np.allclose(d, [1, 0])
+    assert all(not np.allclose(p[2][:2, 1], [1, 0]) for p in planner.calls)    # +x never planned
+    half_along, half_across = nudge.closed_jaw_half_extents(GRIPPER)
+    start = -out["start_distance_m"] * d
+    assert nudge._footprint_blocked(start, d, half_along, half_across, 0.005, clouds["n"][:, :2],
+                                    np.empty((0, 2))) == ""
+    plus_x = -start_distance(clouds["t"][:, :2], [0, 0], np.array([1.0, 0.0]), half_along, 0.005) * np.array([1, 0])
+    assert nudge._footprint_blocked(plus_x, np.array([1.0, 0.0]), half_along, half_across, 0.005,
+                                    clouds["n"][:, :2], np.empty((0, 2))) == "neighbour"
+
+
+def test_tall_depth_points_where_the_jaws_come_down_reject_that_direction(monkeypatch):
+    """An object nobody segmented still blocks the descent spot through its depth points above the belt: one
+    point inside the jaw footprint is enough; one just outside it is not."""
+    import pose6d_perception.nudge as nudge
+
+    monkeypatch.setattr(nudge, "instance_clouds_base", lambda obs: {"t": _square([0, 0, -0.1], 0.02)})
+    monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m: _FLAT_BELT_AT_NEG012)
+    first = plan_nudge({}, [], _settings(), FakePlanner(), [], 0.025, None)
+    d = np.array(first["direction"][:2])
+    spot = -first["start_distance_m"] * d
+    half_along, _ = nudge.closed_jaw_half_extents(GRIPPER)
+    for offset, blocked in ((half_along - 0.001, True), (half_along + 0.001, False)):
+        tall = (spot - offset * d)[None, :]
+        monkeypatch.setattr(nudge, "_tall_points_xy", lambda obs, *a, tall=tall: tall)
+        out = plan_nudge({}, [], _settings(), FakePlanner(), [], 0.025, None)
+        assert np.allclose(out["direction"][:2], d) != blocked
+
+
+def test_tall_points_are_what_stands_above_the_belt_in_the_fingers_column():
+    """Synthetic scene: belt 0.5 m below the camera, an unsegmented 20 mm block and a 5 mm flat part. Only the
+    block's top is above belt + tip_clearance_m (15 mm)."""
+    import pose6d_perception.nudge as nudge
+
+    block = object_box(scene_pose((0.03, 0.0, 0.48)), (0.02, 0.02, 0.02))
+    flat = object_box(scene_pose((-0.03, 0.0, 0.495)), (0.02, 0.02, 0.005))
+    depth, _ = render([block, flat], floor_m=0.5)
+    obs = {"depth_m": depth, "K": SCENE_K, "T_base_camera": BASE_CAMERA, "instances": {}}
+    plane = nudge._fit_belt_plane(obs, 0.25)
+    assert plane is not None and np.isclose(nudge._eval_belt_z(plane, [0, 0]), 0.5, atol=1e-3)
+    tall = nudge._tall_points_xy(obs, plane, 0.25, CFG)
+    assert len(tall) > 100
+    assert np.all(np.abs(tall[:, 0] - 0.03) <= 0.011) and np.all(np.abs(tall[:, 1]) <= 0.011)

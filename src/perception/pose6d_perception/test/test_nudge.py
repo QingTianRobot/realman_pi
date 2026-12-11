@@ -1,13 +1,18 @@
+import math
+
 import numpy as np
 import pytest
 
-from pose6d_perception.nudge import (nudge_poses, nudge_targets, plan_nudge, push_directions,
+from pose6d_perception.nudge import (belt_height, nudge_poses, nudge_targets, plan_nudge, push_directions,
                                      validate_nudge_config)
 
 CFG = validate_nudge_config({"enabled": True, "behind_m": 0.03, "push_m": 0.06, "above_m": 0.15,
                              "tip_clearance_m": 0.015, "cluster_radius_m": 0.04, "margin_m": 0.02,
                              "directions": 8, "min_turn_deg": 45.0, "probe_m": 0.10, "max_plans": 12})
 WORKSPACE = [[-0.5, -0.33, -0.21], [0.17, 0.21, 0.36]]
+
+# A flat belt at z=-0.12 represented as plane info for _fit_belt_plane monkeypatching.
+_FLAT_BELT_AT_NEG012 = {"point_b": np.array([0.0, 0.0, -0.12]), "normal_b": np.array([0.0, 0.0, 1.0])}
 
 
 def test_missing_section_disables_nudging():
@@ -40,9 +45,11 @@ def test_push_goes_to_the_empty_side_and_not_back_the_previous_way():
 
 
 def test_directions_that_leave_the_workspace_are_dropped():
-    edge = np.array([0.12, 0.0])                # 50 mm from the +x workspace face
-    kept = push_directions(edge, {"t": np.array([0.12, 0.0, 0.0])}, WORKSPACE, None, CFG)
-    assert kept and len(kept) < CFG["directions"] + 1
+    # x=0.14: only 30 mm from the +x face (hi_x=0.15 with margin), so +x-ward directions are dropped.
+    edge = np.array([0.14, 0.0])
+    kept = push_directions(edge, {"t": np.array([0.14, 0.0, 0.0])}, WORKSPACE, None, CFG)
+    assert kept and len(kept) < CFG["directions"]    # strictly fewer than 8
+    assert not any(d[0] > 0.5 for d in kept)        # no direction with strong +x component
     for d in kept:
         assert edge[0] + (CFG["push_m"] - CFG["behind_m"]) * d[0] <= WORKSPACE[1][0] - CFG["margin_m"] + 1e-9
     assert push_directions(np.array([0.16, 0.0]), {}, WORKSPACE, None, CFG) == []   # target past the margin
@@ -56,6 +63,21 @@ def test_poses_close_axis_faces_the_push_and_heights_follow_the_belt():
     assert np.isclose(down[2, 3], -0.12 + 0.015 + 0.03)
     assert np.allclose(down[:2, 3], [0.1, -0.03]) and np.allclose(end[:2, 3], [0.1, 0.03])
     assert np.isclose(above[2, 3], down[2, 3] + 0.15) and np.isclose(up[2, 3], end[2, 3] + 0.15)
+
+
+def test_steep_plane_normal_gives_belt_height_none(monkeypatch):
+    """A belt plane more than 20° from vertical is rejected."""
+    import pose6d_perception.support_plane as sp
+
+    tilt = math.radians(30)                       # 30° > 20° max tilt → rejected
+    # Normal pointing toward camera, tilted 30° from -z (camera looks along +z)
+    steep = [math.sin(tilt), 0.0, -math.cos(tilt)]
+    monkeypatch.setattr(sp, "fit_support_plane",
+                        lambda *a, **kw: {"normal": steep, "offset": -0.5, "inliers": 100, "fraction": 0.3})
+    obs = {"depth_m": np.ones((10, 10)) * 0.5,
+           "K": np.array([[100.0, 0.0, 5.0], [0.0, 100.0, 5.0], [0.0, 0.0, 1.0]]),
+           "T_base_camera": np.eye(4), "instances": {}}
+    assert belt_height(obs, [0.0, 0.0]) is None
 
 
 class FakePlanner:
@@ -75,7 +97,7 @@ def test_plan_nudge_tries_the_next_direction_after_a_refused_plan(monkeypatch):
 
     monkeypatch.setattr(nudge, "instance_points_base", lambda obs: {"a": np.array([0.0, 0.0, -0.1]),
                                                                      "b": np.array([0.03, 0.0, -0.1])})
-    monkeypatch.setattr(nudge, "belt_height", lambda obs, xy: -0.12)
+    monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m=0.0: _FLAT_BELT_AT_NEG012)
     settings = type("S", (), {"nudge": CFG, "profile": {"workspace_m": WORKSPACE}, "tip_below_tcp_m": 0.03})()
     planner = FakePlanner(refuse=1)
     out = plan_nudge({}, [], settings, planner, [], 0.025, None)
@@ -88,7 +110,7 @@ def test_plan_nudge_gives_up_after_max_plans(monkeypatch):
     import pose6d_perception.nudge as nudge
 
     monkeypatch.setattr(nudge, "instance_points_base", lambda obs: {"a": np.array([0.0, 0.0, -0.1])})
-    monkeypatch.setattr(nudge, "belt_height", lambda obs, xy: -0.12)
+    monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m=0.0: _FLAT_BELT_AT_NEG012)
     settings = type("S", (), {"nudge": {**CFG, "max_plans": 5}, "profile": {"workspace_m": WORKSPACE},
                               "tip_below_tcp_m": 0.03})()
     planner = FakePlanner(refuse=999)
@@ -100,8 +122,25 @@ def test_disabled_or_no_belt_plane_plans_nothing(monkeypatch):
     import pose6d_perception.nudge as nudge
 
     monkeypatch.setattr(nudge, "instance_points_base", lambda obs: {"a": np.array([0.0, 0.0, -0.1])})
-    monkeypatch.setattr(nudge, "belt_height", lambda obs, xy: None)
+    monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m=0.0: None)
     settings = type("S", (), {"nudge": CFG, "profile": {"workspace_m": WORKSPACE}, "tip_below_tcp_m": 0.03})()
     assert plan_nudge({}, [], settings, FakePlanner(), [], 0.025, None) is None
     settings.nudge = {"enabled": False}
     assert plan_nudge({}, [], settings, FakePlanner(), [], 0.025, None) is None
+
+
+def test_plan_nudge_skips_direction_when_poses_leave_z_box(monkeypatch):
+    """Belt z near workspace zmax: above/up exceed the z margin → all directions skipped, zero planner calls."""
+    import pose6d_perception.nudge as nudge
+
+    # down_z = belt_z + 0.015 + 0.03 = belt_z + 0.045; above/up z = down_z + 0.15
+    # For down_z to exceed hi_z_margin=0.34: belt_z > 0.34 - 0.045 = 0.295
+    HIGH_BELT_Z = 0.31                          # 0.31 is in workspace z [-0.21, 0.36] but poses leave it
+    high_plane = {"point_b": np.array([0.0, 0.0, HIGH_BELT_Z]), "normal_b": np.array([0.0, 0.0, 1.0])}
+    monkeypatch.setattr(nudge, "instance_points_base",
+                        lambda obs: {"a": np.array([0.0, 0.0, HIGH_BELT_Z - 0.05])})
+    monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m=0.0: high_plane)
+    settings = type("S", (), {"nudge": CFG, "profile": {"workspace_m": WORKSPACE}, "tip_below_tcp_m": 0.03})()
+    planner = FakePlanner()
+    result = plan_nudge({}, [], settings, planner, [], 0.025, None)
+    assert result is None and len(planner.calls) == 0

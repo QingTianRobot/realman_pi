@@ -9,13 +9,13 @@ jaws, broad side (TCP closing axis y) facing the push, TCP z straight down: abov
 
 import math
 
-import cv2
 import numpy as np
 
 from .frames import to_pose
 from .support_plane import fit_support_plane
 
 _POSITIVE = ("behind_m", "push_m", "above_m", "cluster_radius_m", "probe_m")
+_MAX_TILT_DEG = 20.0   # belt plane rejected if its base-frame normal is more than this from vertical
 
 
 def validate_nudge_config(raw):
@@ -65,8 +65,13 @@ def instance_points_base(obs):
     return points
 
 
-def belt_height(obs, xy, minimum_depth_m=0.0):
-    """Belt plane z (base) under xy, fitted with every instance left out; None when no plane fits."""
+def _fit_belt_plane(obs, minimum_depth_m=0.0):
+    """Fit support plane excluding all instance masks; return {"point_b", "normal_b"} or None.
+
+    Rejects planes whose base-frame normal is more than _MAX_TILT_DEG degrees from vertical.
+    cv2 is imported lazily here so importing nudge does not load OpenCV.
+    """
+    import cv2  # noqa: PLC0415 — lazy to avoid pulling OpenCV at import time
     depth = np.asarray(obs["depth_m"], dtype=np.float64)
     objects = np.zeros(depth.shape, np.uint8)
     for item in (obs.get("instances") or {}).values():
@@ -78,11 +83,25 @@ def belt_height(obs, xy, minimum_depth_m=0.0):
         return None
     base_camera = np.asarray(obs["T_base_camera"], dtype=np.float64)
     normal_c = np.asarray(plane["normal"], dtype=np.float64)
-    point_b = base_camera @ np.append(-plane["offset"] * normal_c, 1.0)
+    point_b = (base_camera @ np.append(-plane["offset"] * normal_c, 1.0))[:3]
     normal_b = base_camera[:3, :3] @ normal_c
-    if abs(normal_b[2]) < 0.5:
-        return None                                  # not a belt (a wall or the floor seen edge-on)
+    if abs(normal_b[2]) < math.cos(math.radians(_MAX_TILT_DEG)):
+        return None                              # more than 20° from vertical — not a belt
+    return {"point_b": point_b, "normal_b": normal_b}
+
+
+def _eval_belt_z(info, xy):
+    """Evaluate the fitted belt plane z (base frame) at xy."""
+    point_b, normal_b = info["point_b"], info["normal_b"]
     return float(point_b[2] - (normal_b[0] * (xy[0] - point_b[0]) + normal_b[1] * (xy[1] - point_b[1])) / normal_b[2])
+
+
+def belt_height(obs, xy, minimum_depth_m=0.0):
+    """Belt plane z (base) under xy, fitted with every instance left out; None when no plane fits."""
+    info = _fit_belt_plane(obs, minimum_depth_m)
+    if info is None:
+        return None
+    return _eval_belt_z(info, xy)
 
 
 def nudge_targets(points, rows, avoid_positions_m, avoid_radius_m, cluster_radius_m):
@@ -143,22 +162,35 @@ def nudge_poses(target, direction, belt_z, tip_below_tcp_m, config):
     return [pose(start + lift), pose(start), pose(end), pose(end + lift)]
 
 
+def _poses_in_workspace(poses, workspace_m, margin_m):
+    """True when every TCP position is inside workspace_m shrunk by margin_m on all axes."""
+    lo = np.asarray(workspace_m[0], dtype=np.float64) + margin_m
+    hi = np.asarray(workspace_m[1], dtype=np.float64) - margin_m
+    return all(np.all(pose[:3, 3] >= lo) and np.all(pose[:3, 3] <= hi) for pose in poses)
+
+
 def plan_nudge(obs, rows, settings, planner, avoid_positions_m, avoid_radius_m, previous_direction):
     config = settings.nudge
     if not config.get("enabled") or planner is None:
         return None
     points = instance_points_base(obs)
+    plane_info = _fit_belt_plane(obs)
+    if plane_info is None:
+        return None
+    workspace = settings.profile["workspace_m"]
     tries = 0
     for iid, reason in nudge_targets(points, rows, avoid_positions_m, avoid_radius_m, config["cluster_radius_m"]):
         target = points[iid]
-        belt_z = belt_height(obs, target[:2])
-        if belt_z is None:
-            return None
-        for d in push_directions(target[:2], points, settings.profile["workspace_m"], previous_direction, config):
+        belt_z = _eval_belt_z(plane_info, target[:2])
+        if not (workspace[0][2] <= belt_z <= workspace[1][2]):
+            return None                          # belt plane is at an implausible height
+        for d in push_directions(target[:2], points, workspace, previous_direction, config):
+            poses = nudge_poses(target, d, belt_z, settings.tip_below_tcp_m, config)
+            if not _poses_in_workspace(poses, workspace, config["margin_m"]):
+                continue                         # out of workspace — skip without counting as a try
             if tries >= config["max_plans"]:
                 return None
             tries += 1
-            poses = nudge_poses(target, d, belt_z, settings.tip_below_tcp_m, config)
             plan, _, _ = planner.plan_waypoints(poses)
             if plan is None:
                 continue

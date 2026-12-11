@@ -270,7 +270,7 @@ nudge:
   above_m: 0.15           # approach / leave height above the push start / end
   tip_clearance_m: 0.015  # fingertips above the fitted belt plane during the push
   cluster_radius_m: 0.04  # neighbours closer than this make a cluster
-  margin_m: 0.02          # every TCP waypoint stays this far inside the profile workspace_m box (x, y)
+  margin_m: 0.02          # every TCP waypoint stays this far inside the profile workspace_m box (all axes)
   directions: 8           # push directions tried, evenly spaced
   min_turn_deg: 45.0      # a push differs from the previous one by at least this
   probe_m: 0.10           # free space is measured this far along the push from the target

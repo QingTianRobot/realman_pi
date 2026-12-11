@@ -36,7 +36,7 @@ def _check(name, profile):
         merged = {**GC_DEFAULTS, **collision}
         if type(merged["minimum_cluster_pixels"]) is not int or merged["minimum_cluster_pixels"] < 1:
             raise ValueError(
-                f"grasp_collision.minimum_cluster_pixels must be an integer >= 1")
+                "grasp_collision.minimum_cluster_pixels must be an integer >= 1")
     selection = profile.get("grasp_selection") or {}
     if selection:
         validate_grasp_selection_config({**selection})
@@ -44,7 +44,7 @@ def _check(name, profile):
         if "maximum_down_angle_deg" in selection:
             if selection["maximum_down_angle_deg"] > 90:
                 raise ValueError(
-                    f"grasp_selection.maximum_down_angle_deg must be <= 90 in a screening profile")
+                    "grasp_selection.maximum_down_angle_deg must be <= 90 in a screening profile")
 
 
 def validate_screening_profiles(raw):

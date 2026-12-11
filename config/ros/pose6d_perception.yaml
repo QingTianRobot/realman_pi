@@ -169,8 +169,10 @@ grasp_tables:
   table_check_limit: 60        # grasps per instance that go through gripper sweep against depth, bin walls and IK, ordered by 10° tilt bin then score
   # Contact positions along the 60 mm pad, measured from the pad centre toward the fingertip. Each grasp
   # pose is checked at every offset; offsets > 0 keep the fingertips off the bin floor (score x 0.9, x 0.8,
-  # x 0.75). 25 mm leaves the contact 5 mm from the tip: a flat plug on the belt (~16 mm tall) needs it.
-  pad_offsets_m: [0.0, 0.010, 0.020, 0.025]
+  # x 0.775). The deepest offset keeps low plugs graspable without the fingertips reaching the belt. 22.5 mm since
+  # 2026-12-11 (was 25 mm, contact 5 mm from the tip: all three live grasps there slipped or stopped early on SJD,
+  # the 20 mm one held). Replaying 23 SJD r scenes: 25 mm 25/171 plugs, 22.5 mm 19, max 20 mm 14.
+  pad_offsets_m: [0.0, 0.010, 0.020, 0.0225]
   # Denser since 2026-12-11: replaying 23 SJD r scenes (171 plugs) the old table found a grasp on 22 plugs, this one
   # on 26, with 346 plug-neck rows instead of 32 (the only family that passes in piles). ~1 min per object.
   n_samples: 8000              # surface samples paired through the body

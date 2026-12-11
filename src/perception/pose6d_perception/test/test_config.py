@@ -54,7 +54,8 @@ def config_tree(tmp_path, *, calibration=None, mutate=None):
 def test_repo_config_has_the_documented_sections():
     settings = read_yaml(REPO_CONFIG / "ros/pose6d_perception.yaml")
     for key in ("default_profile", "profiles", "capture", "vision", "wapr_reliability", "grasp_selection",
-                "grasp_collision", "gripper", "grasp_target", "ik", "models", "default_object_id", "grasp_tables"):
+                "grasp_collision", "gripper", "grasp_target", "ik", "models", "default_object_id", "grasp_tables",
+                "screening_profiles"):
         assert key in settings, key
     assert settings["grasp_target"]["tool_name"] == "tcpgrip"
     robots = read_yaml(REPO_CONFIG / "ros/realman_coordinates.yaml")["robots"]
@@ -267,3 +268,18 @@ def test_bad_clutter_config_fails_at_start(tmp_path, mutate, message):
     root, models, _ = config_tree(tmp_path, mutate=mutate)
     with pytest.raises(ValueError, match=message):
         load_settings(root, models)
+
+
+def test_screening_profiles_load_into_settings(tmp_path):
+    root, models, _ = config_tree(tmp_path, mutate=lambda raw: raw.update(screening_profiles={
+        "order": ["strict", "relaxed"],
+        "profiles": {"strict": {}, "relaxed": {"grasp_collision": {"minimum_cluster_pixels": 15}}}}))
+    settings = load_settings(root, model_root=models)
+    assert settings.screening_profiles["order"] == ["strict", "relaxed"]
+
+
+def test_a_never_relaxed_key_in_a_profile_fails_loading(tmp_path):
+    root, models, _ = config_tree(tmp_path, mutate=lambda raw: raw.update(screening_profiles={
+        "order": ["bad"], "profiles": {"bad": {"grasp_collision": {"support_clearance_m": 0.0}}}}))
+    with pytest.raises(ValueError, match="never relaxed"):
+        load_settings(root, model_root=models)

@@ -1,5 +1,6 @@
 """Load config/ros/pose6d_perception.yaml and everything it points at, and fail fast on bad values."""
 
+import dataclasses
 from dataclasses import dataclass
 import hashlib
 import json
@@ -16,6 +17,7 @@ from .frames import from_pose, transform
 from .grasp_screening import validate_gripper_config, validate_grasp_selection_config
 from .arm_clearance import validate_motion_plan_config
 from .object_render import validate_clutter_config
+from .profiles import validate_screening_profiles
 from pose6d_grasp_tables.generator import GeneratorParams
 from pose6d_grasp_tables.table import read_model
 
@@ -70,6 +72,9 @@ class Settings:
     grasp_tables: dict
     # Validated ``motion_plan`` section plus its parsed ``layout`` (three_robots.yaml); None when not configured.
     motion_plan: dict | None = None
+    # Validated screening_profiles section: {"order": [str, ...], "profiles": {name: overrides}}.
+    screening_profiles: dict = dataclasses.field(
+        default_factory=lambda: {"order": ["strict"], "profiles": {"strict": {}}})
 
 
 def _positive(section: dict, key: str, name: str) -> float:
@@ -280,7 +285,8 @@ def _profile_settings(root: Path, raw: dict, profile: dict, models: dict, limits
                     gripper=validate_gripper_config(raw.get("gripper")),
                     joint_limits_degrees=(limits[0].tolist(), limits[1].tolist()),
                     grasp_tables=validate_grasp_tables_config(raw.get("grasp_tables")),
-                    motion_plan=_motion_plan(root, raw.get("motion_plan"), profile["arm"]))
+                    motion_plan=_motion_plan(root, raw.get("motion_plan"), profile["arm"]),
+                    screening_profiles=validate_screening_profiles(raw.get("screening_profiles")))
 
 
 def _motion_plan(root: Path, section, arm: str):

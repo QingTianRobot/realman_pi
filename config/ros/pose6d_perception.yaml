@@ -146,6 +146,19 @@ grasp_collision:
   self_edge_min_height_m: 0.008
   observed_tip_length_m: 0.05
 
+# Screening profiles, tried in this order on ONE observation (no new capture); the first that yields a candidate
+# wins. Only grasp_collision.{minimum_cluster_pixels, minimum_observed_fraction, depth_tolerance_m} and
+# grasp_selection.maximum_down_angle_deg may change; everything that keeps the fingers off the belt and the arm
+# out of the cell is never relaxed (refused at load). relaxed: a replay of 25 recorded SJD r scenes (196 posed
+# plugs, 2026-12-11) gave 19 plugs with a grasp at 3 px and 40 at 15 px (the fingers' path touching a neighbour's
+# edge); a 55 deg tilt limit added none, so the tilt stays.
+screening_profiles:
+  order: [strict, relaxed]
+  profiles:
+    strict: {}
+    relaxed:
+      grasp_collision: {minimum_cluster_pixels: 15}
+
 # Parallel gripper geometry. Values follow the Changingtek AG2F90-C model in end_effectors.yaml (fingers on
 # the gripper base +-Y, mounted on the flange with rpy 0, so the jaws close along TCP Y); measure the
 # installed gripper and correct them before any motion uses the result.

@@ -37,7 +37,16 @@ struct Fixture {
                          {"grasp_width_m", "grasp_width"}, {"reason", "detect_reason"},
                          {"required_opening_m", "required_opening"},
                          {"transit_pose", "transit_pose"}, {"transit_joint_degrees", "transit_joints"},
-                         {"arm_clearance_m", "arm_clearance"}, {"object_position", "object_position"}};
+                         {"arm_clearance_m", "arm_clearance"}, {"object_position", "object_position"},
+                         {"screening_profile", "screening_profile"},
+                         {"objects_seen", "objects_seen"},
+                         {"nudge_available", "nudge_available"},
+                         {"nudge_transit_joint_degrees", "nudge_transit"},
+                         {"nudge_above_joint_degrees", "nudge_above"},
+                         {"nudge_down_pose", "nudge_down"},
+                         {"nudge_end_pose", "nudge_end"},
+                         {"nudge_up_pose", "nudge_up"},
+                         {"fault", "fault"}};
     return result;
   }
   std::string read(const std::string& key) { return blackboard->get<std::string>(key).value_or("<unset>"); }
@@ -63,7 +72,8 @@ bool waitFree(const std::atomic<bool>& busy, std::chrono::seconds limit) {
 }
 
 struct ServerState {
-  // 0 ok, 1 no_candidate, 2 hold until canceled, 3 abort with reason=ok, 4 succeed with tool_mismatch
+  // 0 ok, 1 no_candidate, 2 hold until canceled, 3 abort with reason=ok, 4 succeed with tool_mismatch,
+  // 5 ok without motion_checked, 6 no_candidate with nudge plan
   std::atomic<int> mode{0};
   std::atomic<int> cancels{0};
   std::atomic<int> goals{0};
@@ -78,6 +88,10 @@ struct ServerState {
   std::atomic<double> last_accepted_timeout{0.0};
   std::atomic<int> last_avoid_count{-1};
   std::atomic<double> last_avoid_radius{-1.0};
+  // Task 7: new goal fields recorded by the goal callback.
+  std::atomic<int> last_profiles{-1};
+  std::atomic<bool> last_plan_nudge{false};
+  std::atomic<int> last_previous_size{-1};
 };
 
 }  // namespace
@@ -147,6 +161,9 @@ int main(int argc, char** argv) {
         state.last_accepted_timeout = goal->timeout_sec;
         state.last_avoid_count = static_cast<int>(goal->avoid_positions_m.size());
         state.last_avoid_radius = goal->avoid_radius_m;
+        state.last_profiles = static_cast<int>(goal->screening_profiles.size());
+        state.last_plan_nudge = goal->plan_nudge;
+        state.last_previous_size = static_cast<int>(goal->previous_nudge_direction.size());
         ++state.goals;
         return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
       },
@@ -194,6 +211,19 @@ int main(int argc, char** argv) {
             // A SUCCEEDED result whose reason is a server-side refusal, not vision.
             result->reason = "tool_mismatch";
             result->message = "active tool is tcpother";
+          } else if (state.mode == 6) {
+            // no_candidate with a checked nudge plan.
+            result->reason = "no_candidate";
+            result->instance_count = 5;
+            result->screening_profile = "relaxed";
+            result->nudge_available = true;
+            result->nudge_direction = {0, 1, 0};
+            result->nudge_quaternion_wxyz = {0, 1, 0, 0};
+            result->nudge_transit_joint_degrees = {1, 1, 1, 1, 1, 1};
+            result->nudge_above_joint_degrees = {2, 2, 2, 2, 2, 2};
+            result->nudge_down_position_m = {0.1, -0.03, -0.075};
+            result->nudge_end_position_m = {0.1, 0.03, -0.075};
+            result->nudge_up_position_m = {0.1, 0.03, 0.075};
           } else if (state.mode == 1) {
             result->reason = "no_candidate";
             result->message = "nothing reachable";
@@ -508,6 +538,47 @@ int main(int argc, char** argv) {
     assert(node.failureReason().find("vision_failed") != std::string::npos);
     // The failure message must include the result code so callers can diagnose the problem.
     assert(node.failureReason().find("ABORTED") != std::string::npos);
+  }
+
+  // Task 7: no_candidate with a nudge plan: FAILURE, plan on the blackboard, fault untouched.
+  // The second run of the same node carries the planned direction as previous_nudge_direction.
+  {
+    Fixture f;
+    state.mode = 6;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    auto config = f.config(ros_node.get(), false);
+    config.port_values["plan_nudge"] = "true";
+    config.port_values["screening_profiles"] = "strict,relaxed";
+    Node node("nudge", config);
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(state.last_profiles == 2 && state.last_plan_nudge && state.last_previous_size == 0);
+    assert(f.blackboard->get<bool>("nudge_available").value_or(false));
+    assert(f.blackboard->get<bool>("objects_seen").value_or(false));
+    assert(!f.blackboard->get<bool>("fault").has_value());
+    assert(f.read("screening_profile") == "relaxed");
+    assert(f.read("nudge_above") == "2,2,2,2,2,2" && f.read("nudge_transit") == "1,1,1,1,1,1");
+    assert(f.read("nudge_down") == "0.1,-0.03,-0.075,0,1,0,0");
+    assert(f.read("nudge_up") == "0.1,0.03,0.075,0,1,0,0");
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(state.last_previous_size == 3);
+  }
+
+  // Task 7: a server-side refusal sets fault; no_candidate without a plan clears nudge_available.
+  {
+    Fixture f;
+    state.mode = 4;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    Node refused("refused", f.config(ros_node.get(), false));
+    assert(tickUntilDone(refused, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(f.blackboard->get<bool>("fault").value_or(false));
+    assert(!f.blackboard->get<bool>("objects_seen").value_or(true));
+    state.mode = 1;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    f.blackboard->set<bool>("nudge_available", true);
+    Node plain("plain", f.config(ros_node.get(), false));
+    assert(tickUntilDone(plain, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(!f.blackboard->get<bool>("nudge_available").value_or(true));
   }
 
   executor.cancel();

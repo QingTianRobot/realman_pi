@@ -32,13 +32,16 @@ std::vector<double> parseAvoidPositions(const std::string& text);
 // FAILURE with reason motion_unchecked: the server returned a target without that check (motion_plan off)
 //   and require_motion_check is true (default); no outputs are written.
 // FAILURE with reason no_object / no_candidate: the scene has nothing to pick (normal end of a loop).
+//   When plan_nudge=true and a checked nudge plan is returned, the nudge_* output ports are written.
 // FAILURE otherwise: server missing/timeout, vision, calibration, tool or IK problems; the reason and
-//   message also go to policy_failure_reason.
-// Outputs are cleared at the start of every run, so a failure never leaves an old target behind.
+//   message also go to policy_failure_reason. The fault output port is set true (never cleared).
+// Outputs are cleared at the start of every run (fault is never cleared).
 // Halt cancels the goal and does not wait for its result.
-// dry_run=true validates the ports, sends nothing and succeeds with empty outputs.
+// dry_run=true validates the ports, sends nothing and succeeds (objects_seen=true, nudge_available=false).
 // avoid_positions ("x,y,z;..." in base) makes pose6d skip objects near those points; object_position is the selected
 // object's origin in base, which RememberAvoidPosition appends to that list after a failed grasp.
+// screening_profiles: comma list of profiles (from pose6d_perception.yaml) tried in order; empty = configured order.
+// last_nudge_direction_: remembered across runs; sent as previous_nudge_direction in the next goal.
 class DetectPose6dTargetNode final : public bt_core::ActionNode {
  public:
   using bt_core::ActionNode::ActionNode;
@@ -72,6 +75,9 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
   Action::Goal goal_;
   bool require_motion_check_{true};
   double timeout_sec_{0.0};  // timeout_sec port value of the current run
+  // Remembered nudge direction from the last result with nudge_available=true; sent as
+  // previous_nudge_direction in the next goal so the server picks a different direction.
+  std::vector<double> last_nudge_direction_;
   bool started_{false};
   bool sent_{false};
   std::shared_future<GoalHandle::SharedPtr> goal_future_;

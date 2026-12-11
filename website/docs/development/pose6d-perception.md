@@ -193,6 +193,8 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `require_motion_check` | in | `bool` | `true` | 服务端返回的目标没做路径检查（`motion_checked=false`，即 `motion_plan` 关闭）时以 `motion_unchecked` 失败 |
 | `avoid_positions` | in | `string` | 空 | `x,y,z;x,y,z`（基座系 m），放进 goal 的 `avoid_positions_m`；通常接 `{failed_positions}`，由 `RememberAvoidPosition` 追加 |
 | `avoid_radius_m` | in | `double` | `0` | 跳过半径（m），0 用 pose6d 默认 25 mm |
+| `screening_profiles` | in | `string` | 空 | 逗号分隔的筛选方案名（`pose6d_perception.yaml` 中 `screening_profiles`），按顺序依次尝试；空 = 配置的默认顺序（strict、then relaxed） |
+| `plan_nudge` | in | `bool` | `false` | 仅在默认视点（`no_candidate`）：同时规划一次推拨路径（nudge_* 端口），下一次 goal 自动传入上次的推拨方向 |
 | `object_position` | out | `string` | — | 所选物体原点 `x,y,z`（基座系 m，取自 `t_base_object`） |
 | `transit_pose` | out | `string` | | 过渡位 TCP，同 `prepare_pose` 格式；未检查时为空 |
 | `transit_joint_degrees` | out | `string` | | 过渡位关节角，先 `MoveJ` 到这里；未检查时为空 |
@@ -204,13 +206,27 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `grasp_width_m` | out | `string` | | 两指之间的物体宽度（m）；夹爪需张开到大于它 |
 | `required_opening_m` | out | `string` | | 下降前夹爪张开到的间距（m）；不要全开 |
 | `reason` | out | `string` | | goal 以 SUCCEEDED 结束时为 action result 的 `reason`（如 `ok`、`no_candidate`、`tool_mismatch`、`capture_failed`）；action server 不在、超时、没有结果或 goal 未以 SUCCEEDED 结束时为 `vision_failed` |
+| `screening_profile` | out | `string` | | 实际生成结果的筛选方案名（`ok` 时为命中的方案，`no_candidate` 时为最后尝试的方案） |
+| `objects_seen` | out | `bool` | | `true` = pose6d 至少分割出一个有深度的实例（`instance_count > 0`）；dry run 时固定为 `true`；硬件故障时为 `false` |
+| `fault` | out | `bool` | | 仅在硬失败（服务不可用、超时、视觉/标定/工具/IK 错误）时置 `true`；**从不写 `false`**（do not clear）；`no_object` / `no_candidate` 不设此位 |
+| `nudge_available` | out | `bool` | | `plan_nudge=true` 且 `no_candidate` 时，服务端返回了完整的推拨路径（见下方 nudge_* 端口） |
+| `nudge_transit_joint_degrees` | out | `string` | | 推拨前移至此的过渡位关节角，`a,b,c,d,e,f`（度），MoveJ 格式 |
+| `nudge_above_joint_degrees` | out | `string` | | 推拨起点上方的关节角，MoveJ 格式 |
+| `nudge_down_pose` | out | `string` | | 推拨起点 TCP，`x,y,z,qw,qx,qy,qz`（m，基座系），MoveL 格式 |
+| `nudge_end_pose` | out | `string` | | 推拨终点 TCP，同格式 |
+| `nudge_up_pose` | out | `string` | | 推拨终点上方 TCP，同格式 |
+
+**`fault`・`objects_seen`・nudge 输出的语义：**
+`fault` 只在需要人工介入的硬错误（服务不可用、超时、视觉/标定/工具/IK 错误，以及端口配置错误）时写 `true`；叶子**从不把它写回 `false`**，所以它一旦在黑板上置位就持续存在，让 `RetryUnlessFault` 能在任意后续检测后立刻放弃重试。`no_object` / `no_candidate` 是正常的"扫了一圈没找到"，不设此位。
+`objects_seen` 在每次运行开头清为 `false`，收到结果后按 `instance_count > 0` 更新（有物体轮廓但没有可用抓取候选时为 `true`），dry run 时固定为 `true`。这让上层树区分"真空盘"（`objects_seen=false`）和"有物体但没法抓"（`objects_seen=true, nudge_available=true`）。
+`nudge_available=true` 时，`nudge_transit_joint_degrees`、`nudge_above_joint_degrees`（MoveJ 格式）和 `nudge_down_pose`、`nudge_end_pose`、`nudge_up_pose`（MoveL 格式 `x,y,z,qw,qx,qy,qz`）已经过完整 IK 和臂间距检查，可直接接到 `NudgePile` 子树；执行完毕后下一次 `DetectPose6dTarget` 调用会自动换一个推拨方向（内部记住上次的 `nudge_direction`，作为 `previous_nudge_direction` 发给服务端）。
 
 ### 返回状态
 
 - **SUCCESS**：`reason=ok`，所有输出端口已写入。
 - **FAILURE**（`motion_unchecked`）：识别成功但服务端没做路径检查，且 `require_motion_check=true`；不写任何位姿输出。
-- **FAILURE**（`no_object` / `no_candidate`）：场景里没有可抓的目标——正常结束循环，不写 `policy_failure_reason`。
-- **FAILURE**（其他 reason）：服务端给出的标定、采集、工具、IK 等原因原样写到 `reason` 端口；action server 不可用、超时或 goal 未以 SUCCEEDED 结束时 `reason` 为 `vision_failed`。这些失败都同时写 `policy_failure_reason`。
+- **FAILURE**（`no_object` / `no_candidate`）：场景里没有可抓的目标——正常结束循环，不写 `policy_failure_reason`；若 `plan_nudge=true` 且服务端返回了推拨路径，则 `nudge_available=true`，nudge_* 端口已填写。
+- **FAILURE**（其他 reason）：服务端给出的标定、采集、工具、IK 等原因原样写到 `reason` 端口；action server 不可用、超时或 goal 未以 SUCCEEDED 结束时 `reason` 为 `vision_failed`。这些失败都同时写 `policy_failure_reason` 并置 `fault=true`。
 - **RUNNING**：等待识别结果，最长 `timeout_sec + 2 s`（2 s 为服务端自行超时后交付结果的宽限期）。
 - **halt**：取消进行中的 goal，不等待结果。若 goal 已被服务端接受但取消请求尚未到达，`goal_response_callback` 会在收到接受回应后立即发出取消。
 

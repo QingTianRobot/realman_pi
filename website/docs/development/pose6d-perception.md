@@ -194,7 +194,8 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `avoid_positions` | in | `string` | 空 | `x,y,z;x,y,z`（基座系 m），放进 goal 的 `avoid_positions_m`；通常接 `{failed_positions}`，由 `RememberAvoidPosition` 追加 |
 | `avoid_radius_m` | in | `double` | `0` | 跳过半径（m），0 用 pose6d 默认 25 mm |
 | `screening_profiles` | in | `string` | 空 | 逗号分隔的筛选方案名（`pose6d_perception.yaml` 中 `screening_profiles`），按顺序依次尝试；空 = 配置的默认顺序（strict、then relaxed） |
-| `plan_nudge` | in | `bool` | `false` | 仅在默认视点（`no_candidate`）：同时规划一次推拨路径（nudge_* 端口），下一次 goal 自动传入上次的推拨方向 |
+| `plan_nudge` | in | `bool` | `false` | 仅在默认视点（`no_candidate`）：同时规划一次推拨路径（nudge_* 端口），goal 带上树最近一次实际执行的推拨方向 |
+| `nudge_executed` | in/out | `bool` | 未接 | 树在推完一次后置 `true`（`NudgePile`）；叶子在下次开始时读取并写回 `false`，只有为 `true` 时才把上次返回的方向记为"上次推拨方向"。未接时每次返回的方向都算执行过 |
 | `object_position` | out | `string` | — | 所选物体原点 `x,y,z`（基座系 m，取自 `t_base_object`） |
 | `transit_pose` | out | `string` | | 过渡位 TCP，同 `prepare_pose` 格式；未检查时为空 |
 | `transit_joint_degrees` | out | `string` | | 过渡位关节角，先 `MoveJ` 到这里；未检查时为空 |
@@ -219,7 +220,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 **`fault`・`objects_seen`・nudge 输出的语义：**
 `fault` 只在需要人工介入的硬错误（服务不可用、超时、视觉/标定/工具/IK 错误，以及端口配置错误）时写 `true`；叶子**从不把它写回 `false`**，所以它一旦在黑板上置位就持续存在，让 `RetryUnlessFault` 能在任意后续检测后立刻放弃重试。`no_object` / `no_candidate` 是正常的"扫了一圈没找到"，不设此位。
 `objects_seen` 在每次运行开头清为 `false`，收到结果后按 `instance_count > 0` 更新（有物体轮廓但没有可用抓取候选时为 `true`），dry run 时固定为 `true`。这让上层树区分"真空盘"（`objects_seen=false`）和"有物体但没法抓"（`objects_seen=true, nudge_available=true`）。
-`nudge_available=true` 时，`nudge_transit_joint_degrees`、`nudge_above_joint_degrees`（MoveJ 格式）和 `nudge_down_pose`、`nudge_end_pose`、`nudge_up_pose`（MoveL 格式 `x,y,z,qw,qx,qy,qz`）已经过完整 IK 和臂间距检查，可直接接到 `NudgePile` 子树；执行完毕后下一次 `DetectPose6dTarget` 调用会自动换一个推拨方向（内部记住上次的 `nudge_direction`，作为 `previous_nudge_direction` 发给服务端）。
+`nudge_available=true` 时，`nudge_transit_joint_degrees`、`nudge_above_joint_degrees`（MoveJ 格式）和 `nudge_down_pose`、`nudge_end_pose`、`nudge_up_pose`（MoveL 格式 `x,y,z,qw,qx,qy,qz`）已经过完整 IK 和臂间距检查，可直接接到 `NudgePile` 子树。叶子只把树真正推过的方向作为 `previous_nudge_direction` 发给服务端：返回的方向先记为"待定"，下次开始时 `nudge_executed=true`（`NudgePile` 推完后置位）才转为"上次推拨方向"，否则丢弃（例如别的视点已经找到目标，或这是最后一轮的计划）。
 
 ### 返回状态
 
@@ -280,7 +281,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 | 步骤 | 节点 | 说明 |
 |---|---|---|
 | 1 | `MoveJ capture_pose` | 采集位 `25.99,28.98,105.06,5.48,38.98,-13.19`，腕部相机俯视带面 |
-| 2 | `DetectPose6dTarget detect` | 识别并检查路径，写出过渡位、准备位、抓取位、`required_opening_m` 和物体原点 `object_position`；跳过 `failed_positions` 中各点 25 mm 内的物体；`no_candidate` 等识别失败置位 `policy_fault`，整棵树直接结束，臂停在采集位 |
+| 2 | `SubTree FindTarget` | 识别并检查路径，写出过渡位、准备位、抓取位、`required_opening_m` 和物体原点 `object_position`；跳过 `failed_positions` 中各点 25 mm 内的物体；找不到抓取时按[没有可抓取时的自动策略](#没有可抓取时的自动策略)换视点、推拨，最后以 `belt_empty`、`no_graspable_object` 或 `stopped_on_fault` 结束 |
 | 3 | `GripperOpenTo open_to_width` | 只张开到 `required_opening_m`，不全开（见上文「夹爪的弧形行程」） |
 | 4 | `MoveJ transit`、`MoveJ prepare` | 先过渡位再准备位 |
 | 5 | `MoveL descend` | 5 % 速度直线下到抓取位 |
@@ -291,7 +292,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 步骤 5–8 任一步失败时，`Fallback` 执行 `back_off`：张开到 `required_opening_m`，直线回准备位，再用 `RememberAvoidPosition` 把这个物体的位置追加到 `failed_positions`，然后照常经过渡位回采集位，`CheckBool` 让这次尝试失败。直线回到准备位是安全的，因为下降走的就是这条线。
 
-整次尝试包在 `RetryUnlessFault num_attempts="3"` 里：抓取失败后重新拍照识别，跳过已失败的物体，最多 3 次。2026-12-10 在 SJD 上连续两次失败都落在同一个插头上（换了抓取位也一样），说明那个插头的位姿本身偏了，换别的插头比反复抓它更有用。识别失败（包括 `no_candidate`，即没有别的可抓了）时不再重试，因为同一场景再看一次结果相同。跳过半径 25 mm 是 pose6d 的默认值（`avoid_radius_m`），比相邻插头的中心距小。
+整次尝试包在 `RetryUnlessFault num_attempts="3"` 里：抓取失败后重新拍照识别，跳过已失败的物体，最多 3 次。2026-12-10 在 SJD 上连续两次失败都落在同一个插头上（换了抓取位也一样），说明那个插头的位姿本身偏了，换别的插头比反复抓它更有用。`FindTarget` 搜索结束仍没有目标时会先置位 `policy_fault` 再回采集位，所以不再重试（换视点和推拨已经在搜索内部做过）。跳过半径 25 mm 是 pose6d 的默认值（`avoid_radius_m`），比相邻插头的中心距小。
 
 新节点：
 
@@ -319,23 +320,29 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 以下参数在任何方案里都**不放宽**（配置加载时拒绝）：带面间隙 `support_clearance_m`（10 mm）、机械臂间距 / 工作区 / IK（`motion_plan`、`workspace_m`）、被压住检查（`cover_*`）、最小宽度 12 mm（`grasp_tables.min_width_m`）。
 
-放宽效果：在 SJD `r` 臂 23 个场景的离线重放中，`minimum_cluster_pixels` 从 3 改为 15 后，能生成至少一个抓取的插头数从 19 个增至 40 个。
+放宽效果：在 SJD `r` 臂 25 个识别记录（196 个可靠位姿的插头，2026-12-11）的离线重放中，`minimum_cluster_pixels` 从 3 改为 15 后，能生成至少一个抓取的插头数从 19 个增至 40 个。
 
 ### 推拨规划（nudge plan）
 
-默认视点的 `DetectPose6dTarget` 以 `plan_nudge="true"` 发送 goal。服务端在返回 `no_candidate` 时同时规划一条推拨路径，写入 `nudge_*` 黑板端口，并把 `nudge_available` 置 `true`。叶子内部记住本次的推拨方向，下次同一节点的 goal 自动传入 `previous_nudge_direction`，确保每次推到不同方向。
+默认视点的 `DetectPose6dTarget` 以 `plan_nudge="true"` 发送 goal。服务端在返回 `no_candidate` 时同时规划一条推拨路径，写入 `nudge_*` 黑板端口，并把 `nudge_available` 置 `true`。`NudgePile` 推完后置 `nudge_executed=true`，叶子据此把这次推过的方向作为下一个 goal 的 `previous_nudge_direction`，确保下次推到不同方向；没推过的计划不影响下次的方向。
 
 **推拨目标优先级**（`config/ros/pose6d_perception.yaml` `nudge:` 节）：
 
 1. 在 25 mm 内靠近某个失败位置的检测实例
 2. 被其他物体压住的实例
-3. 密度最大的簇（40 mm 内邻居最多）的中心
+3. 其余实例按 `cluster_radius_m`（40 mm）内的邻居数从多到少排列（邻居最多的实例最先）
 
 **推拨方向**：朝带面最空旷的区域，不重复上次的方向（最小夹角 `min_turn_deg: 45.0°`）。
 
-**推拨运动**：夹爪全闭（`opening_m=0.001`，宽面朝前）；起点在目标后方 30 mm、上方 150 mm；下到指尖离带面 15 mm；直推 60 mm；直线回原高度。整条路径经完整 IK 求解和臂间距检查（`motion_plan`）及工作区盒边界收缩 20 mm（`nudge.margin_m`）。
+**推拨运动**：夹爪全闭（`opening_m=0.001`，宽面朝前，要求 `gripper.closing_axis: y`，否则配置加载时拒绝）；从起点上方 150 mm 下到指尖离带面 15 mm；直推 60 mm；直线回原高度。整条路径经完整 IK 求解和臂间距检查（`motion_plan`）及工作区盒边界收缩 20 mm（`nudge.margin_m`）。
 
-相关配置键均在 `config/ros/pose6d_perception.yaml` 的 `nudge:` 节：`behind_m`、`push_m`、`above_m`、`tip_clearance_m`、`cluster_radius_m`、`margin_m`、`directions`、`min_turn_deg`、`probe_m`、`max_plans`。
+**起点离开目标**：起点在目标中心后方（沿推拨方向的反方向）的距离按目标和方向逐个计算 = 目标自身分割点云在该方向后方伸出的最远距离 + 闭合夹爪沿推拨方向厚度的一半（闭合间隙 1 mm 加一根手指厚 `gripper.finger_thickness_m`，即 12.5 mm）+ `start_margin_m`（5 mm）。40 mm 的插头约为 20 + 12.5 + 5 ≈ 38 mm。`push_m`（60 mm）从这个起点算起，夹爪走 `start_margin_m` 后碰到目标，把它推动约 55 mm。（此前固定 30 mm，手指常落在目标自身边沿或后面的邻居上；旧键 `behind_m` 现在加载时拒绝。）
+
+**落点检查**：在起点处，闭合夹爪的落地范围为 指垫宽（`GripperModel.pad_width_m`，23 mm）× 闭合厚度（25 mm）。以下任一情况跳过这个方向（不计入 `max_plans`）：其他检测实例的任一点落在该范围外扩 `start_margin_m` 之内；或任一深度点（近于 `grasp_collision.self_view_max_depth_m` 的像素除外）落在该范围内，且高出带面 `tip_clearance_m` 到 `tip_clearance_m + above_m` 之间（即指尖从上方下降到推拨高度经过的柱体）——没被分割出来的物体也会挡住。在 5 个 SJD 乱堆识别记录（r、l，2026-12-11）上，每个场景仍有 6–13 个方向通过。
+
+**带面平面**：用整帧（去掉所有实例掩码及其邻域、近于 `self_view_max_depth_m` 的像素）拟合一个平面；与竖直方向夹角超过 5° 时不推拨（在离目标约 10 cm 处 5° 约等于 9 mm，与实测高度误差相当；r 的一个记录为 5.2°，该场景不推拨）；对每个目标还要用与管线相同的 `supports()` 检查这个平面确实在目标下方（目标掩码中位高度在平面上方 −10–80 mm），否则换下一个目标。指尖高度取闭合夹爪在推拨起点和终点覆盖范围内带面的最高点。
+
+相关配置键均在 `config/ros/pose6d_perception.yaml` 的 `nudge:` 节：`start_margin_m`、`push_m`、`above_m`、`tip_clearance_m`、`cluster_radius_m`、`margin_m`、`directions`、`min_turn_deg`、`probe_m`、`max_plans`。
 
 ### 升级链流程
 
@@ -353,10 +360,11 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 每个视点被 `CheckBool key="policy_fault" expected="false"` 守护：一旦发生硬失败（见下文），后续视点和轮次全部跳过。
 
-**3 轮都未找到抓取**：回到采集位，然后：
+**3 轮都未找到抓取**（`nothing_to_pick`）：先判定结束原因并置位 `policy_fault`，再回采集位（推拨失败后不回），所以回采集位的 MoveJ 失败也不会让 `RetryUnlessFault` 重新开始搜索：
 
-- 若 3 个视点均未见到任何物体（`seen_default=false`、`seen_left=false`、`seen_right=false`）且没有硬失败：`belt_empty=true`，树以 **SUCCESS** 结束（传送带为空）。
-- 否则（物体可见但没有可抓候选，或上一轮推拨失败后 `policy_fault` 已置位）：`belt_empty=false`，树以 **FAILURE** 结束（`no_graspable_object`）。
+- **`belt_empty`**（**SUCCESS**）：最后一轮 3 个视点都实际跑了识别且都没见到物体（`seen_default`、`seen_left`、`seen_right` 都为 `false`），没有硬失败，并且已回到采集位。`seen_*` 每轮开始置 `true`，只有真正运行的识别（开始时写 `objects_seen=false`）才能把它清掉；视点 MoveJ 失败的视点算"见到了物体"，不会误报空带。
+- **`no_graspable_object`**（FAILURE）：见到了物体但所有轮次都没有可抓候选，已回到采集位。
+- **`stopped_on_fault`**（FAILURE）：搜索中发生了硬失败（识别硬错误，或推拨运动失败——此时臂停在原处，不回采集位）。回采集位的 MoveJ 本身失败时撤销 `belt_empty`，同样以 FAILURE 结束（节点名 `capture_move_failed`），因为臂不在采集位。
 
 **最大检测次数**：3 轮 × 3 视点 = 9 次。每次拾取尝试最多 2 次推拨（第 2、3 轮各一次），`nudge_available` 在每次尝试开始时重置。
 
@@ -365,7 +373,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 以下情况立即停止（`policy_fault=true`），后续视点和重试均跳过：
 
 - `DetectPose6dTarget` 返回硬失败：服务不可用、超时、视觉 / 标定 / 工具 / IK 错误。
-- `NudgePile` 中任一运动节点失败（臂通常已被控制器隔离）。推拨失败时 `nudge_failed=true`，`nothing_to_pick` 跳过回采集位的 MoveJ——臂停在推拨中途，须人工确认后再运行。
+- `NudgePile` 中任一运动节点失败（臂通常已被控制器隔离）。推拨失败时 `nudge_failed=true`，`nothing_to_pick` 跳过回采集位的 MoveJ，以 `stopped_on_fault` 结束——臂停在推拨中途，须人工确认后再运行。
 
 `no_object` 和 `no_candidate` 是正常的"扫了一圈没找到"，不设此位。
 

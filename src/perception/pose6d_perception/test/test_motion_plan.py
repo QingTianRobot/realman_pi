@@ -89,3 +89,27 @@ def test_a_tilted_approach_with_changing_orientation_is_refused():
     grasp = from_pose(GRASP_XYZ, [1, 0, 0, 0])
     plan, reason, _ = planner(ChainIk()).plan(prepare, grasp, CHAIN[0])
     assert plan is None and reason == "APPROACH_NOT_LINEAR"
+
+
+def test_plan_waypoints_chains_every_segment_and_returns_to_transit():
+    ik = ChainIk()
+    prepare, grasp = poses()
+    plan, reason, _ = planner(ik).plan_waypoints([prepare, grasp, prepare])
+    assert reason is None
+    assert len(plan["waypoint_joint_degrees"]) == 3
+    assert plan["transit_position_m"][2] > prepare[2, 3]
+    assert plan["arm_clearance_m"] >= 0.0
+    # each MoveL segment is solved in approach_steps pieces, each seeded from the previous solution
+    assert len(ik.calls) >= 1 + 2 * planner(ChainIk()).config["approach_steps"]
+
+
+def test_plan_waypoints_rejects_an_unreachable_waypoint():
+    prepare, grasp = poses()
+    plan, reason, details = planner(ChainIk(unreachable_z=-0.2)).plan_waypoints([from_pose([-0.25, 0.1, 0.1], QUAT), grasp])
+    assert plan is None and reason in ("WAYPOINT_IK_UNREACHABLE", "TRANSIT_IK_UNREACHABLE")
+
+
+def test_plan_waypoints_rejects_a_branch_jump():
+    prepare, grasp = poses()
+    plan, reason, _ = planner(ChainIk(jump=True)).plan_waypoints([prepare, grasp])
+    assert plan is None and reason == "WAYPOINT_BRANCH_JUMP"

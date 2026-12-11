@@ -11,6 +11,9 @@ Execution order (all in the arm's BASE frame, tool tcpgrip):
 * clearance: ``arm_clearance.path_clearance`` over the whole joint path against the other arms.
 
 A candidate that fails any step is rejected with a reason and screening moves on to the next one.
+
+``plan_waypoints`` extends this to a multi-segment Cartesian path:
+  capture --MoveJ--> transit (above poses[0]) --MoveJ--> poses[0] --MoveL--> poses[1] --MoveL--> ... --MoveJ--> transit --MoveJ--> capture.
 """
 
 import math
@@ -102,3 +105,52 @@ class MotionPlanner:
             "checked_poses": clearance["checked_poses"],
             **details,
         }, None, {}
+
+    def plan_waypoints(self, poses_base):
+        """Checked capture -> transit -> poses_base[0] (MoveJ) -> each next pose (MoveL) -> transit -> capture.
+        (plan, None, {}) or (None, reason, details)."""
+        config = self.config
+        poses = [rigid(pose) for pose in poses_base]
+        result = self._solve(poses[0], self.start)
+        failure = self._failure(result)
+        if failure is not False:
+            reason, details = failure
+            return None, reason or "WAYPOINT_IK_UNREACHABLE", {**details, "waypoint": 0}
+        chain = [[float(v) for v in result["joint_solution_degrees"]]]
+        waypoints = [chain[0]]
+        for index in range(1, len(poses)):
+            start, end = poses[index - 1], poses[index]
+            for k in range(1, config["approach_steps"] + 1):
+                target = end.copy()
+                target[:3, 3] = start[:3, 3] + (end[:3, 3] - start[:3, 3]) * k / config["approach_steps"]
+                result = self._solve(target, chain[-1])
+                failure = self._failure(result)
+                if failure is not False:
+                    reason, details = failure
+                    return None, reason or "WAYPOINT_IK_UNREACHABLE", {**details, "waypoint": index, "step": k}
+                joints = [float(v) for v in result["joint_solution_degrees"]]
+                jump = float(np.max(np.abs(np.subtract(joints, chain[-1]))))
+                if jump > config["approach_max_joint_step_deg"]:
+                    return None, "WAYPOINT_BRANCH_JUMP", {"waypoint": index, "step": k, "joint_jump_deg": jump}
+                chain.append(joints)
+            waypoints.append(chain[-1])
+
+        transit_pose = poses[0].copy()
+        transit_pose[2, 3] += config["transit_lift_m"]
+        result = self._solve(transit_pose, chain[0])
+        failure = self._failure(result)
+        if failure is not False:
+            reason, details = failure
+            return None, reason or "TRANSIT_IK_UNREACHABLE", details
+        transit = [float(v) for v in result["joint_solution_degrees"]]
+
+        clearance = path_clearance(self.scene, [self.start, transit] + chain + [transit, self.start], config)
+        details = {"arm_clearance_m": clearance["clearance_m"], "own_part": clearance["own_part"],
+                   "obstacle": clearance["obstacle"], "segment": clearance["segment"],
+                   "at_joint_degrees": clearance["joint_degrees"]}
+        if not clearance["clearance_m"] >= config["minimum_clearance_m"]:
+            return None, "ARM_PATH_COLLISION", details
+        position, quaternion = to_pose(transit_pose)
+        return {"transit_joint_degrees": transit, "transit_position_m": [float(v) for v in position],
+                "transit_quaternion_wxyz": [float(v) for v in quaternion], "waypoint_joint_degrees": waypoints,
+                **details}, None, {}

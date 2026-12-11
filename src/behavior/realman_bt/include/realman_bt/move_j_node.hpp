@@ -5,12 +5,15 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 
 #include "bt_core/leaf_node.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
 #include "realman_bt/runtime_snapshot.hpp"
 #include "realman_msgs/action/execute_motion.hpp"
+#include "sensor_msgs/msg/joint_state.hpp"
 
 namespace realman_bt {
 
@@ -49,6 +52,12 @@ inline constexpr char kMoveJCancellationDrainSinkBlackboardKey[] =
     "__realman_bt_movej_cancellation_drain_sink__";
 
 // MoveJ to six joint angles. MoveLNode (move_l_node.hpp) reuses all of this and only builds a different goal.
+//
+// Joint-current guard (both nodes): with current_limits_ma set, the node watches /<arm>/joint_currents (mA,
+// JointState.effort) while its goal runs; when any joint stays above its limit (absolute value) for
+// current_sustain_sec, it cancels the goal the way a timeout does and fails with an "overcurrent" reason, so the
+// tree can back off (e.g. the arm pressing on its base or a neighbour). Every live motion also logs each joint's
+// peak absolute current, the data the limits are set from.
 class MoveJNode : public bt_core::ActionNode {
  public:
   using bt_core::ActionNode::ActionNode;
@@ -57,6 +66,9 @@ class MoveJNode : public bt_core::ActionNode {
   using GoalHandle = Client::GoalHandle;
 
   static bt_core::PortsList providedPorts();
+
+  // "a,b,c,d,e,f" -> six positive limits in mA; "" -> nullopt (guard off). Throws std::invalid_argument otherwise.
+  static std::optional<std::array<double, 6>> parseCurrentLimits(const std::string& text);
 
   bt_core::NodeStatus tick() override;
   void onHalted() override;
@@ -82,6 +94,10 @@ class MoveJNode : public bt_core::ActionNode {
   };
 
   bool initialize();
+  void startCurrentGuard();
+  void onJointCurrents(const sensor_msgs::msg::JointState& message);
+  bool currentGuardTripped();
+  std::string peakCurrentsText();
   bool handoffPendingGoalResponse();
   bool handoffInFlightGoal();
   bool hasInFlightGoal() const;
@@ -106,6 +122,17 @@ class MoveJNode : public bt_core::ActionNode {
   bool wait_server_recorded_{false};
   bool cancel_requested_{false};
   TimeoutState timeout_state_{TimeoutState::kActive};
+
+  // Joint-current guard and peak log; the subscription callback runs on the executor thread.
+  std::optional<std::array<double, 6>> current_limits_ma_;
+  double current_sustain_sec_{0.2};
+  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr current_subscription_;
+  std::mutex current_mutex_;
+  bool current_watching_{false};
+  bool have_currents_{false};
+  std::array<double, 6> peak_ma_{};
+  std::optional<std::chrono::steady_clock::time_point> over_since_;
+  std::string trip_reason_;
 };
 
 }  // namespace realman_bt

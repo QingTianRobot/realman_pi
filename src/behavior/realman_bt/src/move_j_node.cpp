@@ -1,5 +1,6 @@
 #include "realman_bt/move_j_node.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cmath>
 #include <sstream>
@@ -125,7 +126,36 @@ bt_core::PortsList MoveJNode::providedPorts() {
       bt_core::InputPort<std::string>("joint_degrees", "0,0,0,0,0,0", "Six joint angles in degrees"),
       bt_core::InputPort<int>("velocity_percent", "10", "MoveJ velocity ratio [1, 100]"),
       bt_core::InputPort<int>("blend_radius_percent", "0", "Blend radius ratio [0, 100]"),
+      bt_core::InputPort<std::string>("current_limits_ma", "",
+                                      "Six joint-current limits in mA (absolute); empty = no current guard"),
+      bt_core::InputPort<double>("current_sustain_sec", "0.2",
+                                 "How long a joint must stay above its limit before the motion is stopped"),
       bt_core::InputPort<double>("timeout_sec", "30", "Action timeout in seconds"));
+}
+
+std::optional<std::array<double, 6>> MoveJNode::parseCurrentLimits(const std::string& text) {
+  if (text.empty()) return std::nullopt;
+  std::array<double, 6> limits{};
+  std::stringstream stream(text);
+  std::string item;
+  size_t index = 0;
+  while (std::getline(stream, item, ',')) {
+    if (index >= limits.size() || item.empty()) {
+      throw std::invalid_argument("current_limits_ma must contain exactly six values");
+    }
+    size_t used = 0;
+    try {
+      limits[index] = std::stod(item, &used);
+    } catch (const std::exception&) {
+      throw std::invalid_argument("current_limits_ma must contain numbers");
+    }
+    if (used != item.size() || !std::isfinite(limits[index]) || limits[index] <= 0.0) {
+      throw std::invalid_argument("current_limits_ma must contain positive finite values");
+    }
+    ++index;
+  }
+  if (index != limits.size()) throw std::invalid_argument("current_limits_ma must contain exactly six values");
+  return limits;
 }
 
 bool MoveJNode::readGoal(Action::Goal* goal) {
@@ -171,6 +201,11 @@ bool MoveJNode::initialize() {
   if (initialized_) return true;
   ros_node_ = getNode(blackboard());
   if (!readGoal(&goal_)) return false;
+  current_limits_ma_ = parseCurrentLimits(getInput<std::string>("current_limits_ma").value_or(""));
+  current_sustain_sec_ = getInput<double>("current_sustain_sec").value_or(0.2);
+  if (!std::isfinite(current_sustain_sec_) || current_sustain_sec_ < 0.0) {
+    throw std::invalid_argument("current_sustain_sec must not be negative");
+  }
   dry_run_ = getInput<bool>("dry_run").value_or(true);
   initialized_ = true;
   started_at_ = std::chrono::steady_clock::now();
@@ -179,7 +214,71 @@ bool MoveJNode::initialize() {
       ros_node_->get_node_base_interface(), ros_node_->get_node_graph_interface(),
       ros_node_->get_node_logging_interface(), ros_node_->get_node_waitables_interface(),
       action_name_);
+  startCurrentGuard();
   return true;
+}
+
+void MoveJNode::startCurrentGuard() {
+  // action_name_ is "/<arm>/execute_motion"; the driver publishes "/<arm>/joint_currents".
+  const auto slash = action_name_.rfind('/');
+  const std::string topic = action_name_.substr(0, slash) + "/joint_currents";
+  {
+    std::lock_guard<std::mutex> lock(current_mutex_);
+    current_watching_ = false;
+    have_currents_ = false;
+    peak_ma_ = {};
+    over_since_.reset();
+    trip_reason_.clear();
+  }
+  current_subscription_ = ros_node_->create_subscription<sensor_msgs::msg::JointState>(
+      topic, rclcpp::SensorDataQoS(),
+      [this](sensor_msgs::msg::JointState::ConstSharedPtr message) { onJointCurrents(*message); });
+}
+
+void MoveJNode::onJointCurrents(const sensor_msgs::msg::JointState& message) {
+  if (message.effort.size() < 6) return;
+  std::lock_guard<std::mutex> lock(current_mutex_);
+  if (!current_watching_) return;   // only while this node's goal is out
+  have_currents_ = true;
+  bool over = false;
+  std::string worst;
+  for (size_t joint = 0; joint < 6; ++joint) {
+    const double magnitude = std::abs(message.effort[joint]);
+    peak_ma_[joint] = std::max(peak_ma_[joint], magnitude);
+    if (current_limits_ma_ && magnitude > (*current_limits_ma_)[joint] && !over) {
+      over = true;
+      std::ostringstream text;
+      text << "J" << joint + 1 << " " << std::lround(magnitude) << " mA > " << std::lround((*current_limits_ma_)[joint])
+           << " mA";
+      worst = text.str();
+    }
+  }
+  const auto now = std::chrono::steady_clock::now();
+  if (!over) {
+    over_since_.reset();
+    return;
+  }
+  if (!over_since_) over_since_ = now;
+  if (trip_reason_.empty() &&
+      std::chrono::duration<double>(now - *over_since_).count() >= current_sustain_sec_) {
+    std::ostringstream text;
+    text << label_ << " stopped on overcurrent: " << worst << " for " << current_sustain_sec_ << " s";
+    trip_reason_ = text.str();
+  }
+}
+
+bool MoveJNode::currentGuardTripped() {
+  std::lock_guard<std::mutex> lock(current_mutex_);
+  return !trip_reason_.empty();
+}
+
+std::string MoveJNode::peakCurrentsText() {
+  std::lock_guard<std::mutex> lock(current_mutex_);
+  if (!have_currents_) return "no joint currents received";
+  std::ostringstream text;
+  text << "peak |current| mA";
+  for (size_t joint = 0; joint < 6; ++joint) text << (joint ? "," : " ") << std::lround(peak_ma_[joint]);
+  return text.str();
 }
 
 void MoveJNode::recordActionEvent(const std::string& phase,
@@ -281,6 +380,10 @@ bt_core::NodeStatus MoveJNode::tick() {
       return bt_core::NodeStatus::FAILURE;
     }
     recordActionEvent("goal_accepted", label_ + " goal accepted");
+    {
+      std::lock_guard<std::mutex> lock(current_mutex_);
+      current_watching_ = true;
+    }
     try {
       result_future_ = client_->async_get_result(goal_handle_);
     } catch (const std::exception& error) {
@@ -313,6 +416,13 @@ bt_core::NodeStatus MoveJNode::tick() {
                    name().c_str(), label_.c_str(), failureReason().c_str());
       return bt_core::NodeStatus::FAILURE;
     }
+    {
+      std::lock_guard<std::mutex> lock(current_mutex_);
+      current_watching_ = false;
+    }
+    const std::string peaks = peakCurrentsText();
+    recordActionEvent("currents", peaks);
+    RCLCPP_INFO(ros_node_->get_logger(), "[%s] %s %s", name().c_str(), label_.c_str(), peaks.c_str());
     const std::string result_detail =
         (wrapped.result && !wrapped.result->message.empty())
             ? wrapped.result->message
@@ -340,6 +450,18 @@ bt_core::NodeStatus MoveJNode::tick() {
     RCLCPP_ERROR(ros_node_->get_logger(), "[%s] %s failed: %s", name().c_str(), label_.c_str(),
                  failureReason().c_str());
     return bt_core::NodeStatus::FAILURE;
+  }
+
+  if (timeout_state_ == TimeoutState::kActive && goal_handle_ && currentGuardTripped()) {
+    {
+      std::lock_guard<std::mutex> lock(current_mutex_);
+      setFailureReason(trip_reason_);
+    }
+    recordActionEvent("overcurrent", failureReason(), "ERROR");
+    RCLCPP_ERROR(ros_node_->get_logger(), "[%s] %s", name().c_str(), failureReason().c_str());
+    timeout_state_ = TimeoutState::kCancellationRetry;
+    requestCancel("cancel requested after overcurrent");
+    return bt_core::NodeStatus::RUNNING;
   }
 
   if (deadline_expired && timeout_state_ == TimeoutState::kActive) {
@@ -397,6 +519,11 @@ bt_core::NodeStatus MoveJNode::tick() {
 }
 
 void MoveJNode::reset() {
+  current_subscription_.reset();
+  {
+    std::lock_guard<std::mutex> lock(current_mutex_);
+    current_watching_ = false;
+  }
   goal_future_ = {};
   result_future_ = {};
   goal_handle_.reset();

@@ -58,7 +58,7 @@ target_include_directories(move_j_nodes PUBLIC
 target_compile_features(move_j_nodes PUBLIC cxx_std_17)
 target_link_libraries(move_j_nodes input_mode runtime_snapshot bt::core)
 ament_target_dependencies(move_j_nodes
-  geometry_msgs rclcpp rclcpp_action realman_msgs)
+  geometry_msgs rclcpp rclcpp_action realman_msgs sensor_msgs)
 
 add_library(perception_nodes src/detect_pose6d_target_node.cpp)
 target_include_directories(perception_nodes PUBLIC
@@ -66,7 +66,7 @@ target_include_directories(perception_nodes PUBLIC
   $<INSTALL_INTERFACE:include>)
 target_compile_features(perception_nodes PUBLIC cxx_std_17)
 target_link_libraries(perception_nodes runtime_snapshot policy_task_core bt::core)
-ament_target_dependencies(perception_nodes rclcpp rclcpp_action realman_msgs)
+ament_target_dependencies(perception_nodes rclcpp rclcpp_action realman_msgs sensor_msgs)
 
 add_library(policy_task_nodes
   src/gripper_ready_node.cpp
@@ -90,7 +90,7 @@ target_include_directories(gripper_width_nodes PUBLIC
 target_compile_features(gripper_width_nodes PUBLIC cxx_std_17)
 target_link_libraries(gripper_width_nodes policy_task_core runtime_snapshot bt::core)
 ament_target_dependencies(gripper_width_nodes
-  rclcpp rclcpp_action realman_msgs std_msgs std_srvs gripper_ros2_msgs)
+  rclcpp rclcpp_action realman_msgs std_msgs std_srvs gripper_ros2_msgs sensor_msgs)
 
 add_library(motion_monitor_nodes src/motion_dwell_monitor_node.cpp)
 target_include_directories(motion_monitor_nodes PUBLIC
@@ -110,7 +110,7 @@ target_compile_features(prepare_keyboard_work_node PUBLIC cxx_std_17)
 target_link_libraries(prepare_keyboard_work_node
   input_mode move_j_nodes runtime_snapshot bt::core)
 ament_target_dependencies(prepare_keyboard_work_node
-  rclcpp realman_msgs)
+  rclcpp realman_msgs sensor_msgs)
 
 install(TARGETS input_mode runtime_snapshot input_mode_nodes
   EXPORT export_${PROJECT_NAME})
@@ -223,12 +223,12 @@ if(BUILD_TESTING)
 
   add_executable(test_three_arm_move_j_node test/test_three_arm_move_j_node.cpp)
   target_link_libraries(test_three_arm_move_j_node move_j_nodes)
-  ament_target_dependencies(test_three_arm_move_j_node rclcpp rclcpp_action realman_msgs)
+  ament_target_dependencies(test_three_arm_move_j_node rclcpp rclcpp_action realman_msgs sensor_msgs)
   add_test(NAME test_three_arm_move_j_node COMMAND test_three_arm_move_j_node)
 
   add_executable(test_rotate_joint_node test/test_rotate_joint_node.cpp)
   target_link_libraries(test_rotate_joint_node move_j_nodes)
-  ament_target_dependencies(test_rotate_joint_node rclcpp rclcpp_action realman_msgs)
+  ament_target_dependencies(test_rotate_joint_node rclcpp rclcpp_action realman_msgs sensor_msgs)
   add_test(NAME test_rotate_joint_node COMMAND test_rotate_joint_node)
   set_tests_properties(test_rotate_joint_node PROPERTIES
     TIMEOUT 60 ENVIRONMENT "ROS_DOMAIN_ID=222;ROS_LOCALHOST_ONLY=1")
@@ -246,7 +246,7 @@ if(BUILD_TESTING)
     test/test_cartesian_velocity_for_duration_node.cpp)
   target_link_libraries(test_cartesian_velocity_for_duration_node move_j_nodes)
   ament_target_dependencies(test_cartesian_velocity_for_duration_node
-    rclcpp rclcpp_action realman_msgs geometry_msgs)
+    rclcpp rclcpp_action realman_msgs geometry_msgs sensor_msgs)
   add_test(NAME test_cartesian_velocity_for_duration_node
     COMMAND test_cartesian_velocity_for_duration_node)
 
@@ -255,7 +255,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_prepare_keyboard_work_node
     prepare_keyboard_work_node)
   ament_target_dependencies(test_prepare_keyboard_work_node
-    rclcpp realman_msgs)
+    rclcpp realman_msgs sensor_msgs)
   add_test(NAME test_prepare_keyboard_work_node
     COMMAND test_prepare_keyboard_work_node)
 
@@ -289,7 +289,7 @@ if(BUILD_TESTING)
   target_include_directories(test_gripper_ready_node PRIVATE
     "${BT_VENDOR_ROOT}" "${BT_VENDOR_ROOT}/bt_nodes")
   target_link_libraries(test_gripper_ready_node policy_task_nodes)
-  ament_target_dependencies(test_gripper_ready_node rclcpp std_msgs std_srvs)
+  ament_target_dependencies(test_gripper_ready_node rclcpp std_msgs std_srvs sensor_msgs)
   add_test(NAME test_gripper_ready_node COMMAND test_gripper_ready_node)
   set_tests_properties(test_gripper_ready_node PROPERTIES
     TIMEOUT 60 ENVIRONMENT "ROS_DOMAIN_ID=218;ROS_LOCALHOST_ONLY=1")
@@ -297,14 +297,14 @@ if(BUILD_TESTING)
   add_executable(test_gripper_width_nodes test/test_gripper_width_nodes.cpp)
   target_link_libraries(test_gripper_width_nodes gripper_width_nodes)
   ament_target_dependencies(test_gripper_width_nodes
-    rclcpp rclcpp_action realman_msgs std_msgs std_srvs gripper_ros2_msgs)
+    rclcpp rclcpp_action realman_msgs std_msgs std_srvs gripper_ros2_msgs sensor_msgs)
   add_test(NAME test_gripper_width_nodes COMMAND test_gripper_width_nodes)
   set_tests_properties(test_gripper_width_nodes PROPERTIES
     TIMEOUT 60 ENVIRONMENT "ROS_DOMAIN_ID=231;ROS_LOCALHOST_ONLY=1")
 
   add_executable(test_move_l_node test/test_move_l_node.cpp)
   target_link_libraries(test_move_l_node move_j_nodes)
-  ament_target_dependencies(test_move_l_node rclcpp rclcpp_action realman_msgs)
+  ament_target_dependencies(test_move_l_node rclcpp rclcpp_action realman_msgs sensor_msgs)
   add_test(NAME test_move_l_node COMMAND test_move_l_node)
   set_tests_properties(test_move_l_node PROPERTIES
     TIMEOUT 60 ENVIRONMENT "ROS_DOMAIN_ID=232;ROS_LOCALHOST_ONLY=1")
@@ -313,7 +313,7 @@ if(BUILD_TESTING)
   target_include_directories(test_while_grasp_held_node PRIVATE
     "${BT_VENDOR_ROOT}" "${BT_VENDOR_ROOT}/bt_nodes")
   target_link_libraries(test_while_grasp_held_node policy_task_nodes)
-  ament_target_dependencies(test_while_grasp_held_node rclcpp std_msgs realman_recording_msgs)
+  ament_target_dependencies(test_while_grasp_held_node rclcpp std_msgs realman_recording_msgs sensor_msgs)
   add_test(NAME test_while_grasp_held_node COMMAND test_while_grasp_held_node)
   set_tests_properties(test_while_grasp_held_node PROPERTIES
     TIMEOUT 60 ENVIRONMENT "ROS_DOMAIN_ID=224;ROS_LOCALHOST_ONLY=1")
@@ -332,7 +332,7 @@ if(BUILD_TESTING)
   target_link_libraries(test_policy_task_params policy_task_nodes)
   target_compile_definitions(test_policy_task_params PRIVATE
     POLICY_TASK_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/../../../config/ros/policy_task.yaml")
-  ament_target_dependencies(test_policy_task_params rclcpp)
+  ament_target_dependencies(test_policy_task_params rclcpp sensor_msgs)
   add_test(NAME test_policy_task_params COMMAND test_policy_task_params)
   set_tests_properties(test_policy_task_params PROPERTIES
     TIMEOUT 60 ENVIRONMENT "ROS_DOMAIN_ID=220;ROS_LOCALHOST_ONLY=1")
@@ -377,7 +377,7 @@ if(BUILD_TESTING)
   target_include_directories(test_detect_pose6d_target_node PRIVATE
     "${BT_VENDOR_ROOT}" "${BT_VENDOR_ROOT}/bt_nodes")
   target_link_libraries(test_detect_pose6d_target_node perception_nodes move_j_nodes)
-  ament_target_dependencies(test_detect_pose6d_target_node rclcpp rclcpp_action realman_msgs)
+  ament_target_dependencies(test_detect_pose6d_target_node rclcpp rclcpp_action realman_msgs sensor_msgs)
   add_test(NAME test_detect_pose6d_target_node COMMAND test_detect_pose6d_target_node)
   set_tests_properties(test_detect_pose6d_target_node PROPERTIES
     TIMEOUT 60 ENVIRONMENT "ROS_DOMAIN_ID=224;ROS_LOCALHOST_ONLY=1")

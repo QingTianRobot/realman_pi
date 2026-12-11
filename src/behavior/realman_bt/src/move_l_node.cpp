@@ -36,6 +36,10 @@ bt_core::PortsList MoveLNode::providedPorts() {
                                       "Work frame the pose is in; cell is the identity frame on every arm"),
       bt_core::InputPort<double>("offset_z_m", "0", "Added to the pose's z before the move, metres (e.g. 0.003 to set an object down)"),
       bt_core::InputPort<int>("velocity_percent", "10", "MoveL velocity ratio [1, 100]"),
+      bt_core::InputPort<std::string>("current_limits_ma", "",
+                                      "Six joint-current limits in mA (absolute); empty = no current guard"),
+      bt_core::InputPort<double>("current_sustain_sec", "0.2",
+                                 "How long a joint must stay above its limit before the motion is stopped"),
       bt_core::InputPort<double>("timeout_sec", "30", "Action timeout in seconds"));
 }
 

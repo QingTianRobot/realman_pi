@@ -166,7 +166,11 @@ gripper:
   max_opening_m: 0.090                 # widest jaw gap
   finger_depth_m: 0.040                # how far the pads reach below the contact surface
   finger_thickness_m: 0.012
-  clearance_m: 0.005                   # per side, added to the object width before comparing
+  # per side, added to the object width before comparing; the jaws open to width + 2 x this before the descent.
+  # 10 mm since 2026-12-11: at 5 mm the fingertips touched the plug on the way down (calibration, depth and arm
+  # error ~8 mm), pushed it off centre and the soft pads closed on it off-true. A replay of 39 recorded SJD r scenes
+  # (394 posed plugs) kept 46 plugs with a grasp (65 at 5 mm); 29 of 39 scenes still have one (32 at 5 mm).
+  clearance_m: 0.010
   closing_axis: y                      # TCP axis the jaws close along: x or y
   # Parts behind the flange in the TCP frame (tcpgrip: 0.212 m in front of the flange on l, 0.231 m on r, 0.25 m on m). Conservative
   # estimate covering RM65 link 6 and the wrist camera bracket on either side; re-measure on the robot.

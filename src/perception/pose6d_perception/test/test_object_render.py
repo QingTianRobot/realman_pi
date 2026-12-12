@@ -23,12 +23,14 @@ def test_config_defaults_and_validation():
     assert CONFIG["self_view_max_depth_m"] == 0.0             # off unless a camera sees the robot itself
     assert CONFIG["self_edge_px"] == 0 and CONFIG["self_edge_min_height_m"] == .008
     assert CONFIG["observed_tip_length_m"] == 0.0 and CONFIG["support_clearance_m"] == 0.0
+    assert CONFIG["self_edge_max_rise_m"] == 0.0              # off unless configured
     assert validate_clutter_config({"self_view_max_depth_m": .25})["self_view_max_depth_m"] == .25
     for key, bad in (("self_mask_dilation_px", 0), ("cover_minimum_pixels", 1.5), ("self_tolerance_m", -1),
                      ("cover_tolerance_m", float("nan")), ("near_plane_m", 0),
                      ("self_view_max_depth_m", -.1), ("self_view_max_depth_m", float("inf")),
                      ("self_edge_px", -1), ("self_edge_px", 2.5), ("self_edge_min_height_m", 0),
-                     ("observed_tip_length_m", -.01), ("support_clearance_m", float("nan"))):
+                     ("observed_tip_length_m", -.01), ("support_clearance_m", float("nan")),
+                     ("self_edge_max_rise_m", -.001)):
         with pytest.raises(ValueError, match=f"grasp_collision.{key}"):
             validate_clutter_config({key: bad})
 
@@ -82,6 +84,29 @@ def test_the_targets_smeared_edge_is_its_own_but_not_the_belt_or_a_neighbour(tmp
     depth2 = np.where(smeared_neighbour, np.float32(.495), depth)                    # within the target's band
     own2 = self_pixels(depth2, rendered, target, config, K=K, support_plane=belt, others=smeared_neighbour)
     assert not own2[smeared_neighbour].any()
+
+
+def test_an_undetected_neighbour_taller_than_the_target_is_not_its_smeared_edge(tmp_path):
+    # SJD run 14 (2026-12-12): a neighbour no detector found stood 2-17 mm above the target, 2-15 px outside it,
+    # and the edge band took it for the target's smear, so the outer finger's path read clear.
+    neighbour = object_box(pose((.015, 0, .494)), (.006, .04, .036))   # 2 mm gap on +x, 6 mm above the target
+    depth, labels = render([object_box(pose((0, 0, .5)), TARGET), neighbour], floor_m=.53)
+    rendered = render_depth(dense_samples(box_model(tmp_path)), pose((0, 0, .5)), K, SHAPE)
+    belt = {"normal": [0.0, 0.0, -1.0], "offset": .53}
+    target, undetected = labels == 0, labels == 1
+    assert undetected.sum() > 100
+    sjd = {"self_edge_px": 12, "self_tolerance_m": .012}                 # the SJD values
+    old = self_pixels(depth, rendered, target, validate_clutter_config(sjd), K=K, support_plane=belt)
+    assert old[undetected & (depth < .497)].mean() > .5  # the band alone takes most of its top for the target's own
+    config = validate_clutter_config({**sjd, "self_edge_max_rise_m": .003})
+    own = self_pixels(depth, rendered, target, config, K=K, support_plane=belt)
+    top = undetected & (depth < .497)                    # its top face; its side wall below that reads like a smear
+    assert top.sum() > 100 and not own[top].any()
+    import cv2
+    ring = (cv2.dilate(target.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0) & ~target & (labels == -1)
+    smeared = np.where(ring, np.float32(.502), depth)  # a smear 2 mm below the target's top stays its own
+    own = self_pixels(smeared, rendered, target, config, K=K, support_plane=belt)
+    assert own[ring & ~np.isfinite(rendered)].mean() > .95
 
 
 def test_a_bar_lying_across_the_target_covers_it(tmp_path):

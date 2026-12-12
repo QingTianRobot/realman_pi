@@ -18,6 +18,7 @@ from pose6d_grasp_tables.posemarker.io import load_obj
 DEFAULTS = {"self_mask_dilation_px": 5, "self_tolerance_m": 0.004, "cover_tolerance_m": 0.006,
             "cover_minimum_pixels": 30, "near_plane_m": 0.05,
             "self_view_max_depth_m": 0.0, "self_edge_px": 0, "self_edge_min_height_m": 0.008,
+            "self_edge_max_rise_m": 0.0,
             "observed_tip_length_m": 0.0, "support_clearance_m": 0.0}
 _SAMPLES: dict = {}
 
@@ -33,7 +34,7 @@ def validate_clutter_config(section) -> dict:
         if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
             raise ValueError(f"grasp_collision.{key} must be a positive finite number")
         values[key] = float(value)
-    for key in ("self_view_max_depth_m", "observed_tip_length_m", "support_clearance_m"):
+    for key in ("self_view_max_depth_m", "observed_tip_length_m", "support_clearance_m", "self_edge_max_rise_m"):
         value = values[key]
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             raise ValueError(f"grasp_collision.{key} must be a finite number >= 0 (0 = off)")
@@ -86,7 +87,11 @@ def self_pixels(depth_m, rendered, mask, config, *, K=None, support_plane=None, 
     (or its mask) count too when they are no nearer than the target's rendered top (- self_tolerance_m) and at
     least ``self_edge_min_height_m`` above the support: the depth camera smears an object's height a few pixels
     outward, so the belt right beside the target reads as tall as the target. ``others`` (the other detected
-    instances' masks) are never the target's own."""
+    instances' masks) are never the target's own. With ``self_edge_max_rise_m`` > 0, a band pixel must also be
+    no more than that nearer the camera than the nearest measured pixel of the target's mask within
+    ``self_edge_px``: a smear lies between the target's surface and the belt, never above it, while an
+    undetected neighbour standing as tall as the target or taller does (2026-12-12 SJD run 14: such a neighbour
+    filled the outer finger's path of a 9 mm base grasp and was taken for the target's edge)."""
     import cv2
 
     size = 2 * int(config["self_mask_dilation_px"]) + 1
@@ -100,6 +105,12 @@ def self_pixels(depth_m, rendered, mask, config, *, K=None, support_plane=None, 
         size = 2 * edge + 1
         band = (cv2.dilate((drawn | np.asarray(mask, bool)).astype(np.uint8), np.ones((size, size), np.uint8)) > 0)
         band &= ~drawn & valid & (depth >= float(rendered[drawn].min()) - config["self_tolerance_m"])
+        rise = float(config.get("self_edge_max_rise_m", 0.0))
+        if rise > 0:
+            measured = np.where(np.asarray(mask, bool) & valid, depth, np.inf).astype(np.float32)
+            nearest = cv2.erode(measured, np.ones((size, size), np.uint8))
+            nearest[nearest >= np.finfo(np.float32).max] = np.inf      # cv2.erode saturates inf to FLT_MAX
+            band &= depth >= nearest - rise
         vs, us = np.nonzero(band)
         if len(vs):
             K = np.asarray(K, dtype=np.float64)

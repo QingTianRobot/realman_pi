@@ -144,6 +144,12 @@ grasp_collision:
   support_clearance_m: 0.010
   self_edge_px: 12
   self_edge_min_height_m: 0.008
+  # A smear lies between the target's surface and the belt, never above it: an edge pixel more than this nearer
+  # the camera than the target's own measured pixels within self_edge_px is something else (0 = off). Since
+  # 2026-12-12: on SJD run 14 an undetected neighbour 2-17 mm taller than a side-lying plug filled the outer
+  # finger's path of a 9 mm base grasp (t5004) and was taken for the target's edge, so the sweep read clear and
+  # the jaws closed on plug + neighbour. Replay of 32 SJD r scenes: plugs with a grasp 27 -> 26 at 3 or 6 mm.
+  self_edge_max_rise_m: 0.003
   observed_tip_length_m: 0.05
 
 # Screening profiles, tried in this order on ONE observation (no new capture); the first that yields a candidate

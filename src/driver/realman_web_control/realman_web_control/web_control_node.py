@@ -1801,6 +1801,7 @@ class WebControlNode(Node):
                 "prepare_position_m": list(result.prepare_position_m),
                 "grasp_position_m": list(result.grasp_position_m),
                 "object_width_m": float(result.object_width_m),
+                "required_opening_m": float(result.required_opening_m),
                 "candidate_count": int(result.candidate_count),
                 "instance_count": int(result.instance_count),
             },

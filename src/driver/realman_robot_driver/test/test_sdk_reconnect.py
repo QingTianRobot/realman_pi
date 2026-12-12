@@ -141,10 +141,10 @@ def test_lost_connection_recovers_after_invalid_handles_without_restart(monkeypa
     assert adapter.connected is True
     assert adapter._handle is not first_handle
     assert adapter._handle.id == 2
-    # The lost handle was released exactly once; failed id -1 handles are not
-    # handed back to the SDK.
+    # The lost handle was released exactly once, and each failed create's id -1
+    # handle was handed straight back (it still holds one of the SDK's 5 slots).
     assert sdk.calls.count(("rm_delete_robot_arm", first_handle.id)) == 1
-    assert ("rm_delete_robot_arm", -1) not in sdk.calls
+    assert sdk.calls.count(("rm_delete_robot_arm", -1)) == 5
     assert "rm_destroy" not in _names(sdk.calls)
     assert sdk.init_calls == 1
 

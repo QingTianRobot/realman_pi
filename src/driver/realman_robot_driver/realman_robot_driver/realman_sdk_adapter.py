@@ -174,9 +174,12 @@ class RealManSdkAdapter:
         """Replace this arm's handle on the kept SDK object; caller holds the lifecycle lock.
 
         The previous handle, if any, is deleted first. A failed create keeps the
-        RoboticArm object so the next retry starts from the same SDK state; an
-        invalid (id -1) handle is never registered in the SDK, so it is dropped
-        rather than handed back to rm_delete_robot_arm().
+        RoboticArm object so the next retry starts from the same SDK state. A
+        create that fails to connect still takes one of the SDK's handle slots
+        (5 per process, measured on SDK C API 1.1.6 on 2026-12-11; after that
+        every create reports "robot num is max" and returns NULL), so an id -1
+        handle is handed back to rm_delete_robot_arm() at once; without that a
+        driver that lost its controller could never reconnect after 5 retries.
         """
         with self._lock:
             robot = self._robot
@@ -200,6 +203,11 @@ class RealManSdkAdapter:
         except Exception as error:
             failure_message = str(error)
         valid = _is_valid_handle(new_handle)
+        if not valid and new_handle is not None:
+            try:
+                robot.rm_delete_robot_arm()   # free the slot the failed create took
+            except Exception:
+                pass
         with self._lock:
             self._generation += 1
             self._disconnecting = False

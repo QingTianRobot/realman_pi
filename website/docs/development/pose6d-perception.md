@@ -88,7 +88,7 @@ git update-index --skip-worktree config/ros/camera_extrinsics.yaml
 
 ### 夹爪工具坐标系 `tcpgrip`
 
-所有抓取任务默认使用 `tcpgrip`：**法兰（睿尔曼"末端位姿"所指的末端法兰中心）沿 +Z 平移 0.25 m，姿态与法兰相同**（`xyz_m: [0, 0, 0.25]`，`quaternion_wxyz: [1, 0, 0, 0]`）。它是 `l` / `m` / `r` 三条臂在 `config/ros/realman_coordinates.yaml` 中的 `default_tool`，驱动启动时把它写入并切换到控制器（对应睿尔曼 `rm_set_manual_tool_frame(rm_frame_t)` / `rm_change_tool_frame`；控制器坐标系名最多 9 个可用字符）。负载与质心是夹爪本身的物理量，不随 TCP 改变。
+所有抓取任务默认使用 `tcpgrip`：**法兰（睿尔曼"末端位姿"所指的末端法兰中心）沿 +Z 平移，姿态与法兰相同**（`quaternion_wxyz: [1, 0, 0, 0]`）。`l` 臂为 0.212 m，即夹爪指垫中心：14 mm 安装偏移加上 AG2F90-C URDF 中指垫中心的 198 mm（指垫 168–228 mm，指尖在法兰 +0.242 m）。`r` 自 2026-12-10 起为 0.231 m：实测法兰面到指尖约 260 mm（开口 24 mm），比 URDF 加安装偏移（约 241 mm）长 19 mm，所以指垫中心也后移 19 mm（`l` 还没实测，仍按 URDF）；`m` 仍是 0.25 m，这个值已经超过指尖。pose6d 把 TCP 当作指垫中心，2026-12-09 第一次真机抓取时 `l` 还是 0.25 m，夹爪在插头上方约 38 mm 处合拢，抓空。它是 `l` / `m` / `r` 三条臂在 `config/ros/realman_coordinates.yaml` 中的 `default_tool`，驱动启动时把它写入并切换到控制器（对应睿尔曼 `rm_set_manual_tool_frame(rm_frame_t)` / `rm_change_tool_frame`；控制器坐标系名最多 9 个可用字符）。负载与质心是夹爪本身的物理量，不随 TCP 改变。
 
 改动影响：`tcpgrip` 由 0.12 m 改为 0.25 m 后，所有以工具坐标系表达的运动都以新 TCP 为准——Pika 速度遥操作的旋转中心外移 13 cm、`get_current_pose` / 录制导出的末端位姿与此前数据相差 13 cm、BT 中的笛卡尔目标需按新 TCP 理解。
 
@@ -127,6 +127,8 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `arm_id` | `string` | `l` / `m` / `r`，须是 `served_profiles` 中某个 profile 的臂；节点按它选用该臂的腕部相机、关节、工具状态和 `/<arm>/solve_ik` |
 | `object_id` | `string` | 模型 ID；空字符串使用 `default_object_id` |
 | `timeout_sec` | `float64` | 整个识别流程的时限（秒） |
+| `avoid_positions_m` | `float64[]` | 基座系 x,y,z 三元组（m），原点落在任一点 `avoid_radius_m` 内的实例直接跳过（不做抓取筛选），用于避开已抓取失败的物体；空表不跳过。长度不是 3 的倍数或含非有限值时 `invalid_goal` |
+| `avoid_radius_m` | `float64` | 跳过半径（m），0 = 0.025；负数 `invalid_goal` |
 
 ### Result 字段
 
@@ -141,13 +143,19 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `t_base_object` | `float64[16]` | BASE 系行优先 4×4 变换，单位 m |
 | `prepare_position_m` | `float64[3]` | 准备位 TCP（`tcpgrip`）位置（接触点沿外法向 `prepare_distance_m`） |
 | `prepare_quaternion_wxyz` | `float64[4]` | 准备位 TCP 姿态，WXYZ 顺序 |
-| `prepare_joint_degrees` | `float64[6]` | 准备位关节角（`/solve_ik` 解，种子为采集时关节角） |
+| `prepare_joint_degrees` | `float64[6]` | 准备位关节角（`/solve_ik` 解，种子先用采集时关节角，无解或超限时再试备用种子，见 `ik`） |
 | `grasp_position_m` | `float64[3]` | 抓取位 TCP 位置（接触面以下 `grasp_depth_m`，即两指之间的抓取中心） |
 | `grasp_quaternion_wxyz` | `float64[4]` | 抓取位 TCP 姿态，WXYZ 顺序；TCP +Z 为接近方向，`gripper.closing_axis` 轴为夹爪闭合方向 |
-| `grasp_joint_degrees` | `float64[6]` | 抓取位关节角 |
+| `grasp_joint_degrees` | `float64[6]` | 抓取位关节角；`motion_checked` 时为准备位→抓取位直线上逐点种子链 IK 的终点，与准备位同一 IK 分支 |
 | `object_width_m` | `float64` | 两指之间的物体宽度（网格在指深范围内沿闭合方向的跨度）；夹爪开口须大于它 |
+| `required_opening_m` | `float64` | 下降前夹爪应张开到的间距：物体宽度加两侧 `gripper.clearance_m`（每侧 10 mm；2026-12-11 前为 5 mm，实跑时指尖下降中蹭到插头把它推偏，定位误差约 8 mm。39 个 SJD r 场景回放：有抓取的插头 65 → 46，有抓取的场景 32 → 29）。筛选只按这个开口检查了指尖与带面、邻近物体的碰撞，**不要全开**再下降（见下文「夹爪的弧形行程」） |
 | `candidate_count` | `int32` | 通过全部筛选的候选数 |
 | `instance_count` | `int32` | 有效分割实例数 |
+| `motion_checked` | `bool` | 是否已做过渡位、直线接近和机械臂间隙检查（见 [运动路径检查](#运动路径检查-motion-plan)）；为 false 时不得运动 |
+| `transit_position_m` | `float64[3]` | 过渡位 TCP：准备位沿 BASE +z 抬高 `transit_lift_m` |
+| `transit_quaternion_wxyz` | `float64[4]` | 过渡位 TCP 姿态（同准备位） |
+| `transit_joint_degrees` | `float64[6]` | 过渡位关节角（`/solve_ik`，种子为准备位解） |
+| `arm_clearance_m` | `float64` | 整条路径上本臂与其他机械臂之间的最小间隙（胶囊体表面距离，m） |
 
 ### Feedback 字段
 
@@ -182,18 +190,44 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `object_id` | in | `string` | 空 | 模型 ID；空字符串使用配置的 `default_object_id` |
 | `dry_run` | in | `bool` | `true` | 只校验端口，不发 goal；返回 SUCCESS，输出端口全写空串 |
 | `timeout_sec` | in | `double` | `60` | 整个识别的时限（秒）；超时后取消 goal |
+| `require_motion_check` | in | `bool` | `true` | 服务端返回的目标没做路径检查（`motion_checked=false`，即 `motion_plan` 关闭）时以 `motion_unchecked` 失败 |
+| `avoid_positions` | in | `string` | 空 | `x,y,z;x,y,z`（基座系 m），放进 goal 的 `avoid_positions_m`；通常接 `{failed_positions}`，由 `RememberAvoidPosition` 追加 |
+| `avoid_radius_m` | in | `double` | `0` | 跳过半径（m），0 用 pose6d 默认 25 mm |
+| `screening_profiles` | in | `string` | 空 | 逗号分隔的筛选方案名（`pose6d_perception.yaml` 中 `screening_profiles`），按顺序依次尝试；空 = 配置的默认顺序（strict、then relaxed） |
+| `plan_nudge` | in | `bool` | `false` | 仅在默认视点（`no_candidate`）：同时规划一次推拨路径（nudge_* 端口），goal 带上树最近一次实际执行的推拨方向 |
+| `nudge_executed` | in/out | `bool` | 未接 | 树在推完一次后置 `true`（`NudgePile`）；叶子在下次开始时读取并写回 `false`，只有为 `true` 时才把上次返回的方向记为"上次推拨方向"。未接时每次返回的方向都算执行过 |
+| `object_position` | out | `string` | — | 所选物体原点 `x,y,z`（基座系 m，取自 `t_base_object`） |
+| `transit_pose` | out | `string` | | 过渡位 TCP，同 `prepare_pose` 格式；未检查时为空 |
+| `transit_joint_degrees` | out | `string` | | 过渡位关节角，先 `MoveJ` 到这里；未检查时为空 |
+| `arm_clearance_m` | out | `string` | | 检查过的路径与其他臂的最小间隙（m）；未检查时为空 |
 | `prepare_pose` | out | `string` | | `x,y,z,qw,qx,qy,qz`（m，BASE 系） |
 | `prepare_joint_degrees` | out | `string` | | `a,b,c,d,e,f`（度），可直接接 `MoveJ joint_degrees` |
 | `grasp_pose` | out | `string` | | 抓取位 TCP，同 `prepare_pose` 格式 |
 | `grasp_joint_degrees` | out | `string` | | 抓取位关节角，同 `prepare_joint_degrees` 格式 |
 | `grasp_width_m` | out | `string` | | 两指之间的物体宽度（m）；夹爪需张开到大于它 |
+| `required_opening_m` | out | `string` | | 下降前夹爪张开到的间距（m）；不要全开 |
 | `reason` | out | `string` | | goal 以 SUCCEEDED 结束时为 action result 的 `reason`（如 `ok`、`no_candidate`、`tool_mismatch`、`capture_failed`）；action server 不在、超时、没有结果或 goal 未以 SUCCEEDED 结束时为 `vision_failed` |
+| `screening_profile` | out | `string` | | 实际生成结果的筛选方案名（`ok` 时为命中的方案，`no_candidate` 时为最后尝试的方案） |
+| `objects_seen` | out | `bool` | | `true` = pose6d 至少分割出一个有深度的实例（`instance_count > 0`）；dry run 时固定为 `true`；硬件故障时为 `false` |
+| `fault` | out | `bool` | | 仅在硬失败（服务不可用、超时、视觉/标定/工具/IK 错误）时置 `true`；**从不写 `false`**（do not clear）；`no_object` / `no_candidate` 不设此位 |
+| `nudge_available` | out | `bool` | | `plan_nudge=true` 且 `no_candidate` 时，服务端返回了完整的推拨路径（见下方 nudge_* 端口） |
+| `nudge_transit_joint_degrees` | out | `string` | | 推拨前移至此的过渡位关节角，`a,b,c,d,e,f`（度），MoveJ 格式 |
+| `nudge_above_joint_degrees` | out | `string` | | 推拨起点上方的关节角，MoveJ 格式 |
+| `nudge_down_pose` | out | `string` | | 推拨起点 TCP，`x,y,z,qw,qx,qy,qz`（m，基座系），MoveL 格式 |
+| `nudge_end_pose` | out | `string` | | 推拨终点 TCP，同格式 |
+| `nudge_up_pose` | out | `string` | | 推拨终点上方 TCP，同格式 |
+
+**`fault`・`objects_seen`・nudge 输出的语义：**
+`fault` 只在需要人工介入的硬错误（服务不可用、超时、视觉/标定/工具/IK 错误，以及端口配置错误）时写 `true`；叶子**从不把它写回 `false`**，所以它一旦在黑板上置位就持续存在，让 `RetryUnlessFault` 能在任意后续检测后立刻放弃重试。`no_object` / `no_candidate` 是正常的"扫了一圈没找到"，不设此位。
+`objects_seen` 在每次运行开头清为 `false`，收到结果后按 `instance_count > 0` 更新（有物体轮廓但没有可用抓取候选时为 `true`），dry run 时固定为 `true`。这让上层树区分"真空盘"（`objects_seen=false`）和"有物体但没法抓"（`objects_seen=true, nudge_available=true`）。
+`nudge_available=true` 时，`nudge_transit_joint_degrees`、`nudge_above_joint_degrees`（MoveJ 格式）和 `nudge_down_pose`、`nudge_end_pose`、`nudge_up_pose`（MoveL 格式 `x,y,z,qw,qx,qy,qz`）已经过完整 IK 和臂间距检查，可直接接到 `NudgePile` 子树。叶子只把树真正推过的方向作为 `previous_nudge_direction` 发给服务端：返回的方向先记为"待定"，下次开始时 `nudge_executed=true`（`NudgePile` 推完后置位）才转为"上次推拨方向"，否则丢弃（例如别的视点已经找到目标，或这是最后一轮的计划）。
 
 ### 返回状态
 
 - **SUCCESS**：`reason=ok`，所有输出端口已写入。
-- **FAILURE**（`no_object` / `no_candidate`）：场景里没有可抓的目标——正常结束循环，不写 `policy_failure_reason`。
-- **FAILURE**（其他 reason）：服务端给出的标定、采集、工具、IK 等原因原样写到 `reason` 端口；action server 不可用、超时或 goal 未以 SUCCEEDED 结束时 `reason` 为 `vision_failed`。这些失败都同时写 `policy_failure_reason`。
+- **FAILURE**（`motion_unchecked`）：识别成功但服务端没做路径检查，且 `require_motion_check=true`；不写任何位姿输出。
+- **FAILURE**（`no_object` / `no_candidate`）：场景里没有可抓的目标——正常结束循环，不写 `policy_failure_reason`；若 `plan_nudge=true` 且服务端返回了推拨路径，则 `nudge_available=true`，nudge_* 端口已填写。
+- **FAILURE**（其他 reason）：服务端给出的标定、采集、工具、IK 等原因原样写到 `reason` 端口；action server 不可用、超时或 goal 未以 SUCCEEDED 结束时 `reason` 为 `vision_failed`。这些失败都同时写 `policy_failure_reason` 并置 `fault=true`。
 - **RUNNING**：等待识别结果，最长 `timeout_sec + 2 s`（2 s 为服务端自行超时后交付结果的宽限期）。
 - **halt**：取消进行中的 goal，不等待结果。若 goal 已被服务端接受但取消请求尚未到达，`goal_response_callback` 会在收到接受回应后立即发出取消。
 
@@ -201,21 +235,159 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 ### XML 示例
 
-> **警告：抓取位尚未在真机上验证，不要直接送去运动。** 驱动的 `SolveIk` 走 SDK 算法库（`rm_algo_*`），使用控制器当前工具 `tcpgrip`；0.25 m 的 TCP、夹爪几何（`gripper` 节）和闭合轴都还没有在真机上核对。核对之前（切到 `tcpgrip` 后用 `get_current_pose` 与算法库正解对比，量实际开口/指深，确认夹爪闭合方向是 TCP Y），`prepare_joint_degrees` / `grasp_joint_degrees` 不得接到会运动的 `MoveJ`；下面的示例只说明端口如何连接。
+> **警告：** `m` 的 TCP 长度（仍是 0.25 m）和夹爪几何还没核对。下面的片段只说明识别结果如何接到运动节点；完整的抓取流程见下文[行为树抓取](#行为树抓取-pose6d-pick-xml)。
 >
-> 另外，示例在 `dry_run=true` 下会失败：`DetectPose6dTarget` 演练时只把输出写成空串，`MoveJ` 无法解析空的 `joint_degrees`，于是返回 FAILURE。演练只能单独运行识别叶子。
+> `dry_run=true` 时 `DetectPose6dTarget` 只把输出写成空串。`MoveJ`、`MoveL` 和 `GripperOpenTo` 遇到接在黑板键上、但仍为空的位姿或开口时，只校验其余端口并返回 SUCCESS，因此整棵树可以演练；直接写在 XML 里的空值仍然失败。
 
 ```xml
 <Sequence name="pose6d_pick_prepare">
-  <DetectPose6dTarget arm_id="r" dry_run="{dry_run}" timeout_sec="60"
+  <DetectPose6dTarget arm_id="l" dry_run="{dry_run}" timeout_sec="60"
+                      transit_joint_degrees="{grasp_transit_joints}"
                       prepare_joint_degrees="{grasp_prepare_joints}"
                       grasp_pose="{grasp_pose}" grasp_width_m="{grasp_width}"/>
-  <MoveJ arm_id="r" dry_run="{dry_run}" joint_degrees="{grasp_prepare_joints}"
+  <MoveJ arm_id="l" dry_run="{dry_run}" joint_degrees="{grasp_transit_joints}"
+         velocity_percent="10" timeout_sec="30"/>
+  <MoveJ arm_id="l" dry_run="{dry_run}" joint_degrees="{grasp_prepare_joints}"
          velocity_percent="10" timeout_sec="30"/>
 </Sequence>
 ```
 
-`MoveJ` 到准备位走的是关节空间，路径不保证是直线；从准备位沿接近方向直线下到抓取位需要以后的 MoveL 叶子，本次不提供。
+必须先到过渡位再到准备位：服务端只检查了「采集位 → 过渡位 → 准备位 → 抓取位」这一条路径，直接 `MoveJ` 到准备位的路径没检查过（2026-12-09 的碰撞就是这样发生的）。从准备位到抓取位要走直线（`MoveL`，TCP 为 `tcpgrip`）；关节空间插值会偏离直线约 2–3 cm。
+
+### 夹爪的弧形行程
+
+AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开越大指尖越靠近法兰。按 `ctag2f90c.urdf` 正解（加 14 mm 安装偏移），指尖到法兰的距离为：全闭 243 mm、开口 40 mm 时 241 mm、约 72 mm 时 232 mm、全开 96.5 mm 时 222 mm（`r` 的实际夹爪各加约 19 mm，见下文）。也就是从全开合拢到抓取宽度，指尖要往下走约 20 mm，同时向内扫过比筛选时宽得多的范围。
+
+2026-12-10 `r` 臂第一次实抓就是全开下降：合拢到约 1/4 行程就因力矩到位停下（指尖压到带面），`grasp_check` 误报抓到；抬起后夹爪继续合拢，夹住了插头的插脚。所以：
+
+- 下降前把夹爪张开到 `required_opening_m`，不要全开。筛选按这个开口做碰撞检查，此时指尖已接近最终高度，合拢只再下移几毫米。
+- `grasp_collision.support_clearance_m` 从 3 mm 提到 15 mm。这次的计划按拟合带面算，指尖离带面约 9 mm，仍然压到了带面，说明手眼标定、深度和机械臂定位误差加起来超过了几毫米。修正 `r` 指长后（见下文「实测指长」）降到 10 mm。
+
+### 实测指长（2026-12-10，`r`）
+
+开口 24 mm 时让 `r` 的 TCP 悬停在相机测得带面上方 80 mm 处（按模型指尖应离带面约 51 mm），用尺子量得：
+
+| 量 | 模型 | 实测 |
+|---|---|---|
+| 法兰面到指尖 | 约 241 mm | 约 260 mm |
+| 指尖到带面 | 约 51 mm | 约 24 mm |
+
+27 mm 的差里 19 mm 是夹爪比模型长，因此 `r` 的 `tcpgrip` 改为 0.231 m，`motion_plan.gripper.length_m` 改为 0.261 m（三条臂共用，对 `l` 偏保守）。剩下约 8 mm 是手眼标定或深度的高度误差，在尺子读数的精度附近，由 `support_clearance_m` 覆盖：先是 15 mm，修正指长后降到 10 mm（留约 2 mm 余量）。在 SJD 一堆 15 个插头的识别记录上离线重放（2026-12-10，`python3 -m pose6d_perception.replay`）：15 mm 和 12 mm 时只有 1 个插头有可用抓取，10 mm 时有 3 个；把 `maximum_down_angle_deg` 从 40° 放宽到 60° 或 70° 不增加任何插头，多出来的斜抓都被带面检查拒掉。`l` 还没量过，量之前不要改它的 TCP。
+
+## 行为树抓取 pose6d_pick.xml
+
+`config/behavior-trees/pose6d_pick.xml` 把 2026-12-10 在 SJD 上手动执行的流程写成一棵树，只用 `r` 臂（采集位关节角和夹爪位置窗口都是在 `r` 上测的）。它抓起一个物体、确认夹住，再放回原处，所以可以反复运行。
+
+| 步骤 | 节点 | 说明 |
+|---|---|---|
+| 1 | `MoveJ capture_pose` | 采集位 `25.99,28.98,105.06,5.48,38.98,-13.19`，腕部相机俯视带面 |
+| 2 | `SubTree FindTarget` | 识别并检查路径，写出过渡位、准备位、抓取位、`required_opening_m` 和物体原点 `object_position`；跳过 `failed_positions` 中各点 25 mm 内的物体；找不到抓取时按[没有可抓取时的自动策略](#没有可抓取时的自动策略)换视点、推拨，最后以 `belt_empty`、`no_graspable_object` 或 `stopped_on_fault` 结束 |
+| 3 | `GripperOpenTo open_to_width` | 只张开到 `required_opening_m`，不全开（见上文「夹爪的弧形行程」） |
+| 4 | `MoveJ transit`、`MoveJ prepare` | 先过渡位再准备位 |
+| 5 | `MoveL descend` | 5 % 速度直线下到抓取位 |
+| 6 | `GripperCloseCheck close_on_object` | 闭合后读数须落在按这次抓取的物体宽度 `grasp_width_m` 算出的窗口里：软指垫把物体压缩 3–12 mm（`min_squeeze_m`、`max_squeeze_m`）后的指间距，按夹爪驱动的开口换算（原始值 = 8500 − 间距 / 0.0965 × 8450）。14 mm 插头颈约为 7537–8325（2026-12-10 夹好的为 7700–7950；空夹约 8500，夹到角上提前停住约 6700），40 mm 本体约为 5260–6048（2026-12-11 实测 5842） |
+| 7 | `MoveL lift`、`GripperCloseCheck still_held` | 直线抬回准备位，再闭合一次确认没掉（掉了会合到约 8500） |
+| 8 | `MoveL set_down`、`GripperOpenTo release`、`MoveL leave` | 下到抓取位上方 3 mm（`offset_z_m="0.003"`），张开，直线回准备位 |
+| 9 | `MoveJ transit_back`、`MoveJ capture_back`、`CheckBool` | 经过渡位回采集位；`pose6d_pick_ok` 决定整棵树成功或失败 |
+
+步骤 5–8 任一步失败时，`Fallback` 执行 `back_off`：张开到 `required_opening_m`，直线回准备位，再用 `RememberAvoidPosition` 把这个物体的位置追加到 `failed_positions`，然后照常经过渡位回采集位，`CheckBool` 让这次尝试失败。直线回到准备位是安全的，因为下降走的就是这条线。回准备位的 `back_off_up` 被拒绝时每 5 s 重试一次，最多 12 次（约 1 分钟）：控制器碰撞急停后驱动会断线再重连，重连之前的运动都会被拒。
+
+找到目标之后，除了步骤 5–8 由 `back_off` 处理以外，任何运动失败（张开、过渡位、准备位、`back_off_up` 12 次都没成功、回过渡位、回采集位）都置位 `policy_fault`，在 `stopped_on_motion_fault` 结束整棵树，不再去换视点。这时机械臂停在哪里不确定；2026-12-11 第 3 次实跑下降时撞到底座、驱动断线后，旧的树仍去换视点，每个视点的运动都被立即拒绝，白白转完所有尝试。
+
+### 关节电流保护
+
+2026-12-11 第 3 次实跑在下降时碰到了机械臂底座，最后由控制器自己的碰撞检测急停。树里现在也看电流：过渡位、准备位、步骤 5–8 的四次直线运动和推拨的各段运动都带 `current_limits_ma="{current_limits_ma}"`，运动进行中只要任一关节电流（`/r/joint_currents`，mA，取绝对值）持续 0.2 s 超过限值，就取消这次运动并以 overcurrent 失败。步骤 5–8 的超限按上面的 `back_off` 处理：直线抬回准备位、跳过这个物体、换下一个，不算故障；其他运动超限按运动故障停下。`back_off_up` 不带保护：刚因接触停下时关节还在受力，带保护会马上再次超限。
+
+限值在树开头用 `SetBlackboard` 设一次，初值取 `config/ros/policy_task.yaml` 中 `current_guard` 的限值 `4000,7000,8000,6000,7500,3000`。这只是不会误停的起点。每次真实运动结束都会记一条 `currents` 事件和日志，给出这次运动各关节的电流峰值（例如 `peak |current| mA 70,1448,9000,...`）。
+
+贴着带面的四段慢速直线运动（`descend`、`set_down`、`nudge_down`、`nudge_push`）改用更紧的 `current_limits_belt_ma`：`1500,4000,4500,1500,1500,1500`。取值是 SJD 2026-12-11 第 5–8 次完整抓取中这四段的最高正常峰值（`840,2686,3125,881,961,998` mA）的约 1.5 倍；其他运动的正常峰值高得多（过渡位 MoveJ 的 J3 可到约 4480 mA），仍用宽松限值。紧限值还没有遇到过真实碰撞；如果误停，只会抬起、跳过这个物体。采集位静止时 `r` 的电流约为 `-70,-1448,-1441,-239,0,92` mA。
+
+整次尝试包在 `RetryUnlessFault num_attempts="3"` 里：抓取失败后重新拍照识别，跳过已失败的物体，最多 3 次。2026-12-10 在 SJD 上连续两次失败都落在同一个插头上（换了抓取位也一样），说明那个插头的位姿本身偏了，换别的插头比反复抓它更有用。`FindTarget` 搜索结束仍没有目标时会先置位 `policy_fault` 再回采集位，所以不再重试（换视点和推拨已经在搜索内部做过）。跳过半径 25 mm 是 pose6d 的默认值（`avoid_radius_m`），比相邻插头的中心距小。
+
+新节点：
+
+- **`MoveL`**：向 `/<arm>/execute_motion` 发 MOVEL，`pose` 为 `x,y,z,qw,qx,qy,qz`（与识别输出同格式），参考系为工作系 `cell`（各臂单位变换，即基座系）。等待、超时、取消和 halt 与 `MoveJ` 共用同一实现。
+- **`MoveJ` / `MoveL` 的电流保护端口**：`current_limits_ma`（六个正数，mA，按绝对值比较；空 = 不保护）和 `current_sustain_sec`（默认 0.2）。保护触发时按超时的方式取消 goal，失败原因形如 `MoveL stopped on overcurrent: J3 9000 mA > 8000 mA for 0.2 s`。
+- **`Delay`、`AlwaysFailure`、`SetBlackboard`**：vendored BehaviorTree 库里现成的节点，执行器从这次起注册它们；`back_off_up` 的等待重试和电流限值设定用到。
+- **`GripperOpenTo`**：调用 `/<gripper>/percentage`，`percentage = opening_m / 0.0965`，截断到 [0, 1]。开口与百分比并非严格线性，但 0.25（24 mm）实测可用。
+- **`GripperCloseCheck`**：调用 `/<gripper>/close`，应答 0.3 s 后读 `/<gripper>/position`，按窗口判断。接了 `object_width_m` 时窗口由物体宽度和压缩量算出，`min_position`/`max_position` 不再起作用；没接时仍用这两个固定值。`grasp_check` 服务会把提前停住误报为夹住，所以不用它。2026-12-11 第一次整棵树实跑：两次夹颈停在 7215、7241，按换算指间距约 14.7 mm、几乎没压缩，现场看到是下降时指尖蹭到插头、插头偏了，软指垫再一变形，没有夹正；这种情况仍判为没夹住。
+- **`RememberAvoidPosition`**：把 `position`（`x,y,z`）追加到 `list` 指向的黑板键（`x,y,z;x,y,z`，键不存在视为空表）。`position` 为空（dry run）时不改动。`DetectPose6dTarget` 的 `avoid_positions` 读同一个键，放进 goal 的 `avoid_positions_m`；pose6d 对原点（基座系）落在任一点 `avoid_radius_m` 内的实例不做抓取筛选，原因记为「跳过：……之前抓取失败」。
+
+位置窗口只对这款插头标定过；换物体前先手动闭合几次，看夹住时停在哪里，再改 XML 里的 `min_position` / `max_position`。
+
+在 :8765 的行为树菜单里选 `pose6d_pick.xml` 启动。执行器默认 `dry_run=true`，什么都不发；真机运行前确认 `r` 的夹爪是空的、带面上有插头，并且 `pose6d_perception` 和 GPU 服务都在运行。
+
+## 没有可抓取时的自动策略
+
+`pose6d_pick.xml`（2026-12-11 重写）在当前视点找不到抓取时不再直接结束，而是按以下顺序自动升级策略。
+
+### 筛选方案（screening profiles）
+
+每次 `DetectPose6dTarget` goal 携带 `screening_profiles="strict,relaxed"`，服务端按顺序依次尝试，第一个能生成抓取的方案命中即返回。
+
+| 方案 | 变化 |
+|---|---|
+| `strict` | 使用配置的默认参数 |
+| `relaxed` | 仅把 `grasp_collision.minimum_cluster_pixels` 从 3 放宽到 15（需要更多像素才算碰撞，更小的深度聚簇不计为障碍）；下压角仍为 40° |
+
+以下参数在任何方案里都**不放宽**（配置加载时拒绝）：带面间隙 `support_clearance_m`（10 mm）、机械臂间距 / 工作区 / IK（`motion_plan`、`workspace_m`）、被压住检查（`cover_*`）、最小宽度 8 mm（`grasp_tables.min_width_m`）。
+
+放宽效果：在 SJD `r` 臂 25 个识别记录（196 个可靠位姿的插头，2026-12-11）的离线重放中，`minimum_cluster_pixels` 从 3 改为 15 后，能生成至少一个抓取的插头数从 19 个增至 40 个。
+
+### 推拨规划（nudge plan）
+
+默认视点的 `DetectPose6dTarget` 以 `plan_nudge="true"` 发送 goal。服务端在返回 `no_candidate` 时同时规划一条推拨路径，写入 `nudge_*` 黑板端口，并把 `nudge_available` 置 `true`。`NudgePile` 推完后置 `nudge_executed=true`，叶子据此把这次推过的方向作为下一个 goal 的 `previous_nudge_direction`，确保下次推到不同方向；没推过的计划不影响下次的方向。
+
+**推拨目标优先级**（`config/ros/pose6d_perception.yaml` `nudge:` 节）：
+
+1. 在 25 mm 内靠近某个失败位置的检测实例
+2. 被其他物体压住的实例
+3. 其余实例按 `cluster_radius_m`（40 mm）内的邻居数从多到少排列（邻居最多的实例最先）
+
+**推拨方向**：朝带面最空旷的区域，不重复上次的方向（最小夹角 `min_turn_deg: 45.0°`）。
+
+**推拨运动**：夹爪全闭（`opening_m=0.001`，宽面朝前，要求 `gripper.closing_axis: y`，否则配置加载时拒绝）；从起点上方 150 mm 下到指尖离带面 15 mm；直推 60 mm；直线回原高度。整条路径经完整 IK 求解和臂间距检查（`motion_plan`）及工作区盒边界收缩 20 mm（`nudge.margin_m`）。
+
+**起点离开目标**：起点在目标中心后方（沿推拨方向的反方向）的距离按目标和方向逐个计算 = 目标自身分割点云在该方向后方伸出的最远距离 + 闭合夹爪沿推拨方向厚度的一半（闭合间隙 1 mm 加一根手指厚 `gripper.finger_thickness_m`，即 12.5 mm）+ `start_margin_m`（5 mm）。只算离目标中心 `max_reach_m`（45 mm）以内的点：被压住的目标，分割掩码里也包含压在它上面的插头，若把那些点也算进去，起点会退到压着它的插头后面，推完还碰不到目标（2026-12-10 的 SJD 场景 062319 曾算出 100 mm）。40 mm 的插头约为 20 + 12.5 + 5 ≈ 38 mm。夹爪共走 `start_margin_m` + `push_m`（65 mm）：先走 `start_margin_m` 碰到目标，再把它推动 `push_m`（60 mm）。（此前固定 30 mm，手指常落在目标自身边沿或后面的邻居上；旧键 `behind_m` 现在加载时拒绝。）
+
+**落点检查**：在起点处，闭合夹爪的落地范围为 指垫宽（`GripperModel.pad_width_m`，23 mm）× 闭合厚度（25 mm）。以下任一情况跳过这个方向（不计入 `max_plans`）：其他检测实例的任一点落在该范围外扩 `start_margin_m` 之内；或任一深度点（近于 `grasp_collision.self_view_max_depth_m` 的像素除外）落在该范围内，且高出带面 `tip_clearance_m` 到 `tip_clearance_m + above_m` 之间（即指尖从上方下降到推拨高度经过的柱体）——没被分割出来的物体也会挡住。在 5 个 SJD 乱堆识别记录（r、l，2026-12-11）上，每个场景仍有 6–13 个方向通过。
+
+**带面平面**：用整帧（去掉所有实例掩码及其邻域、近于 `self_view_max_depth_m` 的像素）拟合一个平面；与竖直方向夹角超过 5° 时不推拨（在离目标约 10 cm 处 5° 约等于 9 mm，与实测高度误差相当；r 的一个记录为 5.2°，该场景不推拨）；对每个目标还要用与管线相同的 `supports()` 检查这个平面确实在目标下方（目标掩码中位高度在平面上方 −10–80 mm），否则换下一个目标。指尖高度取闭合夹爪在推拨起点和终点覆盖范围内带面的最高点。
+
+相关配置键均在 `config/ros/pose6d_perception.yaml` 的 `nudge:` 节：`start_margin_m`、`max_reach_m`、`push_m`、`above_m`、`tip_clearance_m`、`cluster_radius_m`、`margin_m`、`directions`、`min_turn_deg`、`probe_m`、`max_plans`。
+
+### 升级链流程
+
+`FindTarget` 子树（`Retry` 最多 3 轮）：
+
+```
+每轮：
+  1. 若上轮规划了推拨 (nudge_available=true)：执行 NudgePile
+  2. 视点 Fallback（依次尝试，只要一个找到抓取就跳出）：
+     a. 默认视点 25.99,28.98,105.06,5.48,38.98,-13.19（plan_nudge=true）
+     b. 左视点  40.99,28.98,105.06,5.48,38.98,-13.19（J1 +15°，待实测替换）
+     c. 右视点  10.99,28.98,105.06,5.48,38.98,-13.19（J1 −15°，待实测替换）
+     每个视点先试 strict，再试 relaxed；任一方案命中即该视点成功
+```
+
+每个视点被 `CheckBool key="policy_fault" expected="false"` 守护：一旦发生硬失败（见下文），后续视点和轮次全部跳过。
+
+**3 轮都未找到抓取**（`nothing_to_pick`）：先判定结束原因并置位 `policy_fault`，再回采集位（推拨失败后不回），所以回采集位的 MoveJ 失败也不会让 `RetryUnlessFault` 重新开始搜索：
+
+- **`belt_empty`**（**SUCCESS**）：最后一轮 3 个视点都实际跑了识别且都没见到物体（`seen_default`、`seen_left`、`seen_right` 都为 `false`），没有硬失败，并且已回到采集位。`seen_*` 每轮开始置 `true`，只有真正运行的识别（开始时写 `objects_seen=false`）才能把它清掉；视点 MoveJ 失败的视点算"见到了物体"，不会误报空带。
+- **`no_graspable_object`**（FAILURE）：见到了物体但所有轮次都没有可抓候选，已回到采集位。
+- **`stopped_on_fault`**（FAILURE）：搜索中发生了硬失败（识别硬错误，或推拨运动失败——此时臂停在原处，不回采集位）。回采集位的 MoveJ 本身失败时撤销 `belt_empty`，同样以 FAILURE 结束（节点名 `capture_move_failed`），因为臂不在采集位。
+
+**最大检测次数**：3 轮 × 3 视点 = 9 次。每次拾取尝试最多 2 次推拨（第 2、3 轮各一次），`nudge_available` 在每次尝试开始时重置。
+
+### 停止条件（policy_fault）
+
+以下情况立即停止（`policy_fault=true`），后续视点和重试均跳过：
+
+- `DetectPose6dTarget` 返回硬失败：服务不可用、超时、视觉 / 标定 / 工具 / IK 错误。
+- `NudgePile` 中任一运动节点失败（臂通常已被控制器隔离）。推拨失败时 `nudge_failed=true`，`nothing_to_pick` 跳过回采集位的 MoveJ，以 `stopped_on_fault` 结束——臂停在推拨中途，须人工确认后再运行。
+
+`no_object` 和 `no_candidate` 是正常的"扫了一圈没找到"，不设此位。
 
 ## 配置
 
@@ -228,6 +400,26 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 **`profiles`**：腕部相机 profile。每个 profile 包含 RGB/深度话题名称、坐标系名称、关节话题、`flange_frame`（法兰坐标系）、`calibration`（`camera_extrinsics.yaml` 中的 calibration key）和 `workspace_m`。
 
 `workspace_m` 是该臂的工作区 AABB，`[[xmin,ymin,zmin],[xmax,ymax,zmax]]`，在该 profile 的 `base_frame` 下，单位 m，必填。准备位 TCP 和张开的夹爪本体（半径 = `max_opening_m / 2 + finger_thickness_m`，再加 `collision_margin_m`）都必须在盒内，否则该抓取位以 `PREPARE_WORKSPACE_INVALID` 淘汰。左右臂的传送带在各自基座系的两侧（右臂在 −y，左臂在 +y），所以每臂一个盒子：右臂向 −y 放宽到 −0.33，左臂向 +y 放宽到 +0.35，两臂 z 下界都是 −0.21（插头中心约在 z −0.18 至 −0.19）。这些值由 2026-12-08 SJD 实测识别结果推出，尚未用 TCP 实际点测传送带四角，现场改动前应先点测。旧的全局 `grasp_target.workspace_m` 已删除；配置（包括 `pose6d_perception.local.yaml`）里仍有它时节点拒绝启动，以免它被静默忽略。
+
+### 运动路径检查 (motion_plan)
+
+**`motion_plan`**：识别返回的不只是准备位和抓取位，而是一条检查过的路径：
+
+```text
+采集位 --MoveJ--> 过渡位 --MoveJ--> 准备位 --MoveL--> 抓取位
+```
+
+2026-12-09 SJD 上 `l` 臂从采集位直接 `MoveJ` 到准备位，腕部相机撞上了停着的 `r` 臂夹爪：之前的筛选只看深度图里的夹爪通道，不看其他机械臂和整条摆动路径。现在每个候选在接受前都要通过下面三步，不通过就淘汰并继续检查下一个候选：
+
+1. **直线接近**：在准备位到抓取位的直线上取 `approach_steps` 个点，逐点 `/solve_ik`，每点的种子是上一点的解。相邻两解任一关节变化超过 `approach_max_joint_step_deg` 视为换了 IK 分支（`APPROACH_BRANCH_JUMP`）；无解为 `APPROACH_IK_UNREACHABLE`；准备位与抓取位姿态不同为 `APPROACH_NOT_LINEAR`。链的终点作为返回的 `grasp_joint_degrees`，所以抓取位与准备位在同一分支上。
+2. **过渡位**：准备位 TCP 沿 BASE +z 抬高 `transit_lift_m`（0.15 m），种子为准备位解；无解为 `TRANSIT_IK_UNREACHABLE`。从采集位到过渡位的大幅摆动因此发生在工作面上方。
+3. **机械臂间隙**：沿「采集位 → 过渡位 → 准备位 → 接近链」的关节插值（每个关节每步不超过 `path_step_deg`），用 `dh` 正解出本臂的胶囊体（底座、大臂、小臂、腕部、夹爪到指尖 0.242 m、腕部相机球），与其他臂的胶囊体求最小距离。其他臂用节点订阅的 `/<arm>/joint_states`（不超过 `maximum_arm_state_age_sec`）；没有关节状态的臂当作基座上的立柱（`unknown_arm_column`）。`ignore_arms` 里的臂完全不参与检查（既不按关节状态，也不按立柱）：中间的 `m` 臂不上电、不使用（2026-12-10 决定），它的立柱曾挡掉 r 臂朝单元中间的全部抓取，所以配置为 `ignore_arms: [m]`。注意 `m` 仍装在原位，被忽略后检查不再保护它。间隙小于 `minimum_clearance_m` 淘汰为 `ARM_PATH_COLLISION`，消息写明哪个部件碰到哪只臂的哪个部件，例如「路径上腕部相机碰到 r 臂夹爪」。
+
+**电子围栏 `fences`**：world 系（`layout_file` 的坐标系）中的禁入长方体，每个写 `name`、`min_m`、`max_m`。本臂除底座立柱外的所有胶囊体（大臂、小臂、腕部、夹爪、腕部相机）整条路径上都要与围栏保持 `minimum_clearance_m`，否则以 `ARM_PATH_COLLISION` 淘汰，消息如「路径上小臂碰到电子围栏 rail」。2026-12-10 `l` 臂从采集位 `MoveJ` 到过渡位时（J1 从 +12° 转到 −42°）撞上两臂中间的栏杆，当时的模型里没有它；`rail` 目前是偏大的临时估计，连 12-09 成功的那条路径也会被它拦下，实测接触点后再缩小。
+
+臂的基座位姿取 `layout_file`（`three_robots.yaml`）。该文件的 `pedestal` 底座块是绘图用的近似值，SJD 上成功的那次抓取里腕部相机在它里面，所以默认 `check_pedestal: false`。从调试包重放的识别没有其他臂的关节状态，不做这项检查，结果里 `motion_checked=false`，`message` 结尾写 `arm path NOT checked`。
+
+胶囊半径刻意偏粗（几厘米），`minimum_clearance_m` 是额外余量。这项检查只针对机械臂之间；带面、料箱和物体仍由夹爪通道和指尖检查负责。
 
 **`capture`**：采集帧准入条件：RGB-D 时间差（`maximum_pair_skew_sec`）、帧龄（`maximum_capture_age_sec`）、关节静止时间（`settle_sec`）、关节速度上限（`maximum_joint_velocity_rad_sec`）。
 
@@ -249,7 +441,9 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 已启用抓取表的物体从表里直接筛选抓取位（不再逐角度搜索闭合方向），详见 [6D 抓取表](./pose6d-grasp-tables)。接触圆盘是回落路径：抓取表不可用或未启用时才使用。`models:` 注册表中的条目可以在 `:8765/pose6d.html` 上生成并启用抓取表；通过网页上传的物体以 `<POSE6D_MODEL_DIR>/<id>/model.json` 注册，节点启动时自动读取。配置文件条目优先，同 ID 不会被上传目录覆盖。
 
-**`ik`**：`service_timeout_sec`（每次 IK 调用的超时，同时受 goal 剩余时间限制）、`joint_limits_degrees`（逐关节角度范围：`/solve_ik` 返回的解超出范围即判为不可达并淘汰该候选；不用于生成种子，种子始终是采集时的关节角）。
+**`ik`**：`service_timeout_sec`（每次 IK 调用的超时，同时受 goal 剩余时间限制）、`joint_limits_degrees`（逐关节角度范围：`/solve_ik` 返回的解超出范围即判为不可达）。
+
+**IK 备用种子**：睿尔曼 SDK 的 IK 是局部求解，从一个种子出发只会收敛到附近的分支；目标其实能以另一种臂形、在关节范围内到达时，它也可能报无解或给出超限解。抓取表的抓取位和准备位 IK 先用采集时关节角做种子，无解或超限时再依次试 4 个备用种子：J1 转向目标（RM65 的 J1 = 0 指向基座 −x，所以 J1 = atan2(y, x) + 180°），其余关节同采集位；J1 转向目标加带面上真实抓取用过的臂形（J2–J5 = 55°、115°、0°、10°）；同一臂形的腕部翻转；采集位只把 J6 转半圈。所有在关节范围内的解里取加权关节行程（`joint_travel_weights`）最小的。服务不可用时立即停止，不再试其他种子。2026-12-10 SJD r 臂一堆插头的场景回放中，一个插头不碰邻居的 14 个抓取，多种子离线 IK 在关节范围内解出 13 个，而现场单种子在前几个就报准备位 IK 无解。运动路径检查（过渡位和直线接近链）不用备用种子：它逐点用上一点的解做种子，靠这个判断是否换了 IK 分支。
 
 **`debug`**：识别记录。`enabled`（默认开）时每次 goal 结束都写一份记录；`output_subdirectory`（默认 `pose6d`，位于 `$REALMAN_LOG_ROOT` 下）；`keep_runs`（只保留最近多少次，默认 50）。
 
@@ -323,4 +517,4 @@ ros2 action send_goal /pose6d_perception/detect_grasp_target \
 - **碰撞检查覆盖范围有限**：夹爪接近通道只看接触点外法向 10–100 mm、直径为张开夹爪跨度的深度通道，基于采集帧点云；手指在接触面以下、物体两侧的空间和整臂运动路径都不检查。
 - **闭合方向只看网格几何**：取指深范围内跨度最小的方向，不考虑摩擦、重心和抓取稳定性；需要特定抓法的物体以后应改用专门的夹爪抓取标注。
 - **识别成功不保证位姿准确**：WAPR 估计有误差，物体反光或遮挡时误差更大；识别通过只代表流程完整，不代表可以直接执行抓取。
-- **IK 耗时未实测**：逐候选串行调用 `/<arm>/solve_ik`，候选数多时可能接近 `timeout_sec`；若实测超出可接受范围，可考虑在驱动里加批量 IK 服务。
+- **IK 耗时**：逐候选串行调用 `/<arm>/solve_ik`；单种子无解时每个位姿最多再调 4 次，`table_check_limit` 为 60 时最坏约 600 次调用。候选数多时可能接近 `timeout_sec`；若实测超出可接受范围，可考虑在驱动里加批量 IK 服务。

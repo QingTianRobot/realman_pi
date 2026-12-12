@@ -41,8 +41,14 @@ TEST_SEQUENCE = itertools.count()
 
 
 def isolated_domain() -> str:
-    """A domain no earlier test of this process used (60..99; within the ROS 2 limit of 101)."""
-    return str(60 + (os.getpid() + next(TEST_SEQUENCE)) % 40)
+    """A domain no earlier test of this process used, on loopback only.
+
+    80..101 stays within the ROS 2 limit of 101 and clear of the live robot (65) and Pika (75) domains: the
+    image build runs these tests on the robot host's network, and on 2026-12-11 a test that drew 65 made the
+    live pika_episode_trigger open a gripper and request a homing restart.
+    """
+    os.environ["ROS_LOCALHOST_ONLY"] = "1"
+    return str(80 + (os.getpid() + next(TEST_SEQUENCE)) % 22)
 
 
 class FakeWorld(Node):

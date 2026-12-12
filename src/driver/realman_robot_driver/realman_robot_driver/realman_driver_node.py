@@ -213,6 +213,7 @@ class RealManDriverNode(Node):
             stop_timeout_sec=self.motion_settings.stop_timeout_sec,
             joint_goal_tolerance_deg=self.motion_settings.joint_goal_tolerance_deg,
             logger=self.get_logger(),
+            current_pose=self._current_tcp_pose,
             before_motion=lambda: self.velocity_session.prepare_for_ordinary_motion(),
         )
         self._active_velocity_frames = {
@@ -614,6 +615,20 @@ class RealManDriverNode(Node):
             CoordinateOperation.SELECT_WORK, request.name
         )
         return self._fill_select_response(response, result)
+
+    def _current_tcp_pose(
+        self, reference_type: ReferenceType, reference_name: str
+    ) -> tuple[tuple[float, ...], tuple[float, ...]] | None:
+        """TCP pose of the current joints in a goal's frame (as get_current_pose), or None when unavailable."""
+        reference_type, frame = self._kinematics_reference(int(reference_type), reference_name)
+        state = self.adapter.get_state()
+        if state.error_code != 0 or not state.joint_degrees:
+            return None
+        status, base_pose = self.adapter.forward_kinematics(list(state.joint_degrees))
+        if status != 0:
+            return None
+        position, quaternion = self._pose_in_reference(reference_type, frame, base_pose)
+        return tuple(position), tuple(quaternion)
 
     def _get_current_pose(
         self,

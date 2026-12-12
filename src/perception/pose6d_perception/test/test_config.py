@@ -29,7 +29,7 @@ def write_models(root: Path):
 def config_tree(tmp_path, *, calibration=None, mutate=None):
     root = tmp_path / "config"
     (root / "ros").mkdir(parents=True)
-    for name in ("pose6d_perception.yaml", "realman_coordinates.yaml"):
+    for name in ("pose6d_perception.yaml", "realman_coordinates.yaml", "three_robots.yaml"):
         (root / "ros" / name).write_text((REPO_CONFIG / "ros" / name).read_text())
     extrinsics = yaml.safe_load((REPO_CONFIG / "ros/camera_extrinsics.yaml").read_text())
     # A robot host keeps its real calibration in this file; start every test from none.
@@ -54,13 +54,16 @@ def config_tree(tmp_path, *, calibration=None, mutate=None):
 def test_repo_config_has_the_documented_sections():
     settings = read_yaml(REPO_CONFIG / "ros/pose6d_perception.yaml")
     for key in ("default_profile", "profiles", "capture", "vision", "wapr_reliability", "grasp_selection",
-                "grasp_collision", "gripper", "grasp_target", "ik", "models", "default_object_id", "grasp_tables"):
+                "grasp_collision", "gripper", "grasp_target", "ik", "models", "default_object_id", "grasp_tables",
+                "screening_profiles", "nudge"):
         assert key in settings, key
     assert settings["grasp_target"]["tool_name"] == "tcpgrip"
     robots = read_yaml(REPO_CONFIG / "ros/realman_coordinates.yaml")["robots"]
+    # l at the URDF pad centre (flange +0.212 m), r at the measured one (+0.231 m, 2026-12-10); m still 0.25 m.
+    tcp_length = {"l": 0.212, "m": 0.25, "r": 0.231}
     for arm, robot in robots.items():
         assert robot["default_tool"] == "tcpgrip", arm
-        assert robot["tools"]["tcpgrip"]["pose"]["xyz_m"] == [0.0, 0.0, 0.25], arm
+        assert robot["tools"]["tcpgrip"]["pose"]["xyz_m"] == [0.0, 0.0, tcp_length[arm]], arm
         assert "tcpsuck" not in robot["tools"], arm
 
 
@@ -71,12 +74,20 @@ def test_loads_models_profile_and_tool(tmp_path):
     assert settings.models["eu_plug"]["model_sha256"] == digest
     assert settings.models["eu_plug"]["annotation"]["grasps"][0]["grasp_id"] == "top"
     assert settings.tool_name == "tcpgrip"
-    assert np.allclose(settings.T_flange_tcp[:3, 3], [0, 0, .25])
+    assert np.allclose(settings.T_flange_tcp[:3, 3], [0, 0, .231])   # r tcpgrip (measured 2026-12-10)
     assert settings.models["eu_plug"]["vertices_obj"].shape == (8, 3)
     assert settings.gripper["closing_axis"] == "y"
     assert np.asarray(settings.profile["workspace_m"]).shape == (2, 3)
     minimum, maximum = settings.joint_limits_degrees
     assert len(minimum) == len(maximum) == 6 and all(a < b for a, b in zip(minimum, maximum))
+    tcp_z = settings.T_flange_tcp[2][3]
+    assert settings.nudge["enabled"] is True and abs(settings.tip_below_tcp_m - (0.261 - tcp_z)) < 1e-9
+
+
+def test_nudge_with_jaws_closing_along_x_is_refused_at_load(tmp_path):
+    root, models, _ = config_tree(tmp_path, mutate=lambda s: s["gripper"].update(closing_axis="x"))
+    with pytest.raises(ValueError, match="closing_axis"):
+        load_settings(root, model_root=models)
 
 
 def test_served_settings_cover_both_wrists_and_share_models(tmp_path):
@@ -203,7 +214,7 @@ def test_a_broken_upload_is_skipped(tmp_path):
 
 def test_grasp_tables_section_is_validated(tmp_path):
     root, models, _ = config_tree(tmp_path)
-    assert load_settings(root, model_root=models).grasp_tables == {"table_check_limit": 20}
+    assert load_settings(root, model_root=models).grasp_tables == {"table_check_limit": 60, "min_width_m": 0.008}   # repo config
     for index, bad in enumerate(({"table_check_limit": 0}, {"table_check_limit": 1.5}, {"n_samples": -1})):
         root2, models2, _ = config_tree(tmp_path / f"case{index}",
                                         mutate=lambda s, bad=bad: s["grasp_tables"].update(bad))
@@ -240,3 +251,43 @@ def test_uploaded_model_mesh_scale_to_m_is_stored(tmp_path):
     assert settings.models["thing"]["mesh_scale_to_m"] == 0.001
     # Configured models carry scale too (eu_plug has no explicit scale in config_tree → defaults to 1.0)
     assert settings.models["eu_plug"]["mesh_scale_to_m"] == pytest.approx(1.0)
+
+
+def test_clutter_keys_wrist_boxes_bin_and_mesh_path(tmp_path):
+    def mutate(raw):
+        raw["gripper"]["wrist_boxes"] = [{"name": "wrist", "center_m": [0, 0, -.28], "size_m": [.17, .17, .08]}]
+        raw["profiles"]["right_wrist"]["bin"] = {"pose_base": {"x": .4, "y": 0, "z": -.1, "yaw_deg": 0},
+                                                 "inner_size_m": [.3, .2, .15], "wall_thickness_m": .01}
+    root, models, _ = config_tree(tmp_path, mutate=mutate)
+    settings = load_settings(root, models)
+    assert settings.gripper["wrist_boxes"][0]["size_m"] == [.17, .17, .08]
+    assert settings.profile["bin"]["margin_m"] == .01
+    assert settings.raw["grasp_collision"]["cover_minimum_pixels"] == 30
+    assert all(model["mesh_path"].is_file() for model in settings.models.values())
+
+
+@pytest.mark.parametrize("mutate, message", [
+    (lambda raw: raw["gripper"].update(wrist_boxes=[{"name": "w", "center_m": [0, 0], "size_m": [1, 1, 1]}]),
+     "wrist_boxes"),
+    (lambda raw: raw["profiles"]["right_wrist"].update(bin={"inner_size_m": [1, 1, 1]}), "bin.pose_base"),
+    (lambda raw: raw["grasp_collision"].update(cover_minimum_pixels=0), "cover_minimum_pixels"),
+])
+def test_bad_clutter_config_fails_at_start(tmp_path, mutate, message):
+    root, models, _ = config_tree(tmp_path, mutate=mutate)
+    with pytest.raises(ValueError, match=message):
+        load_settings(root, models)
+
+
+def test_screening_profiles_load_into_settings(tmp_path):
+    root, models, _ = config_tree(tmp_path, mutate=lambda raw: raw.update(screening_profiles={
+        "order": ["strict", "relaxed"],
+        "profiles": {"strict": {}, "relaxed": {"grasp_collision": {"minimum_cluster_pixels": 15}}}}))
+    settings = load_settings(root, model_root=models)
+    assert settings.screening_profiles["order"] == ["strict", "relaxed"]
+
+
+def test_a_never_relaxed_key_in_a_profile_fails_loading(tmp_path):
+    root, models, _ = config_tree(tmp_path, mutate=lambda raw: raw.update(screening_profiles={
+        "order": ["bad"], "profiles": {"bad": {"grasp_collision": {"support_clearance_m": 0.0}}}}))
+    with pytest.raises(ValueError, match="never relaxed"):
+        load_settings(root, model_root=models)

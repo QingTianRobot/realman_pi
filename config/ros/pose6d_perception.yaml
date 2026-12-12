@@ -29,6 +29,12 @@ profiles:
     joint_topic: /r/joint_states
     calibration: right_wrist        # key in config/ros/camera_extrinsics.yaml
     workspace_m: [[-0.498187, -0.33, -0.21], [0.167103, 0.213348, 0.359098]]
+    # bin:                                  # fixed bin, centre of the inner floor in this arm's base_link
+    #   pose_base: {x: 0.0, y: 0.0, z: 0.0, yaw_deg: 0.0}
+    #   inner_size_m: [0.30, 0.20, 0.15]    # inner length x, width y, depth (floor to rim)
+    #   wall_thickness_m: 0.01
+    #   margin_m: 0.010                     # walls
+    #   floor_margin_m: 0.003               # floor
   left_wrist:
     arm: l
     base_frame: l/base_link
@@ -42,6 +48,12 @@ profiles:
     joint_topic: /l/joint_states
     calibration: left_wrist
     workspace_m: [[-0.498187, -0.213348, -0.21], [0.167103, 0.35, 0.359098]]
+    # bin:                                  # fixed bin, centre of the inner floor in this arm's base_link
+    #   pose_base: {x: 0.0, y: 0.0, z: 0.0, yaw_deg: 0.0}
+    #   inner_size_m: [0.30, 0.20, 0.15]    # inner length x, width y, depth (floor to rim)
+    #   wall_thickness_m: 0.01
+    #   margin_m: 0.010                     # walls
+    #   floor_margin_m: 0.003               # floor
 
 # Per-detection debug bundle for the :8765 /pose6d.html page: report.json plus YOLO / SAM2 / 6D pose
 # overlays under $REALMAN_LOG_ROOT/<output_subdirectory>/<run_id>/; the oldest runs beyond keep_runs are
@@ -84,9 +96,17 @@ grasp_selection:
   maximum_down_angle_deg: 40.0
   joint_travel_weights: [0.001, 0.001, 0.001, 0.001, 0.001, 1.0]
 
-# Depth corridor along the outward normal, checked on the frozen frame only (no arm links). Its diameter
-# is the open gripper span (max_opening_m + 2 x finger_thickness_m). The fingers' path beside the object,
-# below the contact surface, is not checked.
+# Collision checks on the frozen depth frame only (no arm links).
+# Grasp-table objects: the finger, palm and wrist boxes, each stretched back along the approach to the
+# prepare pose, are ray-tested against the depth pixels they cover; a pixel with valid depth at or in front
+# of a box's far side (+ depth_tolerance_m) is a hit, 8-connected clusters >= minimum_cluster_pixels reject
+# the grasp, and less than minimum_observed_fraction valid depth over the finger + palm (or only the fingertips,
+# observed_tip_length_m below) is DEPTH_MISSING_OR_OCCLUDED. The target's own pixels never count (self_* keys
+# below), and an object lying on the target rejects it OBJECT_COVERED before any grasp is checked (cover_*
+# keys below).
+# Contact-disc objects only: a corridor along the outward normal from start_distance_m to end_distance_m,
+# as wide as the open gripper span (max_opening_m + 2 x finger_thickness_m); the fingers' path beside the
+# object, below the contact surface, is not checked there.
 grasp_collision:
   start_distance_m: 0.01
   end_distance_m: 0.100
@@ -94,6 +114,56 @@ grasp_collision:
   minimum_cluster_pixels: 3
   minimum_observed_fraction: 0.8
   maximum_roi_pixels: 100000
+  # Table path (clutter): the target's own pixels are those near its SAM mask whose depth matches the posed
+  # mesh render within self_tolerance_m; an instance with >= cover_minimum_pixels pixels more than
+  # cover_tolerance_m in front of the nearest rendered surface within self_mask_dilation_px (inside the
+  # mask's convex hull) is OBJECT_COVERED. Gripper box parts nearer than near_plane_m to the camera (or behind
+  # it) are not observable and are ignored. Both profiles are wrist cameras that always see the robot's own
+  # jaws and bracket 7-21 cm away (measured on SJD 2026-12-09): pixels nearer than self_view_max_depth_m are
+  # treated as the robot itself, never an obstacle (0 = off). Keep it well below the capture distance.
+  self_view_max_depth_m: 0.25
+  self_mask_dilation_px: 5
+  # The posed mesh is ~10 mm off the measured plug surface on SJD (WAPR depth error), so 4 mm marked the
+  # plug's own top as an obstacle next to the fingers (2026-12-09 replays).
+  self_tolerance_m: 0.012
+  cover_tolerance_m: 0.006
+  cover_minimum_pixels: 30
+  near_plane_m: 0.05
+  # Clutter on a dark belt (measured on SJD 2026-12-09): the wrist depth scatters +-20 mm on the plain belt and
+  # smears an object's height ~5-11 px outward, and the palm's sweep back to the prepare pose looks at large
+  # depth holes. So: one plane is fitted to the frame (the belt, detected objects left out) and a fingertip
+  # corner less than support_clearance_m above it is GRASP_PATH_COLLISION:support (0 = off); pixels up to
+  # self_edge_px outside the posed target, no nearer than its top and at least self_edge_min_height_m above the
+  # belt plane, are the target's own (0 = off; other detected instances never are); and only the last
+  # observed_tip_length_m of the fingers must have depth for minimum_observed_fraction (0 = finger + palm).
+  # 15 mm since 2026-12-10: the first r grasp in a pile planned the fingertips ~9 mm above the fitted belt and
+  # still hit it while closing (calibration, depth and arm errors exceed a few mm; the AG2F90-C pads also drop
+  # ~20 mm on their arc when closed from fully open, so open only to required_opening_m before the descent).
+  # 10 mm since the r finger length fix (tcpgrip 0.231): the measured height error left is ~8 mm. A replay of a
+  # 15-plug SJD pile (2026-12-10) passed 1 instance at 12-15 mm and 3 at 10 mm.
+  support_clearance_m: 0.010
+  self_edge_px: 12
+  self_edge_min_height_m: 0.008
+  # A smear lies between the target's surface and the belt, never above it: an edge pixel more than this nearer
+  # the camera than the target's own measured pixels within self_edge_px is something else (0 = off). Since
+  # 2026-12-12: on SJD run 14 an undetected neighbour 2-17 mm taller than a side-lying plug filled the outer
+  # finger's path of a 9 mm base grasp (t5004) and was taken for the target's edge, so the sweep read clear and
+  # the jaws closed on plug + neighbour. Replay of 32 SJD r scenes: plugs with a grasp 27 -> 26 at 3 or 6 mm.
+  self_edge_max_rise_m: 0.003
+  observed_tip_length_m: 0.05
+
+# Screening profiles, tried in this order on ONE observation (no new capture); the first that yields a candidate
+# wins. Only grasp_collision.{minimum_cluster_pixels, minimum_observed_fraction, depth_tolerance_m} and
+# grasp_selection.maximum_down_angle_deg may change; everything that keeps the fingers off the belt and the arm
+# out of the cell is never relaxed (refused at load). relaxed: a replay of 25 recorded SJD r scenes (196 posed
+# plugs, 2026-12-11) gave 19 plugs with a grasp at 3 px and 40 at 15 px (the fingers' path touching a neighbour's
+# edge); a 55 deg tilt limit added none, so the tilt stays.
+screening_profiles:
+  order: [strict, relaxed]
+  profiles:
+    strict: {}
+    relaxed:
+      grasp_collision: {minimum_cluster_pixels: 15}
 
 # Parallel gripper geometry. Values follow the Changingtek AG2F90-C model in end_effectors.yaml (fingers on
 # the gripper base +-Y, mounted on the flange with rpy 0, so the jaws close along TCP Y); measure the
@@ -102,30 +172,66 @@ gripper:
   max_opening_m: 0.090                 # widest jaw gap
   finger_depth_m: 0.040                # how far the pads reach below the contact surface
   finger_thickness_m: 0.012
-  clearance_m: 0.005                   # per side, added to the object width before comparing
+  # per side, added to the object width before comparing; the jaws open to width + 2 x this before the descent.
+  # 10 mm since 2026-12-11: at 5 mm the fingertips touched the plug on the way down (calibration, depth and arm
+  # error ~8 mm), pushed it off centre and the soft pads closed on it off-true. A replay of 39 recorded SJD r scenes
+  # (394 posed plugs) kept 46 plugs with a grasp (65 at 5 mm); 29 of 39 scenes still have one (32 at 5 mm).
+  clearance_m: 0.010
   closing_axis: y                      # TCP axis the jaws close along: x or y
+  # Parts behind the flange in the TCP frame (tcpgrip: 0.212 m in front of the flange on l, 0.231 m on r, 0.25 m on m). Conservative
+  # estimate covering RM65 link 6 and the wrist camera bracket on either side; re-measure on the robot.
+  wrist_boxes:
+    - {name: wrist, center_m: [0.0, 0.0, -0.28], size_m: [0.17, 0.17, 0.08]}
 
 # Grasp tables generated on :8765/pose6d.html (pose6d_grasp_tables.job) and used by detection when an
 # object's table is enabled. Generator keys (n_samples ... seed) take effect at the next generation; detection
 # reads table_check_limit at node start.
 grasp_tables:
-  table_check_limit: 20        # grasps per instance that go through the depth corridor and IK, best score first
-  n_samples: 4000              # surface samples paired through the body
+  # 60 since 2026-12-10: in a pile of 5 plugs on SJD (r) one plug had 36 grasps past the cheap filter and 14 clear of
+  # its neighbours, but only 6 of those were in the first 20.
+  table_check_limit: 60        # grasps per instance that go through gripper sweep against depth, bin walls and IK, ordered by 10° tilt bin then score
+  # Contact positions along the 60 mm pad, measured from the pad centre toward the fingertip. Each grasp
+  # pose is checked at every offset; offsets > 0 keep the fingertips off the bin floor (score x 0.9, x 0.8,
+  # x 0.775). The deepest offset keeps low plugs graspable without the fingertips reaching the belt. 22.5 mm since
+  # 2026-12-11 (was 25 mm, contact 5 mm from the tip: all three live grasps there slipped or stopped early on SJD,
+  # the 20 mm one held). Replaying 23 SJD r scenes: 25 mm 25/171 plugs, 22.5 mm 19, max 20 mm 14.
+  pad_offsets_m: [0.0, 0.010, 0.020, 0.0225]
+  # Denser since 2026-12-11: replaying 23 SJD r scenes (171 plugs) the old table found a grasp on 22 plugs, this one
+  # on 26, with 346 plug-neck rows instead of 32 (the only family that passes in piles). ~1 min per object.
+  n_samples: 8000              # surface samples paired through the body
   n_dense: 30000               # surface samples for the gripper collision check
-  max_pairs: 800               # contact pairs kept after de-duplication (x approach_steps x 2 rolls)
-  approach_steps: 12           # approach directions around each closing axis (30 deg apart)
-  min_width_m: 0.002
+  max_pairs: 3000              # contact pairs kept after de-duplication (x approach_steps x 2 rolls)
+  approach_steps: 36           # approach directions around each closing axis (10 deg apart)
+  # Narrowest contact width kept, by the generator and again at detection (so older tables obey it too). 8 mm since
+  # 2026-12-10: the eu_plug table also grips the 4 mm pins, and a detection on SJD r picked a pin 2 mm from its tip.
+  # 12 mm since the same evening: a 9 mm grasp (t1386) in a pile closed on something ~17 mm wide and failed, while
+  # every live success that day was on the 14 mm neck (t1266, t1268). Replays of two pile scenes kept those.
+  # 8 mm again since 2026-12-11: a plug lying on its side can be clamped on the two flat faces of its 9 mm base
+  # (pads straight down on the strip beside the neck, fingertips ~25 mm above the belt), which 12 mm excluded.
+  # Replaying the last 50 SJD r scenes: scenes with a grasp 13 -> 31, plugs on their side 4 -> 44. The 4 mm pins
+  # stay out. Since t1386 the jaws open 10 mm per side and the neighbour and close checks are stricter.
+  min_width_m: 0.008
   friction_mu: 0.5
-  max_grasps: 500              # passing grasps kept after NMS
+  max_grasps: 6000             # passing grasps kept after NMS
   max_rejected: 1000           # rejected grasps kept for the preview
-  nms_distance_m: 0.005
-  nms_angle_deg: 10.0
+  nms_distance_m: 0.003
+  nms_angle_deg: 8.0
   seed: 0
+  # Pad-support pairs (since 2026-12-11): a flat pad touches the outermost point under its footprint, which the
+  # normal rays above almost never hit on a ridge or a rounded rim. For each of support_directions closing
+  # directions the dense sample is cut into lines support_spacing_m apart and the outermost points on both sides
+  # are paired; the jaw is then fitted to the pad footprint and checked like every other grasp. These grasps get
+  # their own NMS budget (support_max_grasps), so the normal-ray grasps above are unchanged. Prototype replay of
+  # 50 SJD r scenes: scenes with a grasp 12 -> 20 (new grasps on the eu_plug's 40 mm base for plugs on their side,
+  # tilted or pins down), screening 0.1 -> ~0.7 s per plug; budget 600 gave 17 scenes at 0.2 s. 0 = off.
+  support_directions: 48
+  support_spacing_m: 0.003
+  support_max_grasps: 2000
 
 # Target geometry handed to the screening functions (their motion_config).
 grasp_target:
   # Must be the controller's active tool for /solve_ik. tcpgrip is every arm's default tool: flange +Z
-  # 0.25 m, identity rotation (config/ros/realman_coordinates.yaml).
+  # (0.212 m on l, 0.231 m on r, 0.25 m on m), identity rotation (config/ros/realman_coordinates.yaml).
   tool_name: tcpgrip
   T_grasp_tcp:
     xyz_m: [0, 0, 0]                   # the controller TCP is the grasp centre between the pads
@@ -135,6 +241,72 @@ grasp_target:
   collision_margin_m: 0.003
   cartesian_sample_step_m: 0.005
   angular_sample_step_rad: 0.05
+
+# The motion a detection returns: capture pose --MoveJ--> transit --MoveJ--> prepare --MoveL--> grasp. A
+# candidate is only accepted when this whole path clears the other arms. Added after the 2026-12-09 SJD collision,
+# where a MoveJ straight from the capture pose to a prepare pose swung arm l's wrist camera into arm r's parked
+# gripper (nothing looked at other arms). Needs every arm's /<arm>/joint_states; detections replayed from debug
+# bundles skip it (no arm states recorded).
+motion_plan:
+  enabled: true
+  transit_lift_m: 0.15               # transit = prepare TCP raised this far along BASE +z (IK seeded from prepare)
+  approach_steps: 8                  # IK solutions along the straight prepare -> grasp line, each seeded from the last
+  approach_max_joint_step_deg: 20.0  # larger joint change between two of them = IK branch switch, reject
+  minimum_clearance_m: 0.02          # between body capsules (on top of their radii)
+  path_step_deg: 2.0                 # checked poses along each MoveJ are at most this far apart in any joint
+  layout_file: ros/three_robots.yaml # arm base poses in world (relative to the config root)
+  check_pedestal: false              # that file's pedestal is a drawing approximation from realman_ts; on SJD the
+                                     # live 2026-12-09 grasp puts the wrist camera inside it
+  # Electronic fence: keep-out boxes in world (the layout_file frame), metres. Every part of the planning arm except
+  # its base column keeps minimum_clearance_m from them along the whole path.
+  # rail: the rail between the arms that arm l hit on 2026-12-10 (MoveJ capture -> transit swinging J1 +12 -> -42 deg,
+  # forearm/wrist at world x -1.25..-1.32, y up to 0.22, z 0.34..0.49). TEMPORARY oversized estimate: it also rejects
+  # the 2026-12-09 successful path; shrink it once the contact point is measured.
+  fences:
+    - {name: rail, min_m: [-1.45, 0.12, 0.25], max_m: [-0.80, 0.24, 0.80]}
+  # Arms left out of the clearance check entirely (no capsules, no column). m stays powered off and is not used
+  # (decided 2026-12-10); its column blocked every r grasp toward the middle of the cell.
+  ignore_arms: [m]
+  maximum_arm_state_age_sec: 1.0     # an arm with older or no joint states (powered off m) is an unknown column
+  unknown_arm_column: {radius_m: 0.10, height_m: 0.50}
+  # RM65 modified DH as the controllers report it (rm_get_DH_data); matches /<arm>/forward_kinematics.
+  dh:
+    a_m: [0.0, 0.0, 0.256, 0.0, 0.0, 0.0]
+    alpha_deg: [0, 90, 0, 90, -90, 90]
+    d_m: [0.2405, 0.0, 0.0, 0.21, 0.0, 0.144]
+    offset_deg: [0, 90, 90, 0, 0, 0]
+  # Body capsules (radius around the segment), coarse on purpose. base: joint 1 column, upper: shoulder-elbow,
+  # fore: elbow-wrist centre, wrist: wrist centre-flange.
+  link_radii_m: {base: 0.065, upper: 0.055, fore: 0.05, wrist: 0.045}
+  # Flange to fingertips: 0.242 from the URDF + 14 mm mount, but the real r gripper measured ~0.260 on 2026-12-10;
+  # the longer value is used for every arm (conservative for l until it is measured).
+  gripper: {length_m: 0.261, radius_m: 0.05}
+  # Wrist camera: SJD left_wrist calibration puts the colour optical centre 98 mm off the flange axis.
+  camera: {flange_xyz_m: [0.098, -0.008, 0.028], radius_m: 0.05}
+
+# Nudging the pile when a detection finds nothing to grasp (planned at the default viewpoint, executed by
+# pose6d_pick.xml). The jaws are closed; their broad side (TCP closing axis) faces the push. Plugs are 12-23 mm
+# tall, so fingertips 15 mm above the belt plane push the plug bodies without touching the belt.
+nudge:
+  enabled: true
+  # The push starts clear of the target: start distance = the target's extent behind its centre (from its
+  # segmented depth points) + half the closed jaws along the push (closed gap + gripper.finger_thickness_m)
+  # + start_margin_m. A direction is skipped when another instance lies inside the jaw footprint grown by
+  # start_margin_m, or any depth point stands between tip_clearance_m and tip_clearance_m + above_m above the
+  # belt inside the footprint (pad width x closed jaw thickness). On 5 recorded SJD r/l pile scenes
+  # (2026-12-11) 6-13 directions per scene stayed clear.
+  start_margin_m: 0.005
+  max_reach_m: 0.045      # target points farther than this from its centre are ignored for the start distance
+                          # (a covered target's mask also holds the plug lying on it; eu_plug reach 28-41 mm)
+  push_m: 0.06            # how far the target is pushed after the jaws reach it (jaws travel start_margin_m + push_m)
+  above_m: 0.15           # approach / leave height above the push start / end
+  tip_clearance_m: 0.015  # fingertips above the fitted belt plane during the push
+  cluster_radius_m: 0.04  # neighbours closer than this make a cluster
+  margin_m: 0.02          # every TCP waypoint stays this far inside the profile workspace_m box (all axes)
+  directions: 8           # push directions tried, evenly spaced
+  min_turn_deg: 45.0      # a push differs from the previous one by at least this
+  probe_m: 0.10           # free space is measured this far along the push from the target
+  max_plans: 12           # IK/clearance plans tried before giving up
 
 ik:
   service_timeout_sec: 2.0

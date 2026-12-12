@@ -50,6 +50,24 @@ def validate_gripper_config(gripper):
     values["clearance_m"] = float(clearance)
     if values.get("closing_axis") not in ("x", "y"):
         raise ValueError("gripper.closing_axis must be x or y (the TCP axis the jaws close along)")
+    boxes = values.get("wrist_boxes", [])
+    if not isinstance(boxes, list):
+        raise ValueError("gripper.wrist_boxes must be a list of {name, center_m, size_m}")
+    checked = []
+    for index, box in enumerate(boxes):
+        where = f"gripper.wrist_boxes[{index}]"
+        if not isinstance(box, dict) or not isinstance(box.get("name"), str) or not box["name"]:
+            raise ValueError(f"{where} needs a name")
+        try:
+            center = np.asarray(box.get("center_m"), dtype=np.float64)
+            size = np.asarray(box.get("size_m"), dtype=np.float64)
+        except (TypeError, ValueError):
+            raise ValueError(f"{where} center_m and size_m must be three numbers") from None
+        if (center.shape != (3,) or size.shape != (3,) or not np.isfinite(center).all()
+                or not np.isfinite(size).all() or np.any(size <= 0)):
+            raise ValueError(f"{where} center_m and size_m must be three numbers, sizes positive")
+        checked.append({"name": box["name"], "center_m": center.tolist(), "size_m": size.tolist()})
+    values["wrist_boxes"] = checked
     return values
 
 

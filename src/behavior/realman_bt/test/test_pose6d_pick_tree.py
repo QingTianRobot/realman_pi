@@ -1,0 +1,216 @@
+"""config/behavior-trees/pose6d_pick.xml: escalation chain when nothing can be grasped."""
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).parents[4]
+TREE = ROOT / "config/behavior-trees/pose6d_pick.xml"
+CAPTURE = "25.99,28.98,105.06,5.48,38.98,-13.19"
+
+
+def _trees():
+    return {bt.attrib["ID"]: bt for bt in ET.parse(TREE).getroot().findall("BehaviorTree")}
+
+
+def _detects(tree):
+    return list(tree.iter("DetectPose6dTarget"))
+
+
+def test_three_viewpoints_each_with_its_own_seen_flag_and_the_fault_flag():
+    detects = _detects(_trees()["FindTarget"])
+    assert [d.attrib["objects_seen"] for d in detects] == ["{seen_default}", "{seen_left}", "{seen_right}"]
+    assert all(d.attrib["fault"] == "{policy_fault}" for d in detects)
+    assert all(d.attrib["screening_profiles"] == "strict,relaxed" for d in detects)
+    assert [d.attrib.get("plan_nudge", "false") for d in detects] == ["true", "false", "false"]
+
+
+def test_detect_left_and_right_have_no_nudge_ports():
+    """detect_left and detect_right must not remap any nudge_* port: unremapped setOutput calls
+    would otherwise resolve to the shared blackboard keys and silently erase detect_default's plan."""
+    detects = _detects(_trees()["FindTarget"])
+    nudge_attrs = {"nudge_available", "nudge_executed", "nudge_transit_joint_degrees", "nudge_above_joint_degrees",
+                   "nudge_down_pose", "nudge_end_pose", "nudge_up_pose"}
+    for detect in detects[1:]:  # detect_left, detect_right
+        assert nudge_attrs.isdisjoint(detect.attrib), (
+            f"{detect.attrib.get('name')} must not have nudge_* attributes")
+
+
+def test_every_viewpoint_is_guarded_by_the_fault_flag():
+    views = _trees()["FindTarget"].find(".//Fallback[@name='viewpoints']")
+    for view in views:
+        assert view[0].tag == "CheckBool" and view[0].attrib == {"key": "policy_fault", "expected": "false"}
+
+
+def test_at_most_three_rounds_and_the_nudge_runs_only_when_planned():
+    find = _trees()["FindTarget"]
+    retry = find.find(".//Retry[@name='look_rounds']")
+    assert retry.attrib["num_attempts"] == "3"
+    gate = retry.find(".//Fallback[@name='nudge_if_planned']")
+    assert gate[0].attrib == {"key": "nudge_available", "expected": "false"}
+    assert gate[1].tag == "SubTree" and gate[1].attrib["ID"] == "NudgePile"
+
+
+def test_nudge_available_and_nudge_failed_reset_per_pick_attempt():
+    """nudge_available and nudge_failed must be reset inside pick_attempt (not just at MainTree start)
+    so a nudge plan from attempt N never bleeds into attempt N+1."""
+    main = _trees()["MainTree"]
+    attempt = main.find(".//Sequence[@name='pick_attempt']")
+    set_bools = {c.attrib["key"]: c.attrib["value"] for c in attempt if c.tag == "SetBool"}
+    assert set_bools.get("nudge_available") == "false", "nudge_available must be reset in pick_attempt"
+    assert set_bools.get("nudge_failed") == "false", "nudge_failed must be reset in pick_attempt"
+    # Also verify MainTree-level init (belt_empty row is unique to MainTree top-level sequence).
+    top = main.find("Sequence[@name='pose6d_pick_run']")
+    top_bools = {c.attrib["key"]: c.attrib["value"] for c in top if c.tag == "SetBool"}
+    assert top_bools.get("nudge_available") == "false"
+    assert top_bools.get("nudge_failed") == "false"
+
+
+def test_nudge_closes_the_jaws_pushes_slowly_and_stops_the_run_if_a_motion_fails():
+    nudge = _trees()["NudgePile"]
+    ok, failed = list(nudge.find("Fallback"))
+    tags = [(c.tag, c.attrib.get("name")) for c in ok]
+    assert tags[:2] == [("MoveJ", "nudge_from_capture"), ("GripperOpenTo", "close_for_nudge")]
+    assert ok.find("GripperOpenTo").attrib["opening_m"] == "0.001"
+    moves = [c for c in ok if c.tag == "MoveL"]
+    assert [m.attrib["pose"] for m in moves] == ["{nudge_down_pose}", "{nudge_end_pose}", "{nudge_up_pose}"]
+    assert all(m.attrib["velocity_percent"] == "5" for m in moves)
+    assert any(c.tag == "SetBool" and c.attrib == {"key": "policy_fault", "value": "true"} for c in failed)
+    # nudge_failed=true must be set so nothing_to_pick can skip the capture return move.
+    assert any(c.tag == "SetBool" and c.attrib == {"key": "nudge_failed", "value": "true"} for c in failed)
+
+
+def test_capture_move_skipped_after_failed_nudge():
+    """After a failed nudge the arm is stopped mid-push; moving to capture is unsafe.
+    capture_or_stay must be a Fallback whose first child is CheckBool nudge_failed expected=true."""
+    end = _trees()["FindTarget"].find(".//Sequence[@name='nothing_to_pick']")
+    capture_fb = end.find("Fallback[@name='capture_or_stay']")
+    assert capture_fb is not None, "nothing_to_pick must have a Fallback[@name='capture_or_stay']"
+    guard, move = list(capture_fb)[:2]
+    assert guard.tag == "CheckBool" and guard.attrib == {"key": "nudge_failed", "expected": "true"}
+    assert move.tag == "MoveJ" and move.attrib.get("name") == "capture_after_search"
+    assert move.attrib["joint_degrees"] == CAPTURE
+
+
+def test_search_fault_classification_and_stopped_on_fault_in_nothing_to_pick():
+    """nothing_to_pick must classify search_fault (a pre-existing policy_fault from the search),
+    then end with stopped_on_fault → no_graspable_object → stop_search."""
+    end = _trees()["FindTarget"].find(".//Sequence[@name='nothing_to_pick']")
+    # classify_fault Fallback sets search_fault before the final SetBool policy_fault=true.
+    classify_fb = end.find("Fallback[@name='classify_fault']")
+    assert classify_fb is not None
+    seq, fallback_set = list(classify_fb)
+    assert seq.tag == "Sequence"
+    checks = list(seq)
+    assert checks[0].attrib == {"key": "policy_fault", "expected": "true"}
+    assert checks[1].attrib == {"key": "search_fault", "value": "true"}
+    assert fallback_set.attrib == {"key": "search_fault", "value": "false"}
+    # Terminal sequence: stopped_on_fault → no_graspable_object → stop_search.
+    children = list(end)
+    names = [c.attrib.get("name") for c in children if c.tag == "CheckBool"]
+    assert "stopped_on_fault" in names
+    assert names.index("stopped_on_fault") < names.index("no_graspable_object") < names.index("stop_search")
+    stopped = end.find("CheckBool[@name='stopped_on_fault']")
+    assert stopped.attrib == {"name": "stopped_on_fault", "key": "search_fault", "expected": "false"}
+
+
+def test_belt_empty_only_without_a_fault_and_with_nothing_seen():
+    end = _trees()["FindTarget"].find(".//Sequence[@name='nothing_to_pick']")
+    why = end.find(".//Sequence[@name='belt_is_empty']")
+    checks = [c.attrib for c in why if c.tag == "CheckBool"]
+    assert checks[0] == {"key": "policy_fault", "expected": "false"}
+    assert {"key": "seen_default", "expected": "false"} in checks and {"key": "seen_right", "expected": "false"} in checks
+    main = _trees()["MainTree"]
+    top = main.find("Sequence/Fallback")
+    assert top[-1].attrib == {"name": "belt_empty", "key": "belt_empty", "expected": "true"}
+
+
+def test_the_search_starts_and_ends_at_the_capture_pose():
+    find = _trees()["FindTarget"]
+    assert find.find(".//MoveJ[@name='view_default_pose']").attrib["joint_degrees"] == CAPTURE
+    assert find.find(".//MoveJ[@name='capture_after_search']").attrib["joint_degrees"] == CAPTURE
+
+
+def test_fault_is_set_before_the_return_move_so_a_failed_return_still_ends_the_run():
+    """A failed capture_after_search must not let RetryUnlessFault restart the search: belt_empty and
+    search_fault are classified and policy_fault=true is set before capture_or_stay runs."""
+    end = _trees()["FindTarget"].find(".//Sequence[@name='nothing_to_pick']")
+    order = [c.attrib.get("name") or f"{c.tag}:{c.attrib.get('key')}={c.attrib.get('value')}" for c in end]
+    assert order[:4] == ["why_nothing", "classify_fault", "SetBool:policy_fault=true", "capture_or_stay"]
+    assert order[4:] == ["stopped_on_fault", "no_graspable_object", "stop_search"]
+
+
+def test_a_failed_return_move_is_a_fault_not_an_empty_belt():
+    """capture_or_stay: when the return MoveJ fails, belt_empty is withdrawn (no false SUCCESS with the arm
+    away from the capture pose) and the end is stopped_on_fault."""
+    end = _trees()["FindTarget"].find(".//Sequence[@name='nothing_to_pick']")
+    failed = end.find("Fallback[@name='capture_or_stay']/Sequence[@name='capture_failed']")
+    assert failed is not None
+    sets = [c.attrib for c in failed if c.tag == "SetBool"]
+    assert {"key": "belt_empty", "value": "false"} in sets and {"key": "search_fault", "value": "true"} in sets
+    assert failed[-1].tag == "CheckBool"            # the branch itself fails
+
+
+def test_a_viewpoint_counts_as_empty_only_after_its_detection_ran():
+    """seen_* start true each round: a viewpoint whose MoveJ failed never ran its detection (which writes
+    objects_seen=false first), so it cannot make the round look empty."""
+    round_ = _trees()["FindTarget"].find(".//Sequence[@name='look_round']")
+    inits = {c.attrib["key"]: c.attrib["value"] for c in round_ if c.tag == "SetBool"}
+    assert inits == {"seen_default": "true", "seen_left": "true", "seen_right": "true"}
+
+
+def test_only_an_executed_push_becomes_the_previous_direction():
+    """NudgePile reports a finished push through nudge_executed; detect_default reads it (and resets it), so a
+    plan that was never pushed does not steer the next direction. Reset per pick attempt."""
+    trees = _trees()
+    assert _detects(trees["FindTarget"])[0].attrib["nudge_executed"] == "{nudge_executed}"
+    ok = trees["NudgePile"].find("Fallback/Sequence[@name='nudge']")
+    assert ok[-1].attrib == {"key": "nudge_executed", "value": "true"}
+    attempt = trees["MainTree"].find(".//Sequence[@name='pick_attempt']")
+    assert {"key": "nudge_executed", "value": "false"} in [c.attrib for c in attempt if c.tag == "SetBool"]
+
+
+GUARDED = {"transit", "prepare", "descend", "lift", "set_down", "leave",
+           "nudge_transit", "nudge_above", "nudge_down", "nudge_push", "nudge_up", "nudge_transit_back"}
+
+
+def _all_moves():
+    root = ET.parse(TREE).getroot()
+    return [m for tag in ("MoveJ", "MoveL") for m in root.iter(tag)]
+
+
+AT_THE_BELT = {"descend", "set_down", "nudge_down", "nudge_push"}
+
+
+def test_moves_near_the_belt_carry_the_shared_current_limit_settings():
+    main = _trees()["MainTree"]
+    values = {}
+    for key in ("current_limits_ma", "current_limits_belt_ma"):
+        found = [c for c in main.iter("SetBlackboard") if c.attrib["output_key"] == key]
+        assert len(found) == 1
+        values[key] = [float(v) for v in found[0].attrib["value"].split(",")]
+        assert len(values[key]) == 6
+    # The belt limits are tighter on every joint.
+    assert all(b < a for a, b in zip(values["current_limits_ma"], values["current_limits_belt_ma"]))
+    guarded = {m.attrib["name"]: m.attrib["current_limits_ma"] for m in _all_moves() if "current_limits_ma" in m.attrib}
+    assert set(guarded) == GUARDED
+    for name, value in guarded.items():
+        assert value == ("{current_limits_belt_ma}" if name in AT_THE_BELT else "{current_limits_ma}"), name
+
+
+def test_back_off_retries_with_a_wait_and_is_not_guarded():
+    back_off = _trees()["MainTree"].find(".//Sequence[@name='back_off']")
+    retry = back_off.find("Retry[@name='back_off_up_retry']")
+    assert int(retry.attrib["num_attempts"]) >= 6
+    up = retry.find(".//MoveL[@name='back_off_up']")
+    assert "current_limits_ma" not in up.attrib
+    assert retry.find(".//Delay") is not None and retry.find(".//AlwaysFailure") is not None
+
+
+def test_a_motion_failure_after_the_target_was_found_is_a_fault():
+    attempt = _trees()["MainTree"].find(".//Sequence[@name='pick_attempt']")
+    stop = attempt.find("Fallback[@name='pick_or_stop']")
+    names = [c.attrib.get("name") for c in stop.find("Sequence[@name='pick_motion']")]
+    assert names[:3] == ["open_to_width", "transit", "prepare"]
+    assert names[-2:] == ["transit_back", "capture_back"]
+    fault = stop.find("Sequence[@name='motion_fault']")
+    assert fault[0].attrib == {"key": "policy_fault", "value": "true"}
+    assert fault[1].attrib["name"] == "stopped_on_motion_fault"

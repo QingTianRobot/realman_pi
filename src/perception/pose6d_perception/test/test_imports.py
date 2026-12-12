@@ -22,6 +22,13 @@ import pytest
         "ik",
         "capture",
         "pipeline",
+        "gripper_sweep",
+        "object_render",
+        "bin_check",
+        "table_screening",
+        "scene_fixtures",
+        "replay",
+        "debug_bundle",
     ],
 )
 def test_all_modules_import(module_name):

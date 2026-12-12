@@ -1193,14 +1193,38 @@ def test_connect_invalid_handle_keeps_sdk_object_for_the_next_retry(monkeypatch)
     assert adapter.connect() == -1
 
     robot = InvalidHandleRobot.instances[-1]
-    # An id -1 handle is never registered in the SDK, and rm_destroy() would
-    # leave every later create invalid, so neither is called.
-    assert robot.calls == [("create", "192.0.2.123", 8080)]
+    # A failed create still takes an SDK handle slot, so it is deleted at once;
+    # rm_destroy() would leave every later create invalid, so it is not called.
+    assert robot.calls == [("create", "192.0.2.123", 8080), ("delete",)]
     assert adapter._robot is robot
     assert adapter._handle is None
     assert adapter.connected is False
     assert adapter.last_error == -1
     assert adapter.last_error_message == "SDK returned an invalid robot handle"
+
+
+def test_failed_reconnects_free_every_slot_they_take(monkeypatch):
+    """The SDK has 5 handle slots per process and a failed create keeps one: retries past
+    5 used to end in "robot num is max" for good (SJD r and m drivers, 2026-12-11)."""
+    InvalidHandleRobot.instances = []
+    _install_connecting_sdk(monkeypatch, InvalidHandleRobot)
+    adapter = RealManSdkAdapter(
+        ip="192.0.2.123",
+        port=8080,
+        thread_mode="RM_TRIPLE_MODE_E",
+        robot_model="RM65-B",
+        mock_mode=False,
+    )
+
+    for _ in range(8):
+        assert adapter.connect() == -1
+
+    robot = InvalidHandleRobot.instances[-1]
+    assert len(InvalidHandleRobot.instances) == 1
+    creates = sum(1 for call in robot.calls if call[0] == "create")
+    deletes = sum(1 for call in robot.calls if call[0] == "delete")
+    assert creates == deletes == 8
+    assert ("destroy",) not in robot.calls
 
 
 def test_connect_is_single_handle_and_disconnect_waits_for_blocking_create(monkeypatch):

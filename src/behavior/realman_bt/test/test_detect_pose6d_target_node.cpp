@@ -4,7 +4,9 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <stdexcept>
 #include <thread>
+#include <vector>
 
 #include "rclcpp/rclcpp.hpp"
 #include "rclcpp_action/rclcpp_action.hpp"
@@ -32,7 +34,19 @@ struct Fixture {
                           {"timeout_sec", timeout}};
     result.port_remap = {{"prepare_pose", "prepare_pose"}, {"prepare_joint_degrees", "prepare_joints"},
                          {"grasp_pose", "grasp_pose"}, {"grasp_joint_degrees", "grasp_joints"},
-                         {"grasp_width_m", "grasp_width"}, {"reason", "detect_reason"}};
+                         {"grasp_width_m", "grasp_width"}, {"reason", "detect_reason"},
+                         {"required_opening_m", "required_opening"},
+                         {"transit_pose", "transit_pose"}, {"transit_joint_degrees", "transit_joints"},
+                         {"arm_clearance_m", "arm_clearance"}, {"object_position", "object_position"},
+                         {"screening_profile", "screening_profile"},
+                         {"objects_seen", "objects_seen"},
+                         {"nudge_available", "nudge_available"},
+                         {"nudge_transit_joint_degrees", "nudge_transit"},
+                         {"nudge_above_joint_degrees", "nudge_above"},
+                         {"nudge_down_pose", "nudge_down"},
+                         {"nudge_end_pose", "nudge_end"},
+                         {"nudge_up_pose", "nudge_up"},
+                         {"fault", "fault"}};
     return result;
   }
   std::string read(const std::string& key) { return blackboard->get<std::string>(key).value_or("<unset>"); }
@@ -58,7 +72,8 @@ bool waitFree(const std::atomic<bool>& busy, std::chrono::seconds limit) {
 }
 
 struct ServerState {
-  // 0 ok, 1 no_candidate, 2 hold until canceled, 3 abort with reason=ok, 4 succeed with tool_mismatch
+  // 0 ok, 1 no_candidate, 2 hold until canceled, 3 abort with reason=ok, 4 succeed with tool_mismatch,
+  // 5 ok without motion_checked, 6 no_candidate with nudge plan
   std::atomic<int> mode{0};
   std::atomic<int> cancels{0};
   std::atomic<int> goals{0};
@@ -71,6 +86,12 @@ struct ServerState {
   std::atomic<int> goal_response_delay_ms{0};
   // timeout_sec of the most recently accepted goal.
   std::atomic<double> last_accepted_timeout{0.0};
+  std::atomic<int> last_avoid_count{-1};
+  std::atomic<double> last_avoid_radius{-1.0};
+  // Task 7: new goal fields recorded by the goal callback.
+  std::atomic<int> last_profiles{-1};
+  std::atomic<bool> last_plan_nudge{false};
+  std::atomic<int> last_previous_size{-1};
 };
 
 }  // namespace
@@ -78,6 +99,14 @@ struct ServerState {
 int main(int argc, char** argv) {
   assert(realman_bt::formatPose({{0.1, -0.2, 0.3}}, {{1, 0, 0, 0}}) == "0.1,-0.2,0.3,1,0,0,0");
   assert(realman_bt::formatJoints({{1, 2.5, -3, 4, 5, 6}}) == "1,2.5,-3,4,5,6");
+  assert(realman_bt::parseAvoidPositions("").empty() && realman_bt::parseAvoidPositions("  ").empty());
+  assert((realman_bt::parseAvoidPositions("0.1,0.2,-0.15;1,2,3") ==
+          std::vector<double>{0.1, 0.2, -0.15, 1, 2, 3}));
+  for (const char* bad : {"0.1,0.2", "0.1,0.2,0.3,0.4", "a,b,c", "0.1,0.2,nan", "1,2,3;", "1,2,3x"}) {
+    bool threw = false;
+    try { realman_bt::parseAvoidPositions(bad); } catch (const std::invalid_argument&) { threw = true; }
+    assert(threw);
+  }
 
   rclcpp::init(argc, argv);
   auto ros_node = std::make_shared<rclcpp::Node>("detect_pose6d_test");
@@ -87,13 +116,23 @@ int main(int argc, char** argv) {
 
   // Invalid ports fail before any ROS traffic.
   for (const auto& [port, value] : std::vector<std::pair<std::string, std::string>>{
-           {"arm_id", "x"}, {"timeout_sec", "0"}, {"timeout_sec", "nan"}, {"dry_run", "maybe"}}) {
+           {"arm_id", "x"}, {"timeout_sec", "0"}, {"timeout_sec", "nan"}, {"dry_run", "maybe"},
+           {"avoid_positions", "0.1,0.2"}, {"avoid_radius_m", "-0.01"}}) {
     Fixture f;
     auto config = f.config(ros_node.get(), false);
     config.port_values[port] = value;
     Node node("bad", config);
     assert(node.executeTick() == bt_core::NodeStatus::FAILURE);
     assert(!node.failureReason().empty());
+  }
+
+  // Task 7: missing ROS node handle: FAILURE with fault=true (configuration error, not retryable).
+  {
+    Fixture f;
+    Node node("no_ros_node", f.config(nullptr, false));
+    assert(node.executeTick() == bt_core::NodeStatus::FAILURE);
+    assert(!node.failureReason().empty());
+    assert(f.blackboard->get<bool>("fault").value_or(false));
   }
 
   // Dry run: SUCCESS, outputs written empty.
@@ -129,6 +168,11 @@ int main(int argc, char** argv) {
           return rclcpp_action::GoalResponse::REJECT;
         }
         state.last_accepted_timeout = goal->timeout_sec;
+        state.last_avoid_count = static_cast<int>(goal->avoid_positions_m.size());
+        state.last_avoid_radius = goal->avoid_radius_m;
+        state.last_profiles = static_cast<int>(goal->screening_profiles.size());
+        state.last_plan_nudge = goal->plan_nudge;
+        state.last_previous_size = static_cast<int>(goal->previous_nudge_direction.size());
         ++state.goals;
         return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
       },
@@ -176,6 +220,19 @@ int main(int argc, char** argv) {
             // A SUCCEEDED result whose reason is a server-side refusal, not vision.
             result->reason = "tool_mismatch";
             result->message = "active tool is tcpother";
+          } else if (state.mode == 6) {
+            // no_candidate with a checked nudge plan.
+            result->reason = "no_candidate";
+            result->instance_count = 5;
+            result->screening_profile = "relaxed";
+            result->nudge_available = true;
+            result->nudge_direction = {0, 1, 0};
+            result->nudge_quaternion_wxyz = {0, 1, 0, 0};
+            result->nudge_transit_joint_degrees = {1, 1, 1, 1, 1, 1};
+            result->nudge_above_joint_degrees = {2, 2, 2, 2, 2, 2};
+            result->nudge_down_position_m = {0.1, -0.03, -0.075};
+            result->nudge_end_position_m = {0.1, 0.03, -0.075};
+            result->nudge_up_position_m = {0.1, 0.03, 0.075};
           } else if (state.mode == 1) {
             result->reason = "no_candidate";
             result->message = "nothing reachable";
@@ -188,6 +245,16 @@ int main(int argc, char** argv) {
             result->grasp_quaternion_wxyz = {0, 1, 0, 0};
             result->grasp_joint_degrees = {6, 5, 4, 3, 2, 1};
             result->object_width_m = 0.031;
+            result->required_opening_m = 0.041;
+            result->t_base_object = {1, 0, 0, 0.4, 0, 1, 0, -0.2, 0, 0, 1, -0.15, 0, 0, 0, 1};
+            // mode 5: a target pose6d did not check (motion_plan disabled).
+            result->motion_checked = state.mode != 5;
+            if (result->motion_checked) {
+              result->transit_position_m = {0.1, 0.2, 0.45};
+              result->transit_quaternion_wxyz = {1, 0, 0, 0};
+              result->transit_joint_degrees = {1, 1, 1, 1, 1, 1};
+              result->arm_clearance_m = 0.05;
+            }
           }
           state.busy = false;
           handle->succeed(result);
@@ -205,7 +272,80 @@ int main(int argc, char** argv) {
     assert(f.read("grasp_pose") == "0.1,0.2,0.25,0,1,0,0");
     assert(f.read("grasp_joints") == "6,5,4,3,2,1");
     assert(f.read("grasp_width") == "0.031");
+    assert(f.read("required_opening") == "0.041");
+    assert(f.read("transit_pose") == "0.1,0.2,0.45,1,0,0,0");
+    assert(f.read("transit_joints") == "1,1,1,1,1,1");
+    assert(f.read("arm_clearance") == "0.05");
     assert(f.read("detect_reason") == "ok");
+    assert(f.read("object_position") == "0.4,-0.2,-0.15");
+    assert(state.last_avoid_count == 0 && state.last_avoid_radius == 0.0);
+  }
+
+  // avoid_positions from the blackboard go into the goal; RememberAvoidPosition appends object_position.
+  {
+    Fixture f;
+    state.mode = 0;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    f.blackboard->set<std::string>("failed_positions", "0.1,0.2,0.3");
+    auto config = f.config(ros_node.get(), false);
+    config.port_remap["avoid_positions"] = "failed_positions";
+    config.port_values["avoid_radius_m"] = "0.03";
+    Node node("avoid", config);
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::SUCCESS);
+    assert(state.last_avoid_count == 3 && state.last_avoid_radius == 0.03);
+
+    bt_core::NodeConfig remember_config;
+    remember_config.blackboard = f.blackboard;
+    remember_config.port_remap = {{"position", "object_position"}, {"list", "failed_positions"}};
+    realman_bt::RememberAvoidPositionNode remember("remember", remember_config);
+    assert(remember.executeTick() == bt_core::NodeStatus::SUCCESS);
+    assert(f.read("failed_positions") == "0.1,0.2,0.3;0.4,-0.2,-0.15");
+
+    // A missing list key starts a new list; an empty position (dry run) changes nothing.
+    f.blackboard->set<std::string>("object_position", "1,2,3");
+    remember_config.port_remap["list"] = "fresh_list";
+    realman_bt::RememberAvoidPositionNode fresh("fresh", remember_config);
+    assert(fresh.executeTick() == bt_core::NodeStatus::SUCCESS && f.read("fresh_list") == "1,2,3");
+    f.blackboard->set<std::string>("object_position", "");
+    realman_bt::RememberAvoidPositionNode empty("empty", remember_config);
+    assert(empty.executeTick() == bt_core::NodeStatus::SUCCESS && f.read("fresh_list") == "1,2,3");
+    f.blackboard->set<std::string>("object_position", "1,2");
+    realman_bt::RememberAvoidPositionNode bad("bad", remember_config);
+    assert(bad.executeTick() == bt_core::NodeStatus::FAILURE && f.read("fresh_list") == "1,2,3");
+  }
+
+  // ok without the arm-clearance check: FAILURE motion_unchecked by default, nothing written.
+  {
+    Fixture f;
+    state.mode = 5;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    Node node("unchecked", f.config(ros_node.get(), false));
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(f.read("detect_reason") == "motion_unchecked");
+    assert(f.read("grasp_joints").empty() && f.read("transit_joints").empty());
+    assert(f.read(realman_bt::kPolicyFailureReasonKey).find("motion_unchecked") != std::string::npos);
+  }
+
+  // require_motion_check=false accepts it, with empty transit outputs.
+  {
+    Fixture f;
+    state.mode = 5;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    auto config = f.config(ros_node.get(), false);
+    config.port_values["require_motion_check"] = "false";
+    Node node("unchecked_allowed", config);
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::SUCCESS);
+    assert(f.read("grasp_joints") == "6,5,4,3,2,1" && f.read("transit_joints").empty());
+  }
+
+  // A non-boolean require_motion_check is a port error.
+  {
+    Fixture f;
+    auto config = f.config(ros_node.get(), true);
+    config.port_values["require_motion_check"] = "maybe";
+    Node node("bad_check", config);
+    assert(node.executeTick() == bt_core::NodeStatus::FAILURE);
+    assert(node.failureReason().find("require_motion_check") != std::string::npos);
   }
 
   // no_candidate: FAILURE, outputs cleared even though a previous run had filled them.
@@ -407,6 +547,109 @@ int main(int argc, char** argv) {
     assert(node.failureReason().find("vision_failed") != std::string::npos);
     // The failure message must include the result code so callers can diagnose the problem.
     assert(node.failureReason().find("ABORTED") != std::string::npos);
+    assert(f.blackboard->get<bool>("fault").value_or(false));
+  }
+
+  // Task 7: no_candidate with a nudge plan: FAILURE, plan on the blackboard, fault untouched.
+  // The second run of the same node carries the planned direction as previous_nudge_direction.
+  {
+    Fixture f;
+    state.mode = 6;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    auto config = f.config(ros_node.get(), false);
+    config.port_values["plan_nudge"] = "true";
+    config.port_values["screening_profiles"] = "strict,relaxed";
+    Node node("nudge", config);
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(state.last_profiles == 2 && state.last_plan_nudge && state.last_previous_size == 0);
+    assert(f.blackboard->get<bool>("nudge_available").value_or(false));
+    assert(f.blackboard->get<bool>("objects_seen").value_or(false));
+    assert(!f.blackboard->get<bool>("fault").has_value());
+    assert(f.read("screening_profile") == "relaxed");
+    assert(f.read("nudge_above") == "2,2,2,2,2,2" && f.read("nudge_transit") == "1,1,1,1,1,1");
+    assert(f.read("nudge_down") == "0.1,-0.03,-0.075,0,1,0,0");
+    assert(f.read("nudge_end") == "0.1,0.03,-0.075,0,1,0,0");
+    assert(f.read("nudge_up") == "0.1,0.03,0.075,0,1,0,0");
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(state.last_previous_size == 3);
+  }
+
+  // With nudge_executed remapped, only a plan the tree reports as executed becomes the previous direction:
+  // a plan left unused (the search ended, a target was found elsewhere) is forgotten, and the node resets the
+  // flag once it has read it.
+  {
+    Fixture f;
+    state.mode = 6;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    auto config = f.config(ros_node.get(), false);
+    config.port_values["plan_nudge"] = "true";
+    config.port_remap["nudge_executed"] = "nudge_executed";
+    Node node("nudge_executed", config);
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(state.last_previous_size == 0);
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    f.blackboard->set<bool>("nudge_executed", false);           // plan not used
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(state.last_previous_size == 0);
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    f.blackboard->set<bool>("nudge_executed", true);            // NudgePile pushed along the last plan
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(state.last_previous_size == 3);
+    assert(!f.blackboard->get<bool>("nudge_executed").value_or(true));
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    f.blackboard->set<bool>("nudge_executed", false);           // the executed direction is kept
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(state.last_previous_size == 3);
+  }
+
+  // Task 7: a server-side refusal sets fault; no_candidate with plan_nudge=false does NOT clear
+  // nudge_available (the fix: only plan_nudge=true nodes touch nudge outputs).
+  {
+    Fixture f;
+    state.mode = 4;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    Node refused("refused", f.config(ros_node.get(), false));
+    assert(tickUntilDone(refused, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(f.blackboard->get<bool>("fault").value_or(false));
+    assert(!f.blackboard->get<bool>("objects_seen").value_or(true));
+    state.mode = 1;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    f.blackboard->set<bool>("nudge_available", true);
+    Node plain("plain", f.config(ros_node.get(), false));
+    assert(tickUntilDone(plain, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    // plan_nudge not set → false; nudge_available must remain true (not cleared).
+    assert(f.blackboard->get<bool>("nudge_available").value_or(false));
+  }
+
+  // plan_nudge=false does not write nudge outputs in start() or poll(): preset keys survive
+  // regardless of the server result (no nudge plan in mode 1; full nudge plan in mode 6).
+  {
+    // mode 1: no_candidate, server returns no nudge plan.
+    {
+      Fixture f;
+      state.mode = 1;
+      assert(waitFree(state.busy, std::chrono::seconds(5)));
+      f.blackboard->set<bool>("nudge_available", true);
+      f.blackboard->set<std::string>("nudge_down", "0.1,0.2,0.3,1,0,0,0");
+      Node node("plan_false_m1", f.config(ros_node.get(), false));
+      assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+      assert(f.blackboard->get<bool>("nudge_available").value_or(false));
+      assert(f.read("nudge_down") == "0.1,0.2,0.3,1,0,0,0");
+    }
+    // mode 6: no_candidate, server returns a full nudge plan — with plan_nudge=false it must NOT
+    // be written (detect_left / detect_right must never overwrite detect_default's plan).
+    {
+      Fixture f;
+      state.mode = 6;
+      assert(waitFree(state.busy, std::chrono::seconds(5)));
+      f.blackboard->set<bool>("nudge_available", true);
+      f.blackboard->set<std::string>("nudge_down", "0.1,0.2,0.3,1,0,0,0");
+      Node node("plan_false_m6", f.config(ros_node.get(), false));
+      assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+      assert(f.blackboard->get<bool>("nudge_available").value_or(false));
+      assert(f.read("nudge_down") == "0.1,0.2,0.3,1,0,0,0");
+    }
   }
 
   executor.cancel();

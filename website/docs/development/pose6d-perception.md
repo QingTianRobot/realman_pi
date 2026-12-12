@@ -330,7 +330,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 | `strict` | 使用配置的默认参数 |
 | `relaxed` | 仅把 `grasp_collision.minimum_cluster_pixels` 从 3 放宽到 15（需要更多像素才算碰撞，更小的深度聚簇不计为障碍）；下压角仍为 40° |
 
-以下参数在任何方案里都**不放宽**（配置加载时拒绝）：带面间隙 `support_clearance_m`（10 mm）、机械臂间距 / 工作区 / IK（`motion_plan`、`workspace_m`）、被压住检查（`cover_*`）、最小宽度 12 mm（`grasp_tables.min_width_m`）。
+以下参数在任何方案里都**不放宽**（配置加载时拒绝）：带面间隙 `support_clearance_m`（10 mm）、机械臂间距 / 工作区 / IK（`motion_plan`、`workspace_m`）、被压住检查（`cover_*`）、最小宽度 8 mm（`grasp_tables.min_width_m`）。
 
 放宽效果：在 SJD `r` 臂 25 个识别记录（196 个可靠位姿的插头，2026-12-11）的离线重放中，`minimum_cluster_pixels` 从 3 改为 15 后，能生成至少一个抓取的插头数从 19 个增至 40 个。
 

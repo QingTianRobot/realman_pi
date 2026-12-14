@@ -270,6 +270,15 @@ motion_plan:
   # Arms left out of the clearance check entirely (no capsules, no column). m stays powered off and is not used
   # (decided 2026-12-10); its column blocked every r grasp toward the middle of the cell.
   ignore_arms: [m]
+  # Fixed vertical keep-out cylinders standing on a layout arm's base position, checked even when that arm is
+  # ignored. middle: the column in the middle of the cell (at m's base). On 2026-12-14 (run 23) the r forearm hit it
+  # during a capture -> transit MoveJ (J1 26 -> 83 deg, contact near J1 66 deg, forearm surface ~66-69 mm from m's
+  # base axis at z ~0.46 m) while ignore_arms left nothing there; J1 reached 21.5 A and the r controller dropped
+  # off. Radius estimated from that contact (with minimum_clearance_m the arm keeps >= 80 mm from the axis); height
+  # not measured, 0.9 m covers the arm's reach. Replay of the 24 r paths chosen 2026-12-12/14 with radius 0.06:
+  # rejects the run 23 path plus 2 more (computed 2 and 16 mm); the capture pose keeps 53 mm.
+  columns:
+    - {name: middle, arm: m, radius_m: 0.06, height_m: 0.9}
   maximum_arm_state_age_sec: 1.0     # an arm with older or no joint states (powered off m) is an unknown column
   unknown_arm_column: {radius_m: 0.10, height_m: 0.50}
   # RM65 modified DH as the controllers report it (rm_get_DH_data); matches /<arm>/forward_kinematics.

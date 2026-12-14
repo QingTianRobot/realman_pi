@@ -140,3 +140,33 @@ def test_ignored_arms_are_left_out_of_the_scene():
     assert {name.split(".")[0] for name, *_ in ArmScene.from_layout(LAYOUT, "l", {}, config()).obstacles} == {"m", "r"}
     with pytest.raises(ValueError, match="ignore_arms"):
         config(ignore_arms="m")
+
+
+def test_a_fixed_column_at_an_ignored_arm_rejects_the_2026_12_14_transit():
+    # SJD run 23: r swung J1 26 -> 83 deg toward the middle column at m's base while m was ignored; the forearm
+    # hit it near J1 66 deg. The capture pose and a transit that ran clear the same day stay accepted.
+    capture = [25.99, 28.98, 105.06, 5.48, 38.98, -13.19]
+    hit = [capture, [83.2, 2.6, 109.6, -34.2, 61.4, -138.7], [83.2, 30.1, 128.2, -72.1, 31.3, -87.4]]
+    ran = [capture, [33.3, 1.4, 106.3, 15.6, 48.5, 104.6], [33.3, 26.0, 127.4, 82.0, 11.8, 33.3]]
+    l_parked = {"l": {"joint_degrees": list(np.degrees([.5477, .4965, 1.0785, .0363, 1.5854, -.0538])), "age_sec": .1}}
+    ignored = config(ignore_arms=["m"])
+    assert path_clearance(ArmScene.from_layout(LAYOUT, "r", l_parked, ignored), hit, ignored)["clearance_m"] > .02
+    cfg = config(ignore_arms=["m"], columns=[{"name": "middle", "arm": "m", "radius_m": .06, "height_m": .9}])
+    scene = ArmScene.from_layout(LAYOUT, "r", l_parked, cfg)
+    result = path_clearance(scene, hit, cfg)
+    assert result["obstacle"] == "column.middle" and result["own_part"] in ("upper", "fore") and result["clearance_m"] < 0
+    assert path_clearance(scene, ran, cfg)["clearance_m"] > .02
+    assert scene.pose_clearance(capture, cfg)[0] > .02
+
+
+def test_column_validation():
+    good = {"name": "middle", "arm": "m", "radius_m": .06, "height_m": .9}
+    assert config(columns=[good])["columns"] == [good] and config()["columns"] == []
+    for bad, match in (({**good, "radius_m": 0}, "radius_m"), ({**good, "arm": ""}, "arm"),
+                       ({**good, "name": ""}, "name")):
+        with pytest.raises(ValueError, match=match):
+            config(columns=[bad])
+    with pytest.raises(ValueError, match="twice"):
+        config(columns=[good, good])
+    with pytest.raises(ValueError, match="not in the layout"):
+        ArmScene.from_layout(LAYOUT, "r", {}, config(columns=[{**good, "arm": "x"}]))

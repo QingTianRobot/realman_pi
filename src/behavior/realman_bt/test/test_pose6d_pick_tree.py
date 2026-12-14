@@ -169,7 +169,9 @@ def test_only_an_executed_push_becomes_the_previous_direction():
 
 
 GUARDED = {"transit", "prepare", "descend", "lift", "set_down", "leave",
-           "nudge_transit", "nudge_above", "nudge_down", "nudge_push", "nudge_up", "nudge_transit_back"}
+           "nudge_transit", "nudge_above", "nudge_down", "nudge_push", "nudge_up", "nudge_transit_back",
+           # return moves, guarded since the 2026-12-14 middle-column hit
+           "transit_back", "capture_back", "capture_after_search", "nudge_from_capture"}
 
 
 def _all_moves():
@@ -194,6 +196,9 @@ def test_moves_near_the_belt_carry_the_shared_current_limit_settings():
     assert set(guarded) == GUARDED
     for name, value in guarded.items():
         assert value == ("{current_limits_belt_ma}" if name in AT_THE_BELT else "{current_limits_ma}"), name
+    # Every guarded move stops after the shared short sustain (0.05 s) instead of the 0.2 s node default.
+    # A literal: a SetBlackboard value is a string and the port reads a double (the dry run rejects the goal).
+    assert all(m.attrib.get("current_sustain_sec") == "0.05" for m in _all_moves() if "current_limits_ma" in m.attrib)
 
 
 def test_back_off_retries_with_a_wait_and_is_not_guarded():

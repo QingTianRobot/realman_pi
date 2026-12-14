@@ -1,6 +1,7 @@
 """Whole-arm clearance along joint paths: capsules for this arm's links, wrist camera and gripper against the
 other arms (live joint states), unknown arms (a conservative column), keep-out fence boxes (fixed fixtures such as
-the rail between the arms) and the shared pedestal.
+the rail between the arms), fixed vertical columns standing at an arm's base (the middle column r hit on
+2026-12-14 while m was left out of the check) and the shared pedestal.
 
 Everything is pure numpy in the planning arm's BASE frame (metres, joint angles in degrees). Kinematics is the
 controller's modified DH (``rm_get_DH_data``), so flange poses match the driver's forward kinematics. The body
@@ -40,6 +41,7 @@ def validate_motion_plan_config(raw) -> dict:
     if type(value.get("check_pedestal")) is not bool:
         raise ValueError("motion_plan.check_pedestal must be true or false")
     value["fences"] = _validate_fences(value.get("fences", []))
+    value["columns"] = _validate_columns(value.get("columns", []))
     ignored = value.get("ignore_arms", [])
     if not isinstance(ignored, list) or not all(isinstance(name, str) and name for name in ignored):
         raise ValueError("motion_plan.ignore_arms must be a list of arm names")
@@ -91,6 +93,27 @@ def _validate_fences(raw) -> list:
         names.add(name)
         fences.append({"name": name, "min_m": lo.tolist(), "max_m": hi.tolist()})
     return fences
+
+
+def _validate_columns(raw) -> list:
+    """Fixed vertical keep-out cylinders [{"name", "arm", "radius_m", "height_m"}] standing on a layout arm's base
+    position (world z up from that base), kept whatever that arm's state is or whether it is ignored."""
+    if not isinstance(raw, list):
+        raise ValueError("motion_plan.columns must be a list")
+    columns, names = [], set()
+    for entry in raw:
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"]:
+            raise ValueError("motion_plan.columns entries need a name")
+        name = entry["name"]
+        if not isinstance(entry.get("arm"), str) or not entry["arm"]:
+            raise ValueError(f"motion_plan.columns.{name}.arm must name a layout arm")
+        if name in names:
+            raise ValueError(f"motion_plan.columns.{name} is listed twice")
+        names.add(name)
+        columns.append({"name": name, "arm": entry["arm"],
+                        "radius_m": _positive(entry, "radius_m", f"columns.{name}.radius_m"),
+                        "height_m": _positive(entry, "height_m", f"columns.{name}.height_m")})
+    return columns
 
 
 def flange_frames(joint_degrees, dh) -> list:
@@ -208,6 +231,13 @@ class ArmScene:
                 foot = T_base_other[:3, 3]
                 obstacles.append((f"{other}.column", foot, foot + T_base_other[:3, 2] * column["height_m"],
                                   column["radius_m"]))
+        for column in config.get("columns", []):
+            if column["arm"] not in robots:
+                raise ValueError(f"motion_plan.columns.{column['name']}: arm {column['arm']} is not in the layout")
+            foot = _pose_matrix(robots[column["arm"]])[:3, 3]
+            ends = np.array([[*foot, 1.0], [*(foot + [0.0, 0.0, column["height_m"]]), 1.0]])
+            local = (T_base_world @ ends.T).T[:, :3]
+            obstacles.append((f"column.{column['name']}", local[0], local[1], column["radius_m"]))
         pedestal = None
         block = layout.get("pedestal") if config["check_pedestal"] else None
         if block:

@@ -160,6 +160,12 @@ bt_core::PortsList GripperCloseCheckNode::providedPorts() {
                                       "window comes from it and the squeeze range instead of min/max_position"),
       bt_core::InputPort<double>("min_squeeze_m", "0.003", "Least the soft pads must squeeze the object (m)"),
       bt_core::InputPort<double>("max_squeeze_m", "0.012", "Most the pads may squeeze it before it counts as missed (m)"),
+      bt_core::InputPort<double>("max_squeeze_ratio", "0",
+                                 "Also cap the squeeze at this fraction of object_width_m (0 = off); a thin grasp "
+                                 "that closes nearly flat has pinched an edge"),
+      bt_core::InputPort<bool>("require_torque", "true",
+                               "Fail when the jaws reach the closed target without the torque stop (empty), "
+                               "whatever the position"),
       bt_core::InputPort<double>("full_opening_m", "0.0965", "Jaw opening at percentage 1 (fully open), metres"),
       bt_core::InputPort<double>("open_raw", "50", "Raw position of the fully open jaws (gripper open_position)"),
       bt_core::InputPort<double>("closed_raw", "8500", "Raw position of the fully closed jaws (close_position)"),
@@ -170,13 +176,20 @@ bt_core::PortsList GripperCloseCheckNode::providedPorts() {
 
 std::pair<double, double> GripperCloseCheckNode::windowForWidth(double object_width_m, double min_squeeze_m,
                                                                 double max_squeeze_m, double full_opening_m,
-                                                                double open_raw, double closed_raw) {
+                                                                double open_raw, double closed_raw,
+                                                                double max_squeeze_ratio) {
   if (!std::isfinite(object_width_m) || object_width_m <= 0.0) {
     throw std::invalid_argument("object_width_m must be positive");
   }
   if (!std::isfinite(min_squeeze_m) || !std::isfinite(max_squeeze_m) || min_squeeze_m < 0.0 ||
       min_squeeze_m > max_squeeze_m) {
     throw std::invalid_argument("squeeze range must satisfy 0 <= min_squeeze_m <= max_squeeze_m");
+  }
+  if (!std::isfinite(max_squeeze_ratio) || max_squeeze_ratio < 0.0) {
+    throw std::invalid_argument("max_squeeze_ratio must be >= 0 (0 = off)");
+  }
+  if (max_squeeze_ratio > 0.0) {
+    max_squeeze_m = std::max(min_squeeze_m, std::min(max_squeeze_m, max_squeeze_ratio * object_width_m));
   }
   if (!std::isfinite(full_opening_m) || full_opening_m <= 0.0) {
     throw std::invalid_argument("full_opening_m must be positive");
@@ -189,6 +202,10 @@ std::pair<double, double> GripperCloseCheckNode::windowForWidth(double object_wi
   };
   // Less squeeze = a wider gap = a lower raw position.
   return {raw(object_width_m - min_squeeze_m), raw(object_width_m - max_squeeze_m)};
+}
+
+bool GripperCloseCheckNode::closedWithoutTorque(const std::string& reply) {
+  return reply.rfind("close: position", 0) == 0;
 }
 
 void GripperCloseCheckNode::initialize() {
@@ -222,11 +239,13 @@ bt_core::NodeStatus GripperCloseCheckNode::fail(const std::string& reason) {
 
 bt_core::NodeStatus GripperCloseCheckNode::tick() {
   double min_position = 0.0, max_position = 0.0, settle = 0.0, timeout = 0.0;
+  bool require_torque = true;
   try {
     min_position = getInput<double>("min_position").value_or(7600.0);
     max_position = getInput<double>("max_position").value_or(8100.0);
     settle = getInput<double>("settle_sec").value_or(0.3);
     timeout = getInput<double>("timeout_sec").value_or(25.0);
+    require_torque = getInput<bool>("require_torque").value_or(true);
     const bool dry_run = getInput<bool>("dry_run").value_or(true);
     const std::string width_text = getInput<std::string>("object_width_m").value_or("");
     const bool width_wired = config().port_remap.count("object_width_m") != 0;
@@ -234,7 +253,8 @@ bt_core::NodeStatus GripperCloseCheckNode::tick() {
       std::tie(min_position, max_position) = windowForWidth(
           parseNumber(width_text, "object_width_m"), getInput<double>("min_squeeze_m").value_or(0.003),
           getInput<double>("max_squeeze_m").value_or(0.012), getInput<double>("full_opening_m").value_or(0.0965),
-          getInput<double>("open_raw").value_or(50.0), getInput<double>("closed_raw").value_or(8500.0));
+          getInput<double>("open_raw").value_or(50.0), getInput<double>("closed_raw").value_or(8500.0),
+          getInput<double>("max_squeeze_ratio").value_or(0.0));
     }
     if (!std::isfinite(min_position) || !std::isfinite(max_position) || min_position > max_position) {
       throw std::invalid_argument("min_position must not exceed max_position");
@@ -269,6 +289,11 @@ bt_core::NodeStatus GripperCloseCheckNode::tick() {
     replied_ = true;
     replied_at_ = now;
     recordPolicyEvent(blackboard(), "INFO", name(), "closed", call_->message);
+    if (require_torque && closedWithoutTorque(call_->message)) {
+      // SJD 2026-12-12 run 17: a 9 mm grasp read 8450 after the lift, inside its window, but the jaws had simply
+      // reached the closed target with nothing between them.
+      return fail("jaws closed without gripping anything (" + call_->message + ")");
+    }
   }
   if (replied_ && std::chrono::duration<double>(now - replied_at_).count() >= settle) {
     double position = 0.0;

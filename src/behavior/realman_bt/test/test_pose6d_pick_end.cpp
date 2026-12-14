@@ -99,7 +99,7 @@ struct GripperOpenToStub final : MotionStub {
 struct GripperCloseCheckStub final : MotionStub {
   using MotionStub::MotionStub;
   static bt_core::PortsList providedPorts() {
-    return stringPorts({"arm_id", "dry_run", "object_width_m", "close_position"});
+    return stringPorts({"arm_id", "dry_run", "object_width_m", "max_squeeze_ratio", "close_position"});
   }
 };
 // Delay is a real wait in the tree (5 s between back-off tries); here it only counts.

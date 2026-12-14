@@ -285,7 +285,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 | 3 | `GripperOpenTo open_to_width` | 只张开到 `required_opening_m`，不全开（见上文「夹爪的弧形行程」） |
 | 4 | `MoveJ transit`、`MoveJ prepare` | 先过渡位再准备位 |
 | 5 | `MoveL descend` | 5 % 速度直线下到抓取位 |
-| 6 | `GripperCloseCheck close_on_object` | 闭合后读数须落在按这次抓取的物体宽度 `grasp_width_m` 算出的窗口里：软指垫把物体压缩 3–12 mm（`min_squeeze_m`、`max_squeeze_m`）后的指间距，按夹爪驱动的开口换算（原始值 = 8500 − 间距 / 0.0965 × 8450）。14 mm 插头颈约为 7537–8325（2026-12-10 夹好的为 7700–7950；空夹约 8500，夹到角上提前停住约 6700），40 mm 本体约为 5260–6048（2026-12-11 实测 5842） |
+| 6 | `GripperCloseCheck close_on_object` | 闭合后读数须落在按这次抓取的物体宽度 `grasp_width_m` 算出的窗口里：软指垫把物体压缩 3–12 mm（`min_squeeze_m`、`max_squeeze_m`）后的指间距，按夹爪驱动的开口换算（原始值 = 8500 − 间距 / 0.0965 × 8450）。14 mm 插头颈约为 7537–8325（2026-12-10 夹好的为 7700–7950；空夹约 8500，夹到角上提前停住约 6700），40 mm 本体约为 5260–6048（2026-12-11 实测 5842）。树里还设了 `max_squeeze_ratio="0.75"`：压缩量上限同时不超过物体宽度的 75%，薄的抓取合得太紧（只捏住了边缘）也算没夹住。9 mm 的底座圆盘窗口因此是 7975–8303（2026-12-12 夹住的为 7979、7996、8244，提起就掉的为 8399、8416）；14 mm 颈部为 7537–8194，40 mm 本体不变。夹爪应答是 `close: position`（走到闭合位才停、没有出现力矩停止，说明两指之间没有东西）时一律判为没夹住（`require_torque`，默认 true）：2026-12-12 第 17 次提起后读数 8450 落在 9 mm 窗口里，实际是空夹 |
 | 7 | `MoveL lift`、`GripperCloseCheck still_held` | 直线抬回准备位，再闭合一次确认没掉（掉了会合到约 8500） |
 | 8 | `MoveL set_down`、`GripperOpenTo release`、`MoveL leave` | 下到抓取位上方 3 mm（`offset_z_m="0.003"`），张开，直线回准备位 |
 | 9 | `MoveJ transit_back`、`MoveJ capture_back`、`CheckBool` | 经过渡位回采集位；`pose6d_pick_ok` 决定整棵树成功或失败 |
@@ -310,7 +310,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 - **`MoveJ` / `MoveL` 的电流保护端口**：`current_limits_ma`（六个正数，mA，按绝对值比较；空 = 不保护）和 `current_sustain_sec`（默认 0.2）。保护触发时按超时的方式取消 goal，失败原因形如 `MoveL stopped on overcurrent: J3 9000 mA > 8000 mA for 0.2 s`。
 - **`Delay`、`AlwaysFailure`、`SetBlackboard`**：vendored BehaviorTree 库里现成的节点，执行器从这次起注册它们；`back_off_up` 的等待重试和电流限值设定用到。
 - **`GripperOpenTo`**：调用 `/<gripper>/percentage`，`percentage = opening_m / 0.0965`，截断到 [0, 1]。开口与百分比并非严格线性，但 0.25（24 mm）实测可用。
-- **`GripperCloseCheck`**：调用 `/<gripper>/close`，应答 0.3 s 后读 `/<gripper>/position`，按窗口判断。接了 `object_width_m` 时窗口由物体宽度和压缩量算出，`min_position`/`max_position` 不再起作用；没接时仍用这两个固定值。`grasp_check` 服务会把提前停住误报为夹住，所以不用它。2026-12-11 第一次整棵树实跑：两次夹颈停在 7215、7241，按换算指间距约 14.7 mm、几乎没压缩，现场看到是下降时指尖蹭到插头、插头偏了，软指垫再一变形，没有夹正；这种情况仍判为没夹住。
+- **`GripperCloseCheck`**：调用 `/<gripper>/close`，应答 0.3 s 后读 `/<gripper>/position`，按窗口判断。接了 `object_width_m` 时窗口由物体宽度和压缩量算出，`min_position`/`max_position` 不再起作用；没接时仍用这两个固定值。`grasp_check` 服务会把提前停住误报为夹住，所以不用它。`max_squeeze_ratio`（默认 0 = 关闭）把压缩量上限再限制到物体宽度的这个比例；`require_torque`（默认 true）在 `/close` 应答以 `close: position` 开头时直接失败，不看读数。2026-12-11 第一次整棵树实跑：两次夹颈停在 7215、7241，按换算指间距约 14.7 mm、几乎没压缩，现场看到是下降时指尖蹭到插头、插头偏了，软指垫再一变形，没有夹正；这种情况仍判为没夹住。
 - **`RememberAvoidPosition`**：把 `position`（`x,y,z`）追加到 `list` 指向的黑板键（`x,y,z;x,y,z`，键不存在视为空表）。`position` 为空（dry run）时不改动。`DetectPose6dTarget` 的 `avoid_positions` 读同一个键，放进 goal 的 `avoid_positions_m`；pose6d 对原点（基座系）落在任一点 `avoid_radius_m` 内的实例不做抓取筛选，原因记为「跳过：……之前抓取失败」。
 
 位置窗口只对这款插头标定过；换物体前先手动闭合几次，看夹住时停在哪里，再改 XML 里的 `min_position` / `max_position`。

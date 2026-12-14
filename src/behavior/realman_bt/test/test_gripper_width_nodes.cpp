@@ -53,7 +53,7 @@ struct FakeGripper {
           ++close_calls;
           position = close_stop;
           response->success = success;
-          response->message = success ? "close: torque" : "gripper disabled";
+          response->message = success ? close_reply : "gripper disabled";
         });
   }
   void spin() {
@@ -72,6 +72,7 @@ struct FakeGripper {
   rclcpp::Service<Trigger>::SharedPtr close_service;
   double position{6400.0};
   double close_stop{7876.0};
+  std::string close_reply{"close: torque (pos_fb=7876)"};
   bool publishing{true};
   int percentage_calls{0};
   int close_calls{0};
@@ -268,6 +269,49 @@ void testCloseCheckJudgesAgainstTheObjectWidthWindow() {
   }
 }
 
+void testCloseCheckFailsWhenTheJawsCloseWithoutTorque() {
+  // SJD 2026-12-12 run 17: still_held read 8450 (inside the 9 mm window) after a "position" stop: empty jaws.
+  for (const auto& [reply, require, expected] :
+       {std::tuple<std::string, std::string, NodeStatus>{"close: position (pos_fb=8030)", "true", NodeStatus::FAILURE},
+        std::tuple<std::string, std::string, NodeStatus>{"close: torque (pos_fb=8030)", "true", NodeStatus::SUCCESS},
+        std::tuple<std::string, std::string, NodeStatus>{"close: position (pos_fb=8030)", "false",
+                                                         NodeStatus::SUCCESS}}) {
+    Fixture<GripperCloseCheckNode> f({{"arm_id", "r"}, {"dry_run", "false"}, {"object_width_m", "0.009"},
+                                      {"max_squeeze_ratio", "0.75"}, {"require_torque", require},
+                                      {"settle_sec", "0.05"}, {"timeout_sec", "2"}});
+    f.gripper.serve();
+    f.gripper.close_stop = 8030.0;                     // inside the 9 mm window either way
+    f.gripper.close_reply = reply;
+    assert(f.run(3s) == expected);
+    if (expected == NodeStatus::FAILURE) {
+      assert(f.node->failureReason().find("without gripping") != std::string::npos);
+    }
+  }
+  assert(GripperCloseCheckNode::closedWithoutTorque("close: position (pos_fb=8502)"));
+  assert(!GripperCloseCheckNode::closedWithoutTorque("close: torque (pos_fb=7987)"));
+  assert(!GripperCloseCheckNode::closedWithoutTorque("close: timeout (pos_fb=100)"));
+}
+
+void testSqueezeRatioCapsAThinGraspsWindow() {
+  // SJD 2026-12-12, 9 mm base-face grasps: held at 7979, 7996, 8244; dropped on the lift after 8399, 8416.
+  const auto thin = GripperCloseCheckNode::windowForWidth(0.009, 0.003, 0.012, 0.0965, 50.0, 8500.0, 0.75);
+  for (const double held : {7979.0, 7996.0, 8244.0}) assert(held >= thin.first && held <= thin.second);
+  for (const double pinched : {8399.0, 8416.0}) assert(pinched > thin.second);
+  // The 14 mm neck's good stops (7700-7950) stay inside; the 40 mm window does not change (12 mm < 30 mm).
+  const auto neck = GripperCloseCheckNode::windowForWidth(0.014, 0.003, 0.012, 0.0965, 50.0, 8500.0, 0.75);
+  for (const double good : {7700.0, 7950.0}) assert(good >= neck.first && good <= neck.second);
+  const auto body = GripperCloseCheckNode::windowForWidth(0.040, 0.003, 0.012, 0.0965, 50.0, 8500.0, 0.75);
+  const auto body_off = GripperCloseCheckNode::windowForWidth(0.040, 0.003, 0.012, 0.0965, 50.0, 8500.0);
+  assert(body == body_off);
+  bool threw = false;
+  try {
+    (void)GripperCloseCheckNode::windowForWidth(0.009, 0.003, 0.012, 0.0965, 50.0, 8500.0, -0.1);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  assert(threw);
+}
+
 void testCloseCheckDryRunToleratesAWidthOnlyALiveDetectionFills() {
   bt_core::NodeConfig node_config;
   PolicyTaskConfig config;
@@ -302,6 +346,8 @@ int main(int argc, char** argv) {
   testWindowForWidthFollowsTheDriverOpeningMap();
   testCloseCheckJudgesAgainstTheObjectWidthWindow();
   testCloseCheckDryRunToleratesAWidthOnlyALiveDetectionFills();
+  testCloseCheckFailsWhenTheJawsCloseWithoutTorque();
+  testSqueezeRatioCapsAThinGraspsWindow();
   rclcpp::shutdown();
   return 0;
 }

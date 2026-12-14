@@ -70,9 +70,15 @@ class GripperCloseCheckNode final : public bt_core::ActionNode {
 
   // Raw stop window {min, max} for an object object_width_m wide: the jaw gap after the soft pads squeeze it by
   // min_squeeze_m .. max_squeeze_m, converted the way the gripper driver maps an opening to a raw position
-  // (raw = closed_raw - gap / full_opening_m * (closed_raw - open_raw)); a gap below 0 counts as 0.
+  // (raw = closed_raw - gap / full_opening_m * (closed_raw - open_raw)); a gap below 0 counts as 0. With
+  // max_squeeze_ratio > 0 the squeeze is also capped at that fraction of the width, so a thin grasp that closes
+  // nearly flat (pinching an edge) is not counted as held.
   static std::pair<double, double> windowForWidth(double object_width_m, double min_squeeze_m, double max_squeeze_m,
-                                                  double full_opening_m, double open_raw, double closed_raw);
+                                                  double full_opening_m, double open_raw, double closed_raw,
+                                                  double max_squeeze_ratio = 0.0);
+  // True when the /close reply says the jaws reached their closed target without the torque stop (nothing between
+  // them), e.g. "close: position (pos_fb=8450)" from gripper_manager.
+  static bool closedWithoutTorque(const std::string& reply);
 
  private:
   using Clock = std::chrono::steady_clock;

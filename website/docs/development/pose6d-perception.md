@@ -286,7 +286,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 | 4 | `MoveJ transit`、`MoveJ prepare` | 先过渡位再准备位 |
 | 5 | `MoveL descend` | 5 % 速度直线下到抓取位 |
 | 6 | `GripperCloseCheck close_on_object` | 闭合后读数须落在按这次抓取的物体宽度 `grasp_width_m` 算出的窗口里：软指垫把物体压缩 3–12 mm（`min_squeeze_m`、`max_squeeze_m`）后的指间距，按夹爪驱动的开口换算（原始值 = 8500 − 间距 / 0.0965 × 8450）。14 mm 插头颈约为 7537–8325（2026-12-10 夹好的为 7700–7950；空夹约 8500，夹到角上提前停住约 6700），40 mm 本体约为 5260–6048（2026-12-11 实测 5842）。树里还设了 `max_squeeze_ratio="0.75"`：压缩量上限同时不超过物体宽度的 75%，薄的抓取合得太紧（只捏住了边缘）也算没夹住。9 mm 的底座圆盘窗口因此是 7975–8303（2026-12-12 夹住的为 7979、7996、8244，提起就掉的为 8399、8416）；14 mm 颈部为 7537–8194，40 mm 本体不变。夹爪应答是 `close: position`（走到闭合位才停、没有出现力矩停止，说明两指之间没有东西）时一律判为没夹住（`require_torque`，默认 true）：2026-12-12 第 17 次提起后读数 8450 落在 9 mm 窗口里，实际是空夹 |
-| 7 | `MoveL lift`、`GripperCloseCheck still_held` | 直线抬回准备位，再闭合一次确认没掉（掉了会合到约 8500） |
+| 7 | `MoveL lift`、`GripperCloseCheck still_held` | 直线抬回准备位，再闭合一次确认没掉（掉了会合到约 8500，应答为 `close: position`，由 `require_torque` 判失败）。这一步不设 `max_squeeze_ratio`，窗口上限回到默认的 12 mm 压缩（14 mm 颈部 8325，9 mm 圆盘到 8500）：提起后再闭合会再压紧一些，2026-12-14 第 22、26 次两次都是力矩停止在 8347、8244，却被 0.75 的上限判成掉了，白白多试一次 |
 | 8 | `MoveL set_down`、`GripperOpenTo release`、`MoveL leave` | 下到抓取位上方 3 mm（`offset_z_m="0.003"`），张开，直线回准备位 |
 | 9 | `MoveJ transit_back`、`MoveJ capture_back`、`CheckBool` | 经过渡位回采集位；`pose6d_pick_ok` 决定整棵树成功或失败 |
 

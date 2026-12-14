@@ -45,7 +45,8 @@
      A failed MoveJ to an alternate viewpoint only skips that viewpoint.
 
      Right arm only: capture joints measured on r; the close window follows grasp_width_m (GripperCloseCheck object_width_m),
-     with the squeeze capped at 75% of the width (2026-12-12: 9 mm base-face grasps held at 7979-8244 and dropped after
+     with the squeeze of the first close (close_on_object; still_held re-closes tighter and is not capped) capped at
+     75% of the width (2026-12-12: 9 mm base-face grasps held at 7979-8244 and dropped after
      8399-8416), and a close that reaches the closed target without the torque stop always fails (empty jaws). dry_run=true (executor default) sends
      nothing; detection dry run succeeds with objects_seen=true so the first viewpoint always finds a target. -->
 <root main_tree_to_execute="MainTree"
@@ -96,8 +97,11 @@
                     <GripperCloseCheck name="close_on_object" arm_id="r" dry_run="{dry_run}"
                                        object_width_m="{grasp_width_m}" max_squeeze_ratio="0.75" close_position="{close_position}"/>
                     <MoveL name="lift" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
+                    <!-- No max_squeeze_ratio here: the re-close after the lift squeezes further (2026-12-14: 8107 -> 8244
+                         and 8287 -> 8347 with the gripper stopping on torque), so the 0.75 cap of close_on_object
+                         rejected holds. require_torque still fails an empty close (it ends at 8450 on position). -->
                     <GripperCloseCheck name="still_held" arm_id="r" dry_run="{dry_run}"
-                                       object_width_m="{grasp_width_m}" max_squeeze_ratio="0.75" close_position="{held_position}"/>
+                                       object_width_m="{grasp_width_m}" close_position="{held_position}"/>
                     <MoveL name="set_down" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" offset_z_m="0.003"
                            velocity_percent="5" timeout_sec="60"/>
                     <GripperOpenTo name="release" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>

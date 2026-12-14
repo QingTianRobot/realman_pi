@@ -219,3 +219,11 @@ def test_a_motion_failure_after_the_target_was_found_is_a_fault():
     fault = stop.find("Sequence[@name='motion_fault']")
     assert fault[0].attrib == {"key": "policy_fault", "value": "true"}
     assert fault[1].attrib["name"] == "stopped_on_motion_fault"
+
+
+def test_only_the_first_close_caps_the_squeeze_and_both_need_torque():
+    checks = {c.attrib["name"]: c.attrib for c in _trees()["MainTree"].iter("GripperCloseCheck")}
+    assert checks["close_on_object"].get("max_squeeze_ratio") == "0.75"
+    # The re-close after the lift squeezes further on a held object (2026-12-14: 8107 -> 8244 on torque).
+    assert "max_squeeze_ratio" not in checks["still_held"]
+    assert all(attrib.get("require_torque", "true") == "true" for attrib in checks.values())

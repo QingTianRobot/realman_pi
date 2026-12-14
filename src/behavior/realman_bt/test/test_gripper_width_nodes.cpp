@@ -310,6 +310,12 @@ void testSqueezeRatioCapsAThinGraspsWindow() {
     threw = true;
   }
   assert(threw);
+  // still_held runs without the ratio: torque stops after the lift re-close (SJD 2026-12-14: neck 8244,
+  // 9 mm disk 8347) pass, while a fully closed 8450 on a 14 mm neck stays out.
+  const auto neck_held = GripperCloseCheckNode::windowForWidth(0.014, 0.003, 0.012, 0.0965, 50.0, 8500.0);
+  assert(8244.0 <= neck_held.second && 8450.0 > neck_held.second);
+  const auto thin_held = GripperCloseCheckNode::windowForWidth(0.009, 0.003, 0.012, 0.0965, 50.0, 8500.0);
+  assert(8347.0 <= thin_held.second);
 }
 
 void testCloseCheckDryRunToleratesAWidthOnlyALiveDetectionFills() {

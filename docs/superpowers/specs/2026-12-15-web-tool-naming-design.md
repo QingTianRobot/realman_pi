@@ -24,7 +24,7 @@
 
 - 名字 = yaml 里的逻辑键 = `controller_name`。
 - 正则 `^[A-Za-z][A-Za-z0-9_]{0,8}$`：字母开头（`ros_frame_id` 每段须字母开头），只含字母、数字、下划线，长度 1–9（控制器名字限 9 个可用 ASCII 字符）。
-- 必须被 YAML 读成字符串：`yes`、`no`、`on`、`off`、`true`、`false`、`null`、`y`、`n` 等会被读成布尔/空值的名字拒绝。
+- 必须被 YAML 读成字符串：`yes`、`no`、`on`、`off`、`true`、`false`、`null` 及其大小写变体等会被读成布尔/空值的名字拒绝（PyYAML 不把 `y`、`n` 当布尔）。
 - 同一条臂内不能与已有工具的逻辑键或 `controller_name` 重复，也不能与该臂工作坐标系的 `controller_name` 重复（控制器里是两张表，但驱动按名字查帧，避免歧义）。
 - `ros_frame_id` 固定为 `<arm>/tool/<name>`，须在该臂内唯一（驱动加载时已校验）。
 - 前后端都校验；后端是准绳。

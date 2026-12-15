@@ -21,36 +21,36 @@
 
 ```text
 /tool-calib.html (web/src/tool_calib.ts)
-   │ HTTP JSON（写操作需 REALMAN_WEB_CONTROL_TOKEN）
+   │ HTTP JSON（写操作与 /params.html 相同：只做 Origin 校验）
    ▼
 web_server.py 路由 ──► tool_tcp_calibration.py（纯 Python，无 ROS 依赖）
-   │                     ├─ ToolCalibrationSession：样本列表、排除标记
+   │                     ├─ ToolCalibrationStore：每臂一个样本会话、排除标记
    │                     ├─ solve_tcp()：线性最小二乘 + 质量指标
    │                     └─ write_tool_xyz()：按行改 yaml，保留注释，sha 防冲突，备份
    ▼
-web_control_node.py（ROS 客户端）
-   ├─ /<arm>/coordinates/verify   （每次采样前：控制器工具 == yaml）
-   ├─ /<arm>/get_current_pose     （采样：当前 TCP 位姿，BASE 系）
-   └─ /<arm>/coordinates/reload_tool    （新增，应用后调用）
+tool_calibration_ros.py（rclpy 无关的客户端封装，由 web_control_node 注入 client）
+   ├─ /<arm>/coordinates/flange_pose   （新增，采样：法兰位姿，BASE 系）
+   └─ /<arm>/coordinates/reload_tool   （新增，应用后调用）
           ▼
-realman_driver_node.py ──► coordinate_manager.reload_tool(name)
-          重新读 yaml → rm_update_tool_frame → change_tool_frame → 回读比对
+realman_driver_node.py
+   ├─ flange_pose：关节 → FK（= 当前工具 TCP）→ 用控制器回读的当前工具值换算回法兰
+   └─ reload_tool：coordinate_manager.reload_tool(name)
+          重新读 yaml → rm_set/update_tool_frame → change_tool_frame → 回读比对
 ```
 
 yaml 是唯一配置来源。网页从不把数值直接交给驱动；驱动永远从文件读取。这保证"控制器里的值"和"下次重启后的值"不会分叉。
 
 ## 采样与法兰位姿换算
 
-`GetCurrentPose` 返回的是**当前生效工具**的 TCP 位姿，不是法兰位姿。求解需要法兰位姿，所以每个样本这样采：
+驱动的 `get_current_pose`（BASE）返回的是**控制器当前生效工具**的 TCP 位姿（`rm_algo_forward_kinematics` 的结果；pose6d 的 IK 适配器依赖同一事实），不是法兰位姿。求解需要法兰位姿，所以驱动新增 `/<arm>/coordinates/flange_pose`（`realman_msgs/srv/GetFlangePose`）：
 
-1. 调 `/<arm>/coordinates/verify`。`matched` 必须为真（控制器当前工具 == yaml 的 `default_tool` 且数值一致），否则拒绝采样并提示原因。
-2. 调 `/<arm>/get_current_pose`（`reference_type = BASE`），得到 `T_base_tcp`。
-3. 读 yaml 中当前生效工具的位姿 `T_flange_tool`，计算 `T_base_flange = T_base_tcp · T_flange_tool⁻¹`。
-4. 样本记录：`T_base_flange`、关节角、采样时间、当时 yaml 文件的 sha256、当时生效工具名。
+1. 读当前关节角，FK 得到 `T_base_tcp`。
+2. 读控制器回读的当前工具 `T_flange_tool`（`current_tool_frame()`，是控制器里的真值，不是 yaml）。
+3. 返回 `T_base_flange = T_base_tcp · T_flange_tool⁻¹`，同时返回当前工具名与其 xyz，供页面显示。
 
-会话绑定一个 yaml sha。若 yaml 在会话中途被改（包括本页面自己应用了一次），旧样本的换算基准失效：会话标记为过期，页面提示清空重采。
+法兰位姿是物理量，与工具设置无关，所以会话中途应用了新值也不影响已有样本；会话不需要"过期"逻辑。
 
-换算方向（左乘还是右乘、法兰还是 TCP）必须用真实控制器读数确认一次：在同一姿态下分别以控制器内置的法兰工具（名称以控制器工具列表为准，通常为 `Arm_Tip`）和 `tcpgrip` 为工具读位姿，验证换算结果与法兰读数一致（误差 < 0.1 mm）。这一步写进实施计划的硬件验证项，不能只靠推导。
+换算方向用真机确认一次（硬件验证项）：同一姿态下，`flange_pose` 的位置应等于 `get_current_pose` 的位置减去 `R·tool_xyz`，并与示教器"法兰"读数一致（误差 < 0.1 mm）。若 FK 实际给出的是法兰而非 TCP，求出的偏移会比现值短一整段工具长度（约 0.25 m），会被 `max_delta_m` 门槛拦下，不会被应用。
 
 ## 求解
 
@@ -76,7 +76,7 @@ Rᵢ · t + pᵢ = P        →        [Rᵢ  −I] · [t; P] = −pᵢ
 | --- | --- | --- |
 | `min_samples` | 4 | 有效样本数下限（页面建议 ≥ 6） |
 | `max_rms_mm` | 1.0 | 残差 RMS 上限 |
-| `max_condition` | 100 | 条件数上限 |
+| `max_condition` | 20 | 条件数上限（合成数据：姿态分散约 10° 时 ≈ 22，30° 时 ≈ 7，只绕一个轴转时发散） |
 | `max_delta_m` | 0.05 | 与现值之差上限，防误操作 |
 
 阈值放在 `config/ros/realman_web_control.yaml` 新增的 `tool_calibration:` 段。不过门槛时页面显示具体哪项未过，"应用"按钮禁用；不提供强制应用。
@@ -92,9 +92,23 @@ Rᵢ · t + pᵢ = P        →        [Rᵢ  −I] · [t; P] = −pᵢ
 - 写前把原文件复制到 `config/ros/.backups/realman_coordinates.yaml.<YYYYMMDD_HHMMSS>`（目录不存在则创建）；用 `param_tuning.write_preserving()` 原子替换并保留属主和权限。
 - 数值写成 4 位小数（0.1 mm 分辨率），在该行末尾追加注释 `# tool-calib <YYYY-MM-DD HH:MM> rms <x.xx> mm n=<N>`，替换该行已有的同类注释。
 
-web_control 已经以读写方式挂载 `./config/ros`（参数页依赖它），不需要改 compose。
+web_control 已经以读写方式挂载 `./config/ros`（参数页依赖它），不需要改 compose。`config/ros/.backups/` 加入 `.gitignore`。
 
 ## 立即生效：`ReloadToolFrame`
+
+新增 `realman_msgs/srv/GetFlangePose.srv`：
+
+```text
+---
+bool success
+int32 api2_status
+float64[6] current_joint_degrees
+float64[3] flange_position_m
+float64[4] flange_quaternion_wxyz
+string active_tool
+float64[3] active_tool_xyz_m
+string message
+```
 
 新增 `realman_msgs/srv/ReloadToolFrame.srv`：
 
@@ -110,10 +124,12 @@ string message
 
 驱动 `/<arm>/coordinates/reload_tool` 的行为：
 
-1. 臂有活动 goal（普通运动、轨迹、笛卡尔速度会话）时直接拒绝，`message` 说明原因。
-2. 重新加载 `coordinates_config_file`，只取这条臂、这个工具。文件解析失败或工具不存在时拒绝，内存中的旧配置不变。
-3. 经 `realman_sdk_adapter` 执行 `rm_update_tool_frame`，若该工具是当前默认工具则 `change_tool_frame`，然后回读比对（与启动时同一套 verify 逻辑）。
-4. 成功后更新内存中的 profile 和发布的 TF（`<arm>/tool/<name>`）。失败时 `success=false`，保留 SDK 返回码。此时控制器可能处于中间状态，`message` 提示重启驱动以按文件恢复。
+1. 臂所有权被占用（有活动 goal：普通运动、轨迹、笛卡尔速度会话）时直接拒绝，`message` 说明原因；运动许可状态不变。
+2. 重新加载 `coordinates_config_file` 并完整校验，只取这条臂、这个工具。文件解析失败、工具不存在、`controller_name` 被改时拒绝，内存中的旧配置和运动许可都不变。
+3. 经 `realman_sdk_adapter.set_tool_frame`（已存在则走 `rm_update_tool_frame`）写入，若该工具是当前选中工具则再 `change_tool_frame`，然后回读比对（与启动时同一套 verify 逻辑）。
+4. 成功后内存 profile 只替换这一个工具。SDK 写失败时 `success=false`，保留返回码，运动被阻止（与启动时 apply 失败一致），`message` 提示重启驱动以按文件恢复。
+
+驱动不发布工具 TF，无需更新 TF。以下进程在启动时读取工具值，应用后要重启才会用新值，页面在应用结果里列出：`pose6d_perception`（抓取筛选用 `T_flange_tcp`）、web_control 的 3D 视图模型清单。
 
 web_control 的"应用"顺序：写 yaml → 调 reload → 返回两步各自的结果。yaml 已写但 reload 失败时，页面明确显示"文件已保存，控制器未生效"，并给出重试 reload 按钮。
 
@@ -130,18 +146,19 @@ web_control 的"应用"顺序：写 yaml → 调 reload → 返回两步各自�
 
 页面提示操作要点：尖点固定不动；各姿态间转角尽量大（建议 ≥ 30°）；每次只靠关节运动改变姿态、尖端始终贴住尖点。
 
-没有写权限（未配置 token）时页面只读：可以看当前值，采样和应用按钮禁用。
+页面不做额外权限层：与 `/params.html` 相同，写接口只接受同源请求。
 
 ## HTTP 接口
 
-全部挂在 web_server 现有 aiohttp 应用下，写操作走与参数页相同的 token 校验。
+全部挂在 web_server 现有 aiohttp 应用下，POST 走与参数页相同的 Origin 校验。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/tool-calib/state?arm=l` | 工具列表、当前 yaml 值、yaml sha、会话样本、最新求解结果 |
+| POST | `/api/tool-calib/select` | `{arm, tool}` → 切换该臂要标定的工具（清空该臂样本） |
 | POST | `/api/tool-calib/sample` | `{arm, tool}` → 采一个样本，返回新状态 |
 | POST | `/api/tool-calib/exclude` | `{arm, index, excluded}` |
-| DELETE | `/api/tool-calib/sample` | `{arm, index}`；`index` 缺省 = 清空 |
+| POST | `/api/tool-calib/delete` | `{arm, index}`；`index` 为 null = 清空 |
 | POST | `/api/tool-calib/apply` | `{arm, tool, expected_sha}` → 写 yaml + reload |
 | POST | `/api/tool-calib/reload` | `{arm, tool}` → 只重试 reload |
 
@@ -151,8 +168,7 @@ web_control 的"应用"顺序：写 yaml → 调 reload → 返回两步各自�
 
 | 情况 | 行为 |
 | --- | --- |
-| verify 不匹配 / 服务不可达 | 拒绝采样，显示驱动返回的 message |
-| 会话 yaml sha 过期 | 拒绝采样和应用，提示清空重采 |
+| flange_pose 失败 / 服务不可达 | 拒绝采样，显示驱动返回的 message |
 | 门槛未过 | 应用按钮禁用，标出未过项 |
 | yaml sha 冲突 | 拒绝写入，提示刷新 |
 | 写文件失败 | 不调 reload，原文件保持不变 |
@@ -165,14 +181,14 @@ web_control 的"应用"顺序：写 yaml → 调 reload → 返回两步各自�
   - 合成数据：已知 t、P，随机姿态加 0.2 mm 噪声，解回误差 < 0.3 mm。
   - 姿态退化（全部同姿态或只绕一个轴转）：条件数超限，不可应用。
   - 离群点：一个样本偏 5 mm，RMS 超限；排除后通过。
-  - 法兰换算：TCP 位姿经换算后与构造的法兰位姿一致。
   - yaml 写入：只改目标行，注释、其他臂逐字节不变；sha 冲突拒绝；备份文件生成；写入后再解析的值正确。
-- web_server 路由测试：无 token 写操作 403；apply 时 reload 失败的返回结构。
-- `test_coordinate_manager.py` / `test_realman_driver_node.py`（driver，mock SDK）：reload 成功、工具不存在、臂忙拒绝、SDK 写失败时 api2_status 透传、内存 profile 在失败时不变。
-- `test_interface_files.py`：新 srv 字段。
+- web_server 路由测试：跨源 POST 403；apply 时 reload 失败的返回结构。
+- `test_coordinate_manager.py`（driver，FakeAdapter）：reload 成功、工具不存在、`controller_name` 被改、臂忙拒绝、SDK 写失败时 api2_status 透传、解析失败时内存 profile 与运动许可不变。
+- `test_flange_pose.py`（driver，纯 Python）：TCP 位姿与工具值换算回法兰。
+- `test_interface_files.py`：两个新 srv 的字段。
 - Playwright（`config/web-control/`）：页面加载、只读模式、mock 后端下采样到应用的流程。
-- 硬件验证（SJDrealman，人工）：法兰换算方向确认；用一个尖点对 `tcpgrip` 做一次完整标定，与现值（l 0.212、r 0.231）比较；应用后重启驱动，确认值保留。
+- 硬件验证（SJDrealman，人工）：法兰换算方向确认（见上节）；用一个尖点对 `tcpgrip` 做一次完整标定，与现值（l 0.212、r 0.231）比较；应用后重启驱动，确认值保留。
 
 ## 文档
 
-开发手册新增 `website/docs/development/tool-tcp-calibration.md`：原理、操作步骤、门槛含义、备份位置、故障处理。路由加入 `website/tests/site.spec.ts`。`realman-driver-scaffold.md` 的坐标系章节补一句 `coordinates/reload_tool`。
+开发手册新增 `website/docs/development/tool-tcp-calibration.md`：原理、操作步骤、门槛含义、备份位置、故障处理。路由加入 `website/tests/site.spec.ts`。`realman-driver-scaffold.md` 的坐标系章节补 `coordinates/flange_pose` 与 `coordinates/reload_tool`。`realman_web_control` 新增 `python3-numpy` 运行依赖（求解用 `numpy.linalg`）。

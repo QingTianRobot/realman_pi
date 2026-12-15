@@ -231,7 +231,7 @@ ros2 service call /l/coordinates/select_work realman_msgs/srv/SelectFrame \
 `rm_update_tool_frame()` 或 `rm_update_work_frame()` 覆盖该配置，再选择并回读；因此重复
 执行 `coordinates/apply` 不需要人工先删除控制器中的同名坐标。
 
-运行时可以不重启地更新某个工具：`/<arm>/coordinates/reload_tool`（`realman_msgs/srv/ReloadToolFrame`）会重新读取 `realman_coordinates.yaml`，只替换这一个工具，写入控制器，若该工具处于选中状态就重新选中，然后回读。臂忙、文件坏或 `controller_name` 被改时直接拒绝，运动许可不变；控制器写入失败时会阻止运动。`/<arm>/coordinates/flange_pose`（`GetFlangePose`）返回法兰在 BASE 下的位姿：FK 得到当前工具的 TCP，再用控制器回读的工具值换算回法兰。两者都由[工具坐标系标定](./tool-tcp-calibration)页面使用。
+运行时可以不重启地更新某个工具：`/<arm>/coordinates/reload_tool`（`realman_msgs/srv/ReloadToolFrame`）会重新读取 `realman_coordinates.yaml`，只替换这一个工具，写入控制器，再对当前选中的工具重发一次选中（真实 SDK 写工具时可能顺带切换激活工具），然后回读。臂忙、文件坏或 `controller_name` 被改时直接拒绝，运动许可不变；控制器写入失败时会阻止运动。`/<arm>/coordinates/flange_pose`（`GetFlangePose`）返回法兰在 BASE 下的位姿：FK 得到当前工具的 TCP，再用控制器回读的工具值换算回法兰。两者都由[工具坐标系标定](./tool-tcp-calibration)页面使用。
 
 ## 笛卡尔速度 session
 ```mermaid

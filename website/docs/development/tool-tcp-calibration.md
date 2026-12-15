@@ -50,7 +50,7 @@ Rᵢ · t + pᵢ = P
 - **写文件前**，原文件备份到 `config/ros/.backups/realman_coordinates.yaml.<YYYYMMDD_HHMMSS>`（该目录 gitignored）。
 - 被改写的 `xyz_m` 那一行末尾带 `# tool-calib <YYYY-MM-DD HH:MM> rms <x.xx> mm n=<N>`；已有非标定注释保留在分号之后。
 - **Apply 分两步上报**：`write`（文件写入结果）和 `reload`（驱动重载结果）分别返回，两者独立。
-- 驱动服务 `/<arm>/coordinates/reload_tool`（`realman_msgs/srv/ReloadToolFrame`）重新读文件、写入控制器；若该工具当前处于选中状态，重新选中它，然后回读校验。重载 `default_tool` 时还会重建自定义 IK solver（失败则回退到 SDK IK，重载本身仍成功）。
+- 驱动服务 `/<arm>/coordinates/reload_tool`（`realman_msgs/srv/ReloadToolFrame`）重新读文件、写入控制器；随后总是对当前选中的工具重发一次选中（真实 SDK 写工具时可能顺带切换激活工具），再回读校验。重载 `default_tool` 时还会重建自定义 IK solver（失败则回退到 SDK IK，重载本身仍成功）。
 - **以下进程在启动时读取工具值**，要重启才会用新值：`pose6d_perception`、web_control 的 3D 视图模型清单。
 
 ## 配置
@@ -62,7 +62,7 @@ tool_calibration:
   backup_dir: ros/.backups      # 相对于配置文件目录的父目录（即 config/）
   min_samples: 4
   max_rms_mm: 1.0
-  max_condition: 20.0
+  max_condition: 20
   max_delta_m: 0.05
   flange_timeout_sec: 2.0       # 读法兰位姿等待超时
   reload_timeout_sec: 10.0      # 驱动重载等待超时
@@ -92,7 +92,7 @@ ros2 service call /r/get_current_pose realman_msgs/srv/GetCurrentPose "{referenc
 
 | 方法 | 路径 | 作用 |
 | --- | --- | --- |
-| GET | `/api/tool-calib/state` | 返回当前会话状态、样本、求解结果和阈值 |
+| GET | `/api/tool-calib/state?arm=<l\|m\|r>` | 返回当前会话状态、样本、求解结果和阈值 |
 | POST | `/api/tool-calib/select` | `{arm, tool}` — 切换工具（会清空样本） |
 | POST | `/api/tool-calib/sample` | `{arm, tool}` — 采样当前法兰位姿 |
 | POST | `/api/tool-calib/exclude` | `{arm, index, excluded}` — 标记/取消排除某个样本 |

@@ -259,3 +259,43 @@ def test_name_rules():
 
 def test_read_arm_tools_lists_work_controller_names(coordinates):
     assert "cell" in read_arm_tools(coordinates, "r").work_controller_names
+
+
+def test_add_tool_with_tiny_float_writes_valid_yaml(tmp_path):
+    """payload_kg or center_of_mass values written via _number must round-trip as floats.
+
+    Scientific notation without a decimal point (e.g. ``1e-05``) is read back as a string
+    by PyYAML; the _number formatter must insert ``.0`` before the exponent marker.
+    """
+    coordinates = tmp_path / "ros/realman_coordinates.yaml"
+    coordinates.parent.mkdir(exist_ok=True)
+    # Build a minimal coordinates file where the source tool has payload_kg = 1e-05.
+    source_yaml = (
+        "robots:\n"
+        "  r:\n"
+        "    default_tool: tcpgrip\n"
+        "    tools:\n"
+        "      tcpgrip:\n"
+        "        controller_name: tcpgrip\n"
+        "        ros_frame_id: r/tool/tcpgrip\n"
+        "        pose:\n"
+        "          xyz_m: [0.0, 0.0, 0.25]\n"
+        "          quaternion_wxyz: [1.0, 0.0, 0.0, 0.0]\n"
+        "        payload_kg: 1e-05\n"
+        "        center_of_mass_m: [0.0, 1e-05, 0.0]\n"
+    )
+    coordinates.write_text(source_yaml, encoding="utf-8")
+    sha = read_arm_tools(coordinates, "r").sha
+
+    result = add_tool(coordinates, "r", "pen", [0.0, 0.0, 0.1], "tcpgrip", sha,
+                      tmp_path / "b", "rms 0.10 mm n=4 (from tcpgrip)", NOW)
+
+    # The written file must load without errors and the new tool's fields must be floats.
+    after = yaml.safe_load(coordinates.read_text(encoding="utf-8"))
+    pen = after["robots"]["r"]["tools"]["pen"]
+    assert isinstance(pen["payload_kg"], float), (
+        f"payload_kg should be float but got {type(pen['payload_kg'])}: {pen['payload_kg']!r}")
+    assert all(isinstance(v, float) for v in pen["center_of_mass_m"]), (
+        f"center_of_mass_m has non-float: {pen['center_of_mass_m']!r}")
+    assert isinstance(pen["pose"]["quaternion_wxyz"][0], float)
+    assert result["name"] == "pen"

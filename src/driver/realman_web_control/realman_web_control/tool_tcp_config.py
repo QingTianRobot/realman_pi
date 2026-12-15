@@ -182,7 +182,19 @@ def name_loads_as_string(name: str) -> bool:
 
 
 def _number(value: Any) -> str:
-    return repr(float(value))
+    """Format a float for YAML so it always reads back as a float, not a string.
+
+    ``repr`` can produce scientific notation without a decimal point (e.g. ``1e-05``),
+    which PyYAML 5 reads as a string.  Inserting ``.0`` before the exponent marker
+    (``1e-05`` → ``1.0e-05``) ensures the value round-trips as a float.
+    ``inf`` and ``nan`` cannot appear here because ``add_tool`` validates that all
+    source-copied values are finite before calling us.
+    """
+    s = repr(float(value))
+    # If the repr is in scientific notation but has no decimal point, add ".0".
+    if "e" in s and "." not in s:
+        s = s.replace("e", ".0e", 1)
+    return s
 
 
 def _commit(path: Path, text: str, new_text: str, backup_dir: Path, now: datetime) -> tuple[str, str]:

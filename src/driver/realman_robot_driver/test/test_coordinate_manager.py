@@ -641,9 +641,49 @@ def test_select_refuses_busy_arm(profile_path: Path, fake_adapter: FakeAdapter):
     assert result.matched is False
     assert result.status != 0
     assert "busy" in result.message
+    # A refusal leaves motion permission unchanged (initial state is False here).
     assert manager.motion_allowed("l") is False
     assert result.expected_tool == "tcpgrip"
     assert result.current_tool is None
+    assert not any(call[0] == "change_tool_frame" for call in fake_adapter.calls)
+
+
+def test_select_tool_unknown_name_is_refused_and_motion_stays_allowed(
+    atomic_owner: AtomicOwner, profile_path: Path, fake_adapter: FakeAdapter
+):
+    """An unknown tool name must be a refusal, leaving motion permission unchanged."""
+    manager = CoordinateManager.from_yaml(
+        profile_path,
+        acquire_arm=atomic_owner.acquire,
+        release_arm=atomic_owner.release,
+    )
+    # Bring the arm to a known-good state so motion is allowed.
+    manager.apply(fake_adapter, "l")
+    assert manager.motion_allowed("l") is True
+    calls_before = len(fake_adapter.calls)
+
+    result = manager.select_tool(fake_adapter, "l", "no_such_tool")
+
+    assert result.matched is False
+    assert "unknown" in result.message
+    assert manager.motion_allowed("l") is True  # refusal: permission must not change
+    # No adapter calls should have been added by the refused select.
+    assert len(fake_adapter.calls) == calls_before
+
+
+def test_select_tool_busy_arm_is_refused_and_motion_stays_allowed(
+    profile_path: Path, fake_adapter: FakeAdapter
+):
+    """A busy arm must be a refusal, leaving motion permission unchanged."""
+    manager = CoordinateManager.from_yaml(profile_path)
+    # Seed motion_allowed to True by writing it directly (simulate post-startup state).
+    manager._motion_allowed["l"] = True
+
+    result = manager.select_tool(fake_adapter, "l", "tcpgrip")
+
+    assert result.matched is False
+    assert "ownership" in result.message.lower() or "busy" in result.message.lower()
+    assert manager.motion_allowed("l") is True  # refusal: permission must not change
     assert not any(call[0] == "change_tool_frame" for call in fake_adapter.calls)
 
 

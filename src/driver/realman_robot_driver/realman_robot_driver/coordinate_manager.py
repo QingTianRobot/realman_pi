@@ -291,10 +291,16 @@ class CoordinateManager:
         verified_result_callback: Callable[[CoordinateVerification], None] | None = None,
         ownership_already_acquired: bool = False,
     ) -> CoordinateVerification:
-        """Select a configured tool only while the ownership callback says arm is idle."""
+        """Select a configured tool only while the ownership callback says arm is idle.
+
+        Refusals (unknown tool name, arm busy or no atomic owner) leave motion permission
+        unchanged — selecting touched nothing on the controller. Failures that occur after
+        the controller write (change_tool_frame error, verification mismatch, ownership
+        release failure) block motion the same as any other failed mutation.
+        """
         profile = self._profile(arm)
         if name not in profile.tools:
-            return self._failure(arm, -1, f"unknown configured tool frame: {name}")
+            return self._refusal(arm, f"unknown configured tool frame: {name}")
         def operation() -> CoordinateVerification:
             identity_error = _adapter_identity_error(adapter, arm)
             if identity_error:
@@ -305,12 +311,24 @@ class CoordinateManager:
             self._selected_tools[arm] = name
             return self.verify(adapter, arm)
 
-        return self._run_mutation(
-            arm,
-            operation,
-            verified_result_callback,
-            ownership_already_acquired=ownership_already_acquired,
-        )
+        if not ownership_already_acquired:
+            acquire_error = self._acquire_mutation(arm)
+            if acquire_error:
+                return self._refusal(arm, acquire_error)
+        release_error: Exception | None = None
+        try:
+            result = self._run_mutation(
+                arm, operation, verified_result_callback, ownership_already_acquired=True
+            )
+        finally:
+            if not ownership_already_acquired:
+                try:
+                    self._release_mutation(arm)
+                except Exception as exc:
+                    release_error = exc
+        if release_error is not None:
+            return self._failure(arm, -1, f"ownership release failed: {release_error}")
+        return result
 
     def select_work(
         self,

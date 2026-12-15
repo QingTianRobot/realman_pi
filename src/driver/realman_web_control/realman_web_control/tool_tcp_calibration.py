@@ -28,6 +28,7 @@ ARMS = ("l", "m", "r")
 RESTART_NEEDED = [
     "pose6d_perception",
     "realman_bt 行为树启动器（新工具名重启后才能在树里使用）",
+    "bringup 控制路由（control_router 启动时读取工具和 default_tool）",
     "web_control 3D 视图（刷新模型清单需重启 web_control）",
 ]
 
@@ -124,6 +125,26 @@ class _Verify:
     samples: list[_VerifySample] = field(default_factory=list)
 
 
+def _override_active(state: dict[str, Any], select: dict[str, Any], arm_tools: ArmTools) -> dict[str, Any]:
+    """Return a copy of *state* with active_tool and is_active patched from a successful select.
+
+    The latched ROS topic for active_tool may not have updated by the time ``_state()``
+    runs; after a successful select we override the returned state so the page immediately
+    reflects the new active tool.
+    """
+    active = select.get("active_name") or ""
+    if not active:
+        # Fall back to looking up the tool's controller_name from the yaml.
+        active = next((e.controller_name for e in arm_tools.tools.values()), "")
+    state = dict(state)
+    state["active_tool"] = active if active else state.get("active_tool")
+    state["tool_entries"] = [
+        dict(entry, is_active=entry["controller_name"] == active)
+        for entry in state.get("tool_entries", [])
+    ]
+    return state
+
+
 class ToolCalibrationStore:
     def __init__(self, config: ToolCalibrationConfig, flange_reader: FlangeReader, tool_reloader: ToolReloader,
                  clock: Callable[[], datetime] = datetime.now, *, tool_selector: ToolSelector | None = None,
@@ -215,7 +236,10 @@ class ToolCalibrationStore:
         with self._arm_locks[arm]:
             tool = self._tool(arm, tool)
             select = self._selector()(arm, tool)  # blocking, held intentionally
-            return {"state": self._state(arm), "select": select}
+            state = self._state(arm)
+            if select["success"]:
+                state = _override_active(state, select, self._tools(arm))
+            return {"state": state, "select": select}
 
     def set_default(self, arm: Any, tool: Any, expected_sha: Any) -> dict[str, Any]:
         arm = self._arm(arm)
@@ -227,7 +251,10 @@ class ToolCalibrationStore:
                 write = write_default_tool(self.config.coordinates_file, arm, tool, expected_sha,
                                            self.config.backup_dir, self._clock())
             select = selector(arm, tool)
-            return {"state": self._state(arm), "write": write, "select": select, "restart_needed": RESTART_NEEDED}
+            state = self._state(arm)
+            if select["success"]:
+                state = _override_active(state, select, self._tools(arm))
+            return {"state": state, "write": write, "select": select, "restart_needed": RESTART_NEEDED}
 
     def verify_sample(self, arm: Any) -> dict[str, Any]:
         arm = self._arm(arm)

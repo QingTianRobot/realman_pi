@@ -254,6 +254,37 @@ def test_activate_calls_the_selector(setup):
         store.activate("r", "missing")
 
 
+def test_activate_shows_new_active_tool_even_when_topic_is_stale(tmp_path):
+    """After a successful activate, returned state must reflect the new active tool
+    even if the active_tool_reader still returns the old (stale) value."""
+    driver = FakeDriver()
+    # Make the active_tool_reader always return "tcpgrip" (stale — never updates).
+    store, coordinates = _store(tmp_path, driver, tool_selector=driver.select_tool,
+                                active_tool_reader=lambda arm: "tcpgrip")
+    # Save a named tool so we can activate it.
+    store.save_as("r", "pen", _six(store)["sha"])
+    result = store.activate("r", "pen")
+    # The select succeeded and pen's controller_name == "pen".
+    assert result["select"]["success"]
+    # Even though the reader still returns "tcpgrip", the returned state must show pen as active.
+    assert result["state"]["active_tool"] == "pen"
+    assert {entry["name"]: entry["is_active"] for entry in result["state"]["tool_entries"]} == {
+        "pen": True, "tcpgrip": False}
+
+
+def test_set_default_shows_new_active_tool_even_when_topic_is_stale(tmp_path):
+    """After a successful set_default, returned state must reflect the new active tool
+    even if the active_tool_reader still returns the old (stale) value."""
+    driver = FakeDriver()
+    store, _ = _store(tmp_path, driver, tool_selector=driver.select_tool,
+                      active_tool_reader=lambda arm: "tcpgrip")
+    store.save_as("r", "pen", _six(store)["sha"])
+    result = store.set_default("r", "pen", store.state("r")["sha"])
+    assert result["select"]["success"]
+    assert result["state"]["active_tool"] == "pen"
+    assert any(e["is_active"] and e["name"] == "pen" for e in result["state"]["tool_entries"])
+
+
 def test_activate_without_a_selector_is_unavailable(tmp_path):
     driver = FakeDriver()
     store, _ = _store(tmp_path, driver)

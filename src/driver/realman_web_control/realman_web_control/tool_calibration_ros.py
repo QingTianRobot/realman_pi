@@ -1,4 +1,4 @@
-"""Blocking calls to /<arm>/coordinates/flange_pose and /<arm>/coordinates/reload_tool.
+"""Blocking calls to /<arm>/coordinates/{flange_pose,reload_tool,select_tool}.
 
 web_control_node creates the rclpy clients and hands them in; this module never imports
 rclpy, so it is unit-testable with fakes. Calls run on aiohttp's worker threads
@@ -19,11 +19,15 @@ def _floats(values: Any) -> list[float]:
 class ToolCalibrationRos:
     def __init__(self, flange_clients: dict[str, Any], flange_request: Callable[[], Any],
                  reload_clients: dict[str, Any], reload_request: Callable[[], Any],
-                 flange_timeout_sec: float, reload_timeout_sec: float) -> None:
+                 flange_timeout_sec: float, reload_timeout_sec: float, *,
+                 select_clients: dict[str, Any] | None = None,
+                 select_request: Callable[[], Any] | None = None) -> None:
         self._flange_clients = dict(flange_clients)
         self._flange_request = flange_request
         self._reload_clients = dict(reload_clients)
         self._reload_request = reload_request
+        self._select_clients = dict(select_clients or {})
+        self._select_request = select_request
         self._flange_timeout = float(flange_timeout_sec)
         self._reload_timeout = float(reload_timeout_sec)
 
@@ -57,6 +61,19 @@ class ToolCalibrationRos:
             "active_tool": str(response.active_tool), "active_tool_xyz_m": _floats(response.active_tool_xyz_m),
             "message": str(response.message),
         }
+
+    def select_tool(self, arm: str, tool: str) -> dict[str, Any]:
+        """Select a configured tool now (SelectFrame); uses the reload timeout."""
+        failure = {"success": False, "api2_status": -1, "active_name": ""}
+        if self._select_request is None:
+            return {**failure, "message": f"/{arm}/coordinates/select_tool: service not available"}
+        request = self._select_request()
+        request.name = tool
+        response, error = self._call(self._select_clients.get(arm), request, self._reload_timeout)
+        if response is None:
+            return {**failure, "message": f"/{arm}/coordinates/select_tool: {error}"}
+        return {"success": bool(response.success), "api2_status": int(response.api2_status),
+                "active_name": str(response.active_name), "message": str(response.message)}
 
     def reload_tool(self, arm: str, tool: str) -> dict[str, Any]:
         request = self._reload_request()

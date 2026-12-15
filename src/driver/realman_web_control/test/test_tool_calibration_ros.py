@@ -56,3 +56,17 @@ def test_reload_sends_tool_name():
 def test_unready_or_unknown_service_fails_closed():
     assert not _ros(Client(None, ready=False), Client(None)).read_flange("l")["success"]
     assert "not available" in _ros(Client(None), Client(None)).read_flange("m")["message"]
+
+
+def test_select_sends_tool_name_with_the_reload_timeout():
+    select = Client(SimpleNamespace(success=True, api2_status=0, active_name="pen", message="matched"))
+    ros = ToolCalibrationRos({"l": Client(None)}, SimpleNamespace, {"l": Client(None)}, SimpleNamespace, 0.1, 0.1,
+                             select_clients={"l": select}, select_request=SimpleNamespace)
+    result = ros.select_tool("l", "pen")
+    assert select.requests[0].name == "pen"
+    assert result == {"success": True, "api2_status": 0, "active_name": "pen", "message": "matched"}
+
+
+def test_select_without_clients_fails_closed():
+    result = _ros(Client(None), Client(None)).select_tool("l", "pen")
+    assert result["success"] is False and "select_tool" in result["message"]

@@ -69,6 +69,23 @@ class FakeStore:
     def reload(self, arm, tool):
         return self._record("reload", arm, tool)
 
+    def save_as(self, arm, name, expected_sha):
+        result = self._record("save_as", arm, name, expected_sha)
+        return {**result, "write": {"name": name, "after": [0, 0, 0.2]}, "reload": {"success": True}}
+
+    def activate(self, arm, tool):
+        return self._record("activate", arm, tool)
+
+    def set_default(self, arm, tool, expected_sha):
+        result = self._record("set_default", arm, tool, expected_sha)
+        return {**result, "write": {"before": "tcpgrip", "after": tool}, "select": {"success": True}}
+
+    def verify_sample(self, arm):
+        return self._record("verify_sample", arm)
+
+    def verify_clear(self, arm):
+        return self._record("verify_clear", arm)
+
 
 def _server(tmp_path, store):
     config = WebServerConfig(
@@ -124,3 +141,29 @@ def test_errors_map_to_status(tmp_path, error, status):
 def test_disabled_store_is_not_found(tmp_path):
     with pytest.raises(web.HTTPNotFound):
         asyncio.run(_server(tmp_path, None)._tool_calib_state(FakeRequest(query={"arm": "l"})))
+
+
+def test_named_tool_and_verify_routes_reach_the_store(tmp_path):
+    store = FakeStore()
+    server = _server(tmp_path, store)
+    saved = body(asyncio.run(server._tool_calib_save_as(FakeRequest({"arm": "r", "name": "pen", "expected_sha": "s"}))))
+    asyncio.run(server._tool_calib_activate(FakeRequest({"arm": "r", "tool": "pen"})))
+    asyncio.run(server._tool_calib_set_default(FakeRequest({"arm": "r", "tool": "pen", "expected_sha": "s"})))
+    asyncio.run(server._tool_calib_verify_sample(FakeRequest({"arm": "r"})))
+    asyncio.run(server._tool_calib_verify_clear(FakeRequest({"arm": "r"})))
+    assert store.calls == [("save_as", "r", "pen", "s"), ("activate", "r", "pen"),
+                           ("set_default", "r", "pen", "s"), ("verify_sample", "r"), ("verify_clear", "r")]
+    assert saved["write"]["name"] == "pen"
+    assert any("Tool calibration save-as r/pen" in line for line in server.logger.lines)
+    assert any("Tool calibration set-default r/pen" in line for line in server.logger.lines)
+
+
+@pytest.mark.parametrize("handler", ["_tool_calib_save_as", "_tool_calib_activate", "_tool_calib_set_default",
+                                     "_tool_calib_verify_sample", "_tool_calib_verify_clear"])
+def test_new_routes_check_origin_and_map_errors(tmp_path, handler):
+    store = FakeStore()
+    server = _server(tmp_path, store)
+    with pytest.raises(web.HTTPForbidden):
+        asyncio.run(getattr(server, handler)(FakeRequest({"arm": "r"}, "http://evil.example")))
+    store.raise_error = CoordinatesConflict("changed")
+    assert asyncio.run(getattr(server, handler)(FakeRequest({"arm": "r", "tool": "pen", "name": "pen"}))).status == 409

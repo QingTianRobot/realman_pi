@@ -346,6 +346,11 @@ class WebControlServer:
         app.router.add_post("/api/tool-calib/delete", self._tool_calib_delete)
         app.router.add_post("/api/tool-calib/apply", self._tool_calib_apply)
         app.router.add_post("/api/tool-calib/reload", self._tool_calib_reload)
+        app.router.add_post("/api/tool-calib/save-as", self._tool_calib_save_as)
+        app.router.add_post("/api/tool-calib/activate", self._tool_calib_activate)
+        app.router.add_post("/api/tool-calib/set-default", self._tool_calib_set_default)
+        app.router.add_post("/api/tool-calib/verify-sample", self._tool_calib_verify_sample)
+        app.router.add_post("/api/tool-calib/verify-clear", self._tool_calib_verify_clear)
         app.router.add_get("/api/calibration", self._calibration)
         app.router.add_get("/api/calibration/sessions", self._calibration_sessions)
         app.router.add_delete(
@@ -765,6 +770,45 @@ class WebControlServer:
     async def _tool_calib_reload(self, request: Any) -> Any:
         store, body = await self._tool_calib_body(request)
         return await self._tool_calib_run(lambda: store.reload(body.get("arm"), body.get("tool")))
+
+    def _tool_calib_log(self, message: str) -> None:
+        log = getattr(self.logger, "warning", None) or self.logger.error
+        log(message)
+
+    async def _tool_calib_save_as(self, request: Any) -> Any:
+        store, body = await self._tool_calib_body(request)
+        response = await self._tool_calib_run(
+            lambda: store.save_as(body.get("arm"), body.get("name"), body.get("expected_sha")))
+        if response.status == 200:
+            result = json.loads(response.text)
+            self._tool_calib_log(
+                f"Tool calibration save-as {body.get('arm')}/{body.get('name')} from {request.remote}: "
+                f"{result.get('write', {}).get('after')}, reload={result.get('reload', {}).get('success')}")
+        return response
+
+    async def _tool_calib_activate(self, request: Any) -> Any:
+        store, body = await self._tool_calib_body(request)
+        return await self._tool_calib_run(lambda: store.activate(body.get("arm"), body.get("tool")))
+
+    async def _tool_calib_set_default(self, request: Any) -> Any:
+        store, body = await self._tool_calib_body(request)
+        response = await self._tool_calib_run(
+            lambda: store.set_default(body.get("arm"), body.get("tool"), body.get("expected_sha")))
+        if response.status == 200:
+            result = json.loads(response.text)
+            self._tool_calib_log(
+                f"Tool calibration set-default {body.get('arm')}/{body.get('tool')} from {request.remote}: "
+                f"{result.get('write', {}).get('before')} -> {result.get('write', {}).get('after')}, "
+                f"select={result.get('select', {}).get('success')}")
+        return response
+
+    async def _tool_calib_verify_sample(self, request: Any) -> Any:
+        store, body = await self._tool_calib_body(request)
+        return await self._tool_calib_run(lambda: store.verify_sample(body.get("arm")))
+
+    async def _tool_calib_verify_clear(self, request: Any) -> Any:
+        store, body = await self._tool_calib_body(request)
+        return await self._tool_calib_run(lambda: store.verify_clear(body.get("arm")))
 
     async def _calibration(self, _request: Any) -> Any:
         from aiohttp import web

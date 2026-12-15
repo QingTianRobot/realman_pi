@@ -38,6 +38,7 @@ from realman_msgs.srv import (
     ListInputModes,
     RecoverMotion,
     ReloadToolFrame,
+    SelectFrame,
     SelectInputMode,
     SolveCalibration,
     SolveIk,
@@ -520,9 +521,19 @@ class WebControlNode(Node):
                 ReloadToolFrame.Request,
                 tool_calibration_config.flange_timeout_sec,
                 tool_calibration_config.reload_timeout_sec,
+                select_clients={
+                    arm: self.create_client(
+                        SelectFrame, f"/{arm}/coordinates/select_tool", callback_group=self._callback_group,
+                    )
+                    for arm in ARMS
+                },
+                select_request=SelectFrame.Request,
             )
             tool_calibration_store = ToolCalibrationStore(
                 tool_calibration_config, tool_calibration_ros.read_flange, tool_calibration_ros.reload_tool,
+                tool_selector=tool_calibration_ros.select_tool,
+                # The driver's latched /<arm>/coordinates/state, cached by _coordinate_state_message.
+                active_tool_reader=lambda arm: (self._coordinate_state.get(arm) or {}).get("current_tool"),
             )
         self._server = WebControlServer(
             config=web_config,

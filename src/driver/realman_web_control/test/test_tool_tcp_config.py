@@ -81,3 +81,57 @@ def test_rejects_non_finite_values(coordinates, tmp_path):
     sha = read_arm_tools(coordinates, "l").sha
     with pytest.raises(CoordinatesFileError):
         write_tool_xyz(coordinates, "l", "tcpgrip", [0, float("nan"), 0.2], sha, tmp_path / "b", "n", NOW)
+
+
+def test_preserves_non_calib_comment(coordinates, tmp_path):
+    """Test that trailing comments other than # tool-calib are preserved."""
+    # Add a comment to the xyz_m line
+    text = coordinates.read_text(encoding="utf-8")
+    text = text.replace(
+        "          xyz_m: [0.0, 0.0, 0.250]\n",
+        "          xyz_m: [0.0, 0.0, 0.250]  # nominal from drawing\n",
+        1
+    )
+    coordinates.write_text(text, encoding="utf-8")
+
+    sha = read_arm_tools(coordinates, "l").sha
+    write_tool_xyz(coordinates, "l", "tcpgrip", [0.1, 0.2, 0.21], sha, tmp_path / "b", "rms 0.10 mm n=4", NOW)
+
+    result_text = coordinates.read_text(encoding="utf-8")
+    tool_lines = [line for line in result_text.splitlines() if "xyz_m:" in line and "0.1000" in line]
+    assert len(tool_lines) > 0
+    # The line should preserve the original comment
+    tool_line = tool_lines[0]
+    assert "# tool-calib 2026-12-15 14:30 rms 0.10 mm n=4; nominal from drawing" in tool_line
+
+    # Second write should preserve the comment only once (not duplicate it)
+    sha2 = read_arm_tools(coordinates, "l").sha
+    now2 = datetime(2026, 12, 15, 14, 31, 5)
+    write_tool_xyz(coordinates, "l", "tcpgrip", [0.15, 0.25, 0.212], sha2, tmp_path / "b", "rms 0.05 mm n=5", now2)
+    result_text2 = coordinates.read_text(encoding="utf-8")
+    tool_lines2 = [line for line in result_text2.splitlines() if "xyz_m:" in line and "0.1500" in line]
+    assert len(tool_lines2) > 0
+    tool_line2 = tool_lines2[0]
+    # Should have exactly one instance of the original comment
+    assert tool_line2.count("nominal from drawing") == 1
+    assert "# tool-calib 2026-12-15 14:31 rms 0.05 mm n=5; nominal from drawing" in tool_line2
+
+
+def test_single_file_read_during_write(coordinates, tmp_path, monkeypatch):
+    """Test that the file is read exactly once per write_tool_xyz call."""
+    read_count = 0
+    original_read_text = Path.read_text
+
+    def counting_read_text(self, *args, **kwargs):
+        nonlocal read_count
+        read_count += 1
+        return original_read_text(self, *args, **kwargs)
+
+    sha = read_arm_tools(coordinates, "l").sha
+    read_count = 0  # Reset after initial read_arm_tools call
+
+    monkeypatch.setattr(Path, "read_text", counting_read_text)
+    write_tool_xyz(coordinates, "l", "tcpgrip", [0.05, 0.1, 0.22], sha, tmp_path / "b", "rms 0.15 mm n=3", NOW)
+
+    # Should read the file exactly once (the initial _load call)
+    assert read_count == 1

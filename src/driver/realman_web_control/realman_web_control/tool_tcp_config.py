@@ -121,18 +121,36 @@ def write_tool_xyz(
     text, before_data = _load(path)
     if sha256_text(text) != expected_sha:
         raise CoordinatesConflict(f"{path.name} changed since it was read; reload the page")
-    if tool not in read_arm_tools(path, arm).tools:
+    # Check tool exists from already-loaded before_data to avoid a second file read
+    if not isinstance(before_data.get("robots", {}).get(arm, {}).get("tools"), dict) or tool not in before_data["robots"][arm]["tools"]:
         raise CoordinatesFileError(f"robots.{arm}.tools.{tool} is not configured")
     lines = text.splitlines(keepends=True)
     index = _find_line(lines, ["robots", arm, "tools", tool, "pose", "xyz_m"])
     ending = "\n" if lines[index].endswith("\n") else ""
-    match = _XYZ.match(lines[index].rstrip("\n"))
+    match = _XYZ.match(lines[index].rstrip("\r\n"))
     if match is None:
         raise CoordinatesFileError(f"robots.{arm}.tools.{tool}.pose.xyz_m must be an inline [x, y, z] list")
     rounded = [float(_format(value)) for value in values]
     stamp = f"{now:%Y-%m-%d %H:%M}"
+    # Preserve any existing trailing comment, whether from a previous tool-calib or other source
+    rest = match.group('rest').strip()
+    original_comment = ""
+    if rest:
+        if rest.startswith("# tool-calib"):
+            # Extract the original comment from a previous tool-calib line (after the ';')
+            # Format: # tool-calib TIMESTAMP NOTE; ORIGINAL_COMMENT
+            if ";" in rest:
+                original_comment = rest.split(";", 1)[1].strip()
+        else:
+            # It's a non-tool-calib comment, extract everything after '#'
+            original_comment = rest.lstrip("#").strip()
+
+    if original_comment:
+        new_comment = f"# tool-calib {stamp} {note}; {original_comment}"
+    else:
+        new_comment = f"# tool-calib {stamp} {note}"
     lines[index] = (f"{match.group('indent')}xyz_m: [{', '.join(_format(v) for v in values)}]"
-                    f"  # tool-calib {stamp} {note}{ending}")
+                    f"  {new_comment}{ending}")
     new_text = "".join(lines)
     after_data = yaml.safe_load(new_text)
     before = list(before_data["robots"][arm]["tools"][tool]["pose"]["xyz_m"])

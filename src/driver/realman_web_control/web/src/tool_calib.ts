@@ -105,7 +105,8 @@ app.innerHTML = `
     <section class="panel">
       <div class="panel-title"><div><span class="eyebrow">TOOLS</span><h2>工具列表</h2></div></div>
       <div class="tc-table-wrap"><table class="tc-table"><thead><tr><th>名字</th><th>xyz (mm)</th><th>状态</th><th></th></tr></thead><tbody id="tool-list"></tbody></table></div>
-      <p class="hint">“切换为当前工具”立即生效，驱动重启后回到默认工具。“设为默认”写入 yaml 并立即切换；自定义 IK 和重连后的默认选择在驱动重启后才使用新工具。</p>
+      <p id="active-default-hint" class="hint" hidden></p>
+      <p class="hint">”切换为当前工具”立即生效，驱动重启后回到默认工具。”设为默认”写入 yaml 并立即切换；自定义 IK 和重连后的默认选择在驱动重启后才使用新工具。”重载”把工具当前值从 yaml 再推进控制器（不切换）。</p>
     </section>
   </main>
   <dialog id="confirm-dialog" class="confirm-dialog"><form method="dialog" class="tc-dialog">
@@ -120,7 +121,7 @@ let current: State | null = null;
 let busy = false;
 let reloadTarget = "";
 let reviewStep: number | null = null;
-const freshUi = (): GuideUi => ({ targetConfirmed: false, pointReady: false, saved: false, finished: false, mode: "overwrite" });
+const freshUi = (): GuideUi => ({ targetConfirmed: false, pointReady: false, saved: false, finished: false, mode: "overwrite", reloadOk: true });
 let ui = freshUi();
 
 const mm = (values: number[] | undefined) => values ? values.map((value) => (value * 1000).toFixed(1)).join(", ") : "—";
@@ -253,7 +254,16 @@ function render() {
     <tr><td class="mono">${escapeHtml(entry.name)}</td><td class="mono">${mm(entry.xyz_m)}</td>
       <td>${entry.is_active ? `<span class="tc-badge active">当前</span>` : ""}${entry.is_default ? `<span class="tc-badge">默认</span>` : ""}</td>
       <td><button class="button ghost small" type="button" data-activate="${escapeHtml(entry.name)}" ${busy || entry.is_active ? "disabled" : ""}>切换为当前工具</button>
-        <button class="button ghost small" type="button" data-default="${escapeHtml(entry.name)}" ${busy || entry.is_default ? "disabled" : ""}>设为默认</button></td></tr>`).join("");
+        <button class="button ghost small" type="button" data-default="${escapeHtml(entry.name)}" ${busy || entry.is_default ? "disabled" : ""}>设为默认</button>
+        <button class="button ghost small" type="button" data-reload="${escapeHtml(entry.name)}" ${busy ? "disabled" : ""}>重载</button></td></tr>`).join("");
+  // Item F: show hint when active_tool is known and differs from default's controller_name.
+  const activeDefaultHint = $<HTMLParagraphElement>("#active-default-hint");
+  if (state?.active_tool && state.active_tool !== (state.tool_entries.find((e) => e.is_default)?.controller_name ?? "")) {
+    activeDefaultHint.textContent = `当前工具与默认工具不同：驱动重启或重连后会回到默认工具 ${state.default_tool}。`;
+    activeDefaultHint.hidden = false;
+  } else {
+    activeDefaultHint.hidden = true;
+  }
   renderGuide(state);
 }
 
@@ -280,6 +290,7 @@ function reportSave(result: SaveResult, mode: SaveMode, typedName?: string) {
   ui.saved = true;
   ui.finished = false;
   ui.targetConfirmed = true; // saving implies the user worked through the guide
+  ui.reloadOk = result.reload.success;
   const restart = result.restart_needed.length ? [`需要重启后才使用新值：${result.restart_needed.join("、")}`] : [];
   const lines = mode === "new"
     ? [`已另存为新工具 ${result.write.name ?? typedName}：${mm(result.write.after)} mm（备份 ${result.write.backup}）`]
@@ -361,8 +372,11 @@ $<HTMLDialogElement>("#confirm-dialog").addEventListener("close", () => {
 $("#reload").addEventListener("click", () => run(async () => {
   const result = await call("/api/tool-calib/reload", { arm, tool: reloadTarget || current!.tool });
   setState(result.state);
-  if (result.reload.success) { $("#reload").hidden = true; showMessage("ok", [`控制器已生效：${result.reload.active_name}`]); }
-  else showMessage("warn", [`控制器仍未生效：${result.reload.message}`]);
+  if (result.reload.success) {
+    $("#reload").hidden = true;
+    ui.reloadOk = true;
+    showMessage("ok", [`控制器已生效：${result.reload.active_name}`]);
+  } else showMessage("warn", [`控制器仍未生效：${result.reload.message}`]);
 }));
 $("#verify-sample").addEventListener("click", () => run(async () => {
   setState(await call("/api/tool-calib/verify-sample", { arm }));
@@ -370,26 +384,41 @@ $("#verify-sample").addEventListener("click", () => run(async () => {
 $("#verify-clear").addEventListener("click", () => run(async () => {
   setState(await call("/api/tool-calib/verify-clear", { arm }));
 }));
+const RELOAD_HINT = `若提示未知工具，先点该行“重载”把它加载进控制器。`;
 $("#tool-list").addEventListener("click", (event) => {
   const activate = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-activate]");
   const makeDefault = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-default]");
+  const reloadBtn = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-reload]");
   if (activate) {
     const tool = activate.dataset.activate!;
     run(async () => {
       const result: { state: State; select: Select } = await call("/api/tool-calib/activate", { arm, tool });
       setState(result.state);
       if (result.select.success) showMessage("ok", [`已切换为当前工具：${result.select.active_name || tool}。驱动重启后回到默认工具 ${current!.default_tool}。`]);
-      else showMessage("error", [`切换失败：${result.select.message}（API2 ${result.select.api2_status}）`]);
+      else showMessage("warn", [`切换失败：${result.select.message}（API2 ${result.select.api2_status}）`, RELOAD_HINT]);
     });
   } else if (makeDefault) {
     const tool = makeDefault.dataset.default!;
     if (!confirm(`把 ${tool} 设为臂 ${arm} 的默认工具？会写入 realman_coordinates.yaml 并立即切换。`)) return;
     run(async () => {
-      const result: { state: State; select: Select; restart_needed: string[] } = await call("/api/tool-calib/set-default", { arm, tool, expected_sha: current!.sha });
+      const result: { state: State; select: Select; write: { before: string; after: string; backup: string }; restart_needed: string[] } =
+        await call("/api/tool-calib/set-default", { arm, tool, expected_sha: current!.sha });
       setState(result.state);
       const restart = `自定义 IK、重连后的默认选择在驱动重启后才使用新工具。需要重启：${result.restart_needed.join("、")}`;
-      if (result.select.success) showMessage("ok", [`已设为默认并已切换：${tool}。`, restart]);
-      else showMessage("warn", [`已设为默认（yaml 已写），但切换失败：${result.select.message}（API2 ${result.select.api2_status}）`, restart]);
+      if (result.select.success) showMessage("ok", [`已设为默认并已切换：${tool}（备份 ${result.write.backup}）。`, restart]);
+      else showMessage("warn", [`已设为默认（yaml 已写，备份 ${result.write.backup}），但切换失败：${result.select.message}（API2 ${result.select.api2_status}）`, RELOAD_HINT, restart]);
+    });
+  } else if (reloadBtn) {
+    const tool = reloadBtn.dataset.reload!;
+    run(async () => {
+      const result: { state: State; reload: Reload } = await call("/api/tool-calib/reload", { arm, tool });
+      setState(result.state);
+      if (result.reload.success) {
+        if (ui.saved && reloadTarget === tool) ui.reloadOk = true;
+        showMessage("ok", [`已重载进控制器：${result.reload.active_name || tool}`]);
+      } else {
+        showMessage("warn", [`重载失败：${result.reload.message}（API2 ${result.reload.api2_status}）`]);
+      }
     });
   }
 });
@@ -412,7 +441,7 @@ $("#guide-restart").addEventListener("click", () => run(async () => {
   if (!confirm("清空本臂样本和复测，重新开始？")) return;
   await call("/api/tool-calib/verify-clear", { arm });
   setState(await call("/api/tool-calib/delete", { arm }));
-  ui = { ...freshUi(), targetConfirmed: true, mode: ui.mode };
+  ui = { ...freshUi(), targetConfirmed: true, mode: ui.mode, reloadOk: true };
   $("#reload").hidden = true;
   $("#message").textContent = "";
 }));

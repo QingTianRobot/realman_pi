@@ -2,7 +2,7 @@
 // page's own flags: the step shown is always derived, never stored.
 
 export type SaveMode = "overwrite" | "new";
-export type GuideUi = { targetConfirmed: boolean; pointReady: boolean; saved: boolean; finished: boolean; mode: SaveMode };
+export type GuideUi = { targetConfirmed: boolean; pointReady: boolean; saved: boolean; finished: boolean; mode: SaveMode; reloadOk: boolean };
 export type GuideCheck = { ok: boolean; value: number | null; limit: number };
 export type GuideSample = {
   index: number; excluded: boolean; residual_mm: number | null; min_angle_deg: number | null; closest_index: number | null;
@@ -12,6 +12,7 @@ export type GuideVerify = {
 };
 export type GuideState = {
   tool: string;
+  active_tool?: string | null;
   samples: GuideSample[];
   solution: { solved: boolean; applicable: boolean; applicable_new: boolean; checks: Record<string, GuideCheck> };
   thresholds: Record<string, number>;
@@ -86,12 +87,17 @@ export function guideFor(step: number, state: GuideState | null, ui: GuideUi): G
   const title = `第 ${step} 步：${STEPS[step - 1]}`;
   const warning = state ? poseWarning(state) : null;
   switch (step) {
-    case 1:
-      return { step, title, tone: "info", lines: [
-        `在上方选择要标定的臂，以及“基于哪个工具”。另存为新工具时，新工具的姿态和负载从这个工具复制。`,
+    case 1: {
+      const lines: string[] = [
+        `在上方选择要标定的臂，以及”基于哪个工具”。另存为新工具时，新工具的姿态和负载从这个工具复制。`,
         "采样读的是法兰位姿，控制器当前用哪个工具不影响结果。",
-        `确认后点“下一步”。`,
-      ] };
+        `确认后点”下一步”。`,
+      ];
+      if (state !== null && state.active_tool === null) {
+        lines.push("驱动没有发布坐标状态，先检查 bringup 是否在运行。");
+      }
+      return { step, title, tone: state?.active_tool === null ? "warn" : "info", lines };
+    }
     case 2:
       return { step, title, tone: "info", lines: [
         "在这条臂的工作范围内固定一个尖的参考点（顶针、锥尖），确保它不会被碰动。",
@@ -127,13 +133,18 @@ export function guideFor(step: number, state: GuideState | null, ui: GuideUi): G
       const verify = state?.verify ?? null;
       const limit = state?.guidance.verify_max_spread_mm ?? 0.5;
       const minSamples = verify?.min_samples ?? 4;
-      const lines = [`新值已生效。用同一个尖点再采 ${minSamples} 个不同姿态（下方“复测采样”），检查尖端位置是否重合。`];
+      const lines: string[] = [];
+      if (!ui.reloadOk) {
+        lines.push(`文件已保存，但控制器尚未取到新值——先点”重试生效”或工具列表里的”重载”，再做复测。`);
+      } else {
+        lines.push(`新值已生效。用同一个尖点再采 ${minSamples} 个不同姿态（下方”复测采样”），检查尖端位置是否重合。`);
+      }
       if (verify) lines.push(`已采 ${verify.count}/${verify.min_samples} 个。`);
       if (verify?.passed === false) {
         lines.push(`尖端位置离散 ${(verify.spread_max_mm ?? 0).toFixed(2)} mm，超过 ${limit} mm。先用示教器的法兰读数核对 flange_pose，不要直接再标一次。`);
       }
-      lines.push(`也可以点“跳过复测”。`);
-      return { step, title, tone: verify?.passed === false ? "warn" : "info", lines };
+      lines.push(`也可以点”跳过复测”。`);
+      return { step, title, tone: verify?.passed === false || !ui.reloadOk ? "warn" : "info", lines };
     }
     default: {
       const verify = state?.verify ?? null;

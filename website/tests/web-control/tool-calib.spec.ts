@@ -233,6 +233,51 @@ test("new sample after a save resets the guide out of 复测", async ({ page }) 
   await expect(page.locator("#guide-title")).toContainText("检查结果");
 });
 
+test("reload row button posts to /api/tool-calib/reload with arm and tool", async ({ page }) => {
+  const current = state(false, 0, { tools: ["pen", "tcpgrip"], tool_entries: [PEN, TCPGRIP] });
+  const posts: any[] = [];
+  await page.route("**/api/tool-calib/state**", (route: any) => route.fulfill({ json: current }));
+  await page.route("**/api/tool-calib/reload", async (route: any) => {
+    posts.push(route.request().postDataJSON());
+    await route.fulfill({ json: { state: current, reload: { success: true, api2_status: 0, active_name: "pen", applied_xyz_m: [0.002, -0.001, 0.231], message: "ok" } } });
+  });
+  await page.goto("/tool-calib.html?arm=r");
+  await page.locator("#tool-list [data-reload='pen']").click();
+  expect(posts[0]).toEqual({ arm: "r", tool: "pen" });
+  await expect(page.locator("#message")).toContainText("pen");
+});
+
+test("activate failure shows reload hint", async ({ page }) => {
+  const current = state(false, 0, { tools: ["pen", "tcpgrip"], tool_entries: [PEN, TCPGRIP] });
+  await page.route("**/api/tool-calib/state**", (route: any) => route.fulfill({ json: current }));
+  await page.route("**/api/tool-calib/activate", async (route: any) => {
+    await route.fulfill({ json: { state: current, select: { success: false, api2_status: -1, active_name: "", message: "unknown tool name: pen" } } });
+  });
+  await page.goto("/tool-calib.html?arm=r");
+  await page.locator("#tool-list [data-activate='pen']").click();
+  await expect(page.locator("#message")).toContainText("重载");
+});
+
+test("step 7 guide text indicates controller has not taken value when reload failed", async ({ page }) => {
+  let current = state(true);
+  await page.route("**/api/tool-calib/state**", (route: any) => route.fulfill({ json: current }));
+  await page.route("**/api/tool-calib/apply", async (route: any) => {
+    current = { ...current, verify: verify(0, null, null) };
+    await route.fulfill({ json: { state: current,
+      write: { before: [0, 0, 0.25], after: [0.002, -0.001, 0.231], backup: "b", sha: "sha-2" },
+      reload: { success: false, api2_status: -1, active_name: "", applied_xyz_m: [], message: "arm r is busy; tool reload refused" },
+      restart_needed: [] } });
+  });
+  await page.goto("/tool-calib.html?arm=r");
+  await page.locator("#apply").click();
+  await page.locator("#confirm-apply").click();
+  await expect(page.locator("#guide-title")).toContainText("复测");
+  // Now navigate to step 7 (wrap-up) via the stepper by going to step 7 in the guide
+  // After apply the guide is at step 7 (verify/retest), not step 7 of the main flow.
+  // Actually after apply we're in verify mode (step 7), so check for the reload-failed text
+  await expect(page.locator("#guide-lines")).toContainText("控制器尚未取到新值");
+});
+
 test("re-test after saving reaches the wrap-up step when the tips agree", async ({ page }) => {
   let current = state(true);
   await page.route("**/api/tool-calib/state**", (route: any) => route.fulfill({ json: current }));

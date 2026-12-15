@@ -96,6 +96,7 @@ class FakeAdapter:
         self.calls: list[tuple[object, ...]] = []
         self.raise_from: str | None = None
         self.on_call = None
+        self.switch_on_set: bool = False  # mimic SDK: set_tool_frame switches active frame
 
     def _record(self, *call: object) -> None:
         self.calls.append(call)
@@ -121,6 +122,8 @@ class FakeAdapter:
             payload_kg=frame.payload_kg,
             center_of_mass_m=frame.center_of_mass_m,
         )
+        if self.switch_on_set:
+            self.tool = (0, self.tool_frames[frame.controller_name])
         return 0
 
     def set_work_frame(self, frame: object) -> int:
@@ -808,9 +811,12 @@ def test_reload_of_unselected_tool_does_not_change_selection(tmp_path: Path):
 
     result = manager.reload_tool(adapter, "l", "camera", path)
 
-    assert result.status == 0
-    assert "change_tool_frame" not in [call[0] for call in adapter.calls]
+    assert result.status == 0 and result.matched
+    call_names = [call[0] for call in adapter.calls]
+    assert call_names[:2] == ["set_tool_frame", "change_tool_frame"]
+    assert ("change_tool_frame", "tcpgrip") in adapter.calls
     assert adapter.tool[1].controller_name == "tcpgrip"
+    assert manager.motion_allowed("l")
 
 
 @pytest.mark.parametrize(
@@ -877,3 +883,30 @@ def test_run_coordinate_operation_reload_tool_reports_success(tmp_path: Path):
     )
 
     assert result.success and result.active_name == "tcpgrip"
+
+
+def test_reload_unselected_tool_with_switch_on_set_still_restores_selection(tmp_path: Path):
+    """SDK behaviour: set_tool_frame switches the active frame; reload must re-select."""
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    adapter.switch_on_set = True  # mimic SDK: set_tool_frame makes written frame current
+    adapter.calls.clear()
+
+    result = manager.reload_tool(adapter, "l", "camera", path)
+
+    assert result.status == 0 and result.matched
+    assert adapter.tool[1].controller_name == "tcpgrip"
+    assert manager.motion_allowed("l")
+    assert ("change_tool_frame", "tcpgrip") in adapter.calls
+
+
+def test_reload_change_tool_frame_failure_blocks_motion_and_profile_has_new_xyz(tmp_path: Path):
+    """After set succeeds the profile holds the new values even when change_tool_frame fails."""
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    _rewrite(path, xyz_m=[0.0, 0.0, 0.2])
+    adapter.raise_from = "change_tool_frame"
+
+    result = manager.reload_tool(adapter, "l", "tcpgrip", path)
+
+    assert result.status != 0
+    assert not manager.motion_allowed("l")
+    assert manager.profiles["l"].tools["tcpgrip"].xyz_m == (0.0, 0.0, 0.2)

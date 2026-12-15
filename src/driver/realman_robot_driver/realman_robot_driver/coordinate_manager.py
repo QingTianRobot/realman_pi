@@ -359,6 +359,10 @@ class CoordinateManager:
         Refusals (unknown tool, unreadable profile, renamed controller frame, busy
         arm) touch neither the controller nor the motion permission. A failed
         controller write blocks motion, the same as a failed startup apply.
+
+        If ``change_tool_frame`` fails after a successful ``set_tool_frame``, the
+        in-memory profile has already been updated with the new values (the
+        controller holds them), but motion is blocked until the next verification.
         """
         profile = self._profile(arm)
         if name not in profile.tools:
@@ -383,29 +387,34 @@ class CoordinateManager:
             if status != 0:
                 return self._failure(arm, status, error)
             self._replace_tool(arm, name, fresh_tool)
-            if self._selected_tools[arm] == name:
-                status, error = _write_frame(adapter, "change_tool_frame", fresh_tool.controller_name)
-                if status != 0:
-                    return self._failure(arm, status, error)
+            # Always re-issue change_tool_frame to restore the currently selected
+            # tool. The real SDK (and the mock) may switch the active tool on a
+            # bare set_tool_frame write, so we must re-select regardless of which
+            # tool was just written.
+            selected = self._selected_tools[arm]
+            selected_controller_name = self.profiles[arm].tools[selected].controller_name
+            status, error = _write_frame(adapter, "change_tool_frame", selected_controller_name)
+            if status != 0:
+                return self._failure(arm, status, error)
             return self.verify(adapter, arm)
 
         if not ownership_already_acquired:
-            if self._acquire_arm is None or self._release_arm is None:
-                return self._refusal(arm, f"arm {arm} atomic ownership is not configured; tool reload refused")
-            try:
-                acquired = self._acquire_arm(arm)
-            except Exception as error:
-                return self._refusal(arm, f"arm {arm} ownership acquire failed: {error}")
-            if not acquired:
-                return self._refusal(arm, f"arm {arm} is busy; tool reload refused")
-        result = self._run_mutation(
-            arm, operation, verified_result_callback, ownership_already_acquired=True
-        )
-        if not ownership_already_acquired:
-            try:
-                self._release_mutation(arm)
-            except Exception as error:
-                return self._failure(arm, -1, f"ownership release failed: {error}")
+            acquire_error = self._acquire_mutation(arm)
+            if acquire_error:
+                return self._refusal(arm, acquire_error)
+        release_error: Exception | None = None
+        try:
+            result = self._run_mutation(
+                arm, operation, verified_result_callback, ownership_already_acquired=True
+            )
+        finally:
+            if not ownership_already_acquired:
+                try:
+                    self._release_mutation(arm)
+                except Exception as exc:
+                    release_error = exc
+        if release_error is not None:
+            return self._failure(arm, -1, f"ownership release failed: {release_error}")
         return result
 
     def _replace_tool(self, arm: str, name: str, tool: ToolFrame) -> None:

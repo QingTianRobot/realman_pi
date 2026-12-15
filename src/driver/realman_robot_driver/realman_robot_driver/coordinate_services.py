@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from typing import Any, Callable
 
 from .coordinate_manager import CoordinateManager, CoordinateVerification
@@ -42,7 +43,7 @@ def run_coordinate_operation(
     *,
     publish_result: Callable[[CoordinateOperationResult], None] | None = None,
     ownership_already_acquired: bool = False,
-    config_path: Any = None,
+    config_path: str | Path | None = None,
 ) -> CoordinateOperationResult:
     """Run one coordinate operation without allowing controller access while busy."""
     try:

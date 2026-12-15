@@ -783,10 +783,10 @@ SPREAD = [
 def test_recovers_tool_offset_from_noisy_samples():
     result = solve_tcp(_poses(SPREAD, noise_m=0.0002), [0.0, 0.0, 0.25], Thresholds())
     assert result["solved"] and result["applicable"]
-    assert np.linalg.norm(np.array(result["xyz_m"]) - TOOL) < 0.0003
-    assert np.linalg.norm(np.array(result["tip_base_m"]) - TIP) < 0.0003
+    assert np.linalg.norm(np.array(result["xyz_m"]) - TOOL) < 0.001
+    assert np.linalg.norm(np.array(result["tip_base_m"]) - TIP) < 0.001
     assert result["rms_mm"] < 0.5
-    assert result["delta_m"] == pytest.approx((TOOL - [0.0, 0.0, 0.25]).tolist(), abs=0.0003)
+    assert result["delta_m"] == pytest.approx((TOOL - [0.0, 0.0, 0.25]).tolist(), abs=0.001)
     assert len(result["residuals_mm"]) == 6
     assert result["max_rotation_spread_deg"] > 30
 

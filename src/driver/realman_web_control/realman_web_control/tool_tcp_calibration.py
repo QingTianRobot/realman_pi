@@ -99,25 +99,27 @@ class ToolCalibrationStore:
         self._read_flange = flange_reader
         self._reload_tool = tool_reloader
         self._clock = clock
-        self._lock = threading.Lock()
+        self._arm_locks = {arm: threading.Lock() for arm in ARMS}
+        self._file_lock = threading.Lock()
         self._sessions = {arm: _Session() for arm in ARMS}
 
     # -- public API -------------------------------------------------------------------------
     def state(self, arm: Any) -> dict[str, Any]:
-        with self._lock:
-            return self._state(self._arm(arm))
+        arm = self._arm(arm)
+        with self._arm_locks[arm]:
+            return self._state(arm)
 
     def select(self, arm: Any, tool: Any) -> dict[str, Any]:
-        with self._lock:
-            arm = self._arm(arm)
+        arm = self._arm(arm)
+        with self._arm_locks[arm]:
             self._select(arm, self._tool(arm, tool))
             return self._state(arm)
 
     def sample(self, arm: Any, tool: Any) -> dict[str, Any]:
-        with self._lock:
-            arm = self._arm(arm)
+        arm = self._arm(arm)
+        with self._arm_locks[arm]:
             self._select(arm, self._tool(arm, tool))
-            reply = self._read_flange(arm)
+            reply = self._read_flange(arm)  # blocking (up to flange_timeout_sec), held intentionally
             if not reply.get("success"):
                 raise ToolCalibrationUnavailable(
                     f"flange pose unavailable (API2 {reply.get('api2_status')}): {reply.get('message', '')}")
@@ -131,14 +133,14 @@ class ToolCalibrationStore:
             return self._state(arm)
 
     def set_excluded(self, arm: Any, index: Any, excluded: Any) -> dict[str, Any]:
-        with self._lock:
-            arm = self._arm(arm)
+        arm = self._arm(arm)
+        with self._arm_locks[arm]:
             self._sessions[arm].samples[self._index(arm, index)].excluded = excluded is True
             return self._state(arm)
 
     def delete(self, arm: Any, index: Any) -> dict[str, Any]:
-        with self._lock:
-            arm = self._arm(arm)
+        arm = self._arm(arm)
+        with self._arm_locks[arm]:
             if index is None:
                 self._sessions[arm].samples.clear()
             else:
@@ -146,8 +148,8 @@ class ToolCalibrationStore:
             return self._state(arm)
 
     def apply(self, arm: Any, tool: Any, expected_sha: Any) -> dict[str, Any]:
-        with self._lock:
-            arm = self._arm(arm)
+        arm = self._arm(arm)
+        with self._arm_locks[arm]:
             tool = self._tool(arm, tool)
             if self._session_tool(arm) != tool:
                 raise ToolCalibrationError(f"the samples belong to tool {self._session_tool(arm)}, not {tool}")
@@ -159,16 +161,17 @@ class ToolCalibrationStore:
                 raise ToolCalibrationError(f"calibration gates not met: {', '.join(failed)}")
             valid = [sample for sample in self._sessions[arm].samples if not sample.excluded]
             note = f"rms {solution['rms_mm']:.2f} mm n={len(valid)}"
-            write = write_tool_xyz(self.config.coordinates_file, arm, tool, solution["xyz_m"], expected_sha,
-                                   self.config.backup_dir, note, self._clock())
-            reload = self._reload_tool(arm, tool)
+            with self._file_lock:  # serialises writes across arms; arm lock → file lock order
+                write = write_tool_xyz(self.config.coordinates_file, arm, tool, solution["xyz_m"], expected_sha,
+                                       self.config.backup_dir, note, self._clock())
+            reload = self._reload_tool(arm, tool)  # blocking (up to reload_timeout_sec), held intentionally
             return {"state": self._state(arm), "write": write, "reload": reload, "restart_needed": RESTART_NEEDED}
 
     def reload(self, arm: Any, tool: Any) -> dict[str, Any]:
-        with self._lock:
-            arm = self._arm(arm)
+        arm = self._arm(arm)
+        with self._arm_locks[arm]:
             tool = self._tool(arm, tool)
-            reload = self._reload_tool(arm, tool)
+            reload = self._reload_tool(arm, tool)  # blocking (up to reload_timeout_sec), held intentionally
             return {"state": self._state(arm), "reload": reload, "restart_needed": RESTART_NEEDED}
 
     # -- helpers --------------------------------------------------------------------------

@@ -23,7 +23,8 @@
 ## 命名规则
 
 - 名字 = yaml 里的逻辑键 = `controller_name`。
-- 只允许 `[A-Za-z0-9_]`，长度 1–9（控制器名字限 9 个可用 ASCII 字符，与 yaml 注释一致）。
+- 正则 `^[A-Za-z][A-Za-z0-9_]{0,8}$`：字母开头（`ros_frame_id` 每段须字母开头），只含字母、数字、下划线，长度 1–9（控制器名字限 9 个可用 ASCII 字符）。
+- 必须被 YAML 读成字符串：`yes`、`no`、`on`、`off`、`true`、`false`、`null`、`y`、`n` 等会被读成布尔/空值的名字拒绝。
 - 同一条臂内不能与已有工具的逻辑键或 `controller_name` 重复，也不能与该臂工作坐标系的 `controller_name` 重复（控制器里是两张表，但驱动按名字查帧，避免歧义）。
 - `ros_frame_id` 固定为 `<arm>/tool/<name>`，须在该臂内唯一（驱动加载时已校验）。
 - 前后端都校验；后端是准绳。
@@ -106,7 +107,7 @@ realman_driver_node.py / coordinate_manager.py
 - 名字不存在：
   1. 从 yaml 重新加载该臂完整 profile（已有的 `from_yaml` 校验整份文件：名字、唯一性、四元数、负载）。
   2. 新 profile 里没有该名字 → 拒绝（"not configured"）。
-  3. 新 profile 里**已有工具**的 `controller_name`、`ros_frame_id`、默认工具与内存不同 → 拒绝，提示重启驱动（只允许"新增"这一种变化，避免运行时偷偷改掉别的工具）。
+  3. 内存里的某个已有工具在新 profile 里被删掉，或其 `controller_name`、`ros_frame_id` 与内存不同 → 拒绝，提示重启驱动（只允许"新增"这一种变化）。**不比较 `default_tool`**："设为默认"会先改 yaml 的默认工具而驱动内存不变，比较它会让之后的每次另存都被拒绝。
   4. 在臂的所有权锁内：`set_tool_frame(新工具)` 写进控制器（SDK 对不存在的工具名走新增），成功后把新工具加进内存 profile，再 `change_tool_frame(当前选中工具)` 重选，最后 `verify`。
   5. 控制器写入失败（如超出控制器能存的工具数）：返回 SDK 的 API2 状态与错误文本，内存 profile 不变；与已有规则一致，写失败阻止运动直到下次核对。
 - 新工具不是默认工具，所以不重建 IK。
@@ -168,7 +169,7 @@ web_control_node 订阅三条臂的 `/<arm>/coordinates/state`（latched JSON）
 
 实现：
 
-- 后端在每个样本里多返回 `min_angle_deg`（与其他有效样本旋转差角的最小值，`acos((trace(RᵢᵀRⱼ)−1)/2)`），在 `_state` 里计算；警告阈值 `min_pose_angle_deg`（默认 20）放在 `tool_calibration:` 配置段。
+- 后端在每个样本里多返回 `min_angle_deg`（与其他有效样本旋转差角的最小值，`acos((trace(RᵢᵀRⱼ)−1)/2)`）和 `closest_index`（差角最小的那个样本的序号），在 `_state` 里计算；排除的样本两项都是 `null`；警告阈值 `min_pose_angle_deg`（默认 20）放在 `tool_calibration:` 配置段。
 - 复测：`ToolCalibrationStore` 每臂再加一个复测会话（`verify_sample`、`verify_clear`），用刚保存的工具 xyz 把每个法兰位姿换算成尖端位置，返回离散度（尖端位置到均值的最大距离与 RMS）；阈值 `verify_max_spread_mm`（默认 0.5）放在配置段。新路由 `POST /api/tool-calib/verify-sample`、`POST /api/tool-calib/verify-clear`，状态并入 `GET /api/tool-calib/state`。
 - 步骤推导与提示文案全部在前端（`tool_calib.ts` 内的纯函数 `currentStep(state)` 与文案表），便于单测；文案为中文。
 
@@ -190,7 +191,7 @@ web_control_node 订阅三条臂的 `/<arm>/coordinates/state`（latched JSON）
 - 名字校验：合法/超长/非法字符/与工作坐标系同名。
 - `ToolCalibrationStore`：`save_as` 门限（不查 `max_delta_m`，查 `max_new_tool_offset_m`）、成功后调用 `reload_tool(name)`、`set_default` 写失败与切换失败两种结果、锁顺序。
 - `CoordinateManager.reload_tool`：新名字成功（控制器收到 set + change，内存新增，选中工具不变）、yaml 里改了已有工具时拒绝、控制器写失败时内存不变、未配置名字拒绝。
-- 驱动节点：新工具加载后 `select_tool` 可选中、TOOL 帧可查。
+- 新工具加载后 `select_tool` 可选中（在 `CoordinateManager` 层测试；驱动节点的 `_frame_for_controller` 直接查内存 profile，无需改动）。
 - web 路由：三个新路由的 200/400/404/409/503 与 Origin 校验。
 - Playwright：另存为新工具（名字校验、成功后列表出现）、切换为当前工具、设为默认。
 

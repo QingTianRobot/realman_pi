@@ -356,25 +356,36 @@ class CoordinateManager:
     ) -> CoordinateVerification:
         """Re-read one configured tool from YAML and push it to the controller.
 
-        Refusals (unknown tool, unreadable profile, renamed controller frame, busy
-        arm) touch neither the controller nor the motion permission. A failed
-        controller write blocks motion, the same as a failed startup apply.
+        ``name`` may be a tool that is already loaded, or one newly added to the file (the
+        web calibration page's "save as a new tool"): a new tool is written to the controller
+        and added to the in-memory profile without being selected. Adding is refused when a
+        loaded tool was removed from the file or its controller_name/ros_frame_id changed;
+        ``default_tool`` is not compared, because the page can set a new default in the file
+        that only takes effect at the next driver start.
 
-        If ``change_tool_frame`` fails after a successful ``set_tool_frame``, the
-        in-memory profile has already been updated with the new values (the
-        controller holds them), but motion is blocked until the next verification.
+        Refusals (unknown tool, unreadable profile, renamed controller frame, busy arm) touch
+        neither the controller nor the motion permission. A failed controller write blocks
+        motion, the same as a failed startup apply.
+
+        If ``change_tool_frame`` fails after a successful ``set_tool_frame``, the in-memory
+        profile has already been updated with the new values (the controller holds them),
+        but motion is blocked until the next verification.
         """
         profile = self._profile(arm)
-        if name not in profile.tools:
-            return self._refusal(arm, f"unknown configured tool frame: {name}")
         try:
             fresh_profile = CoordinateManager.from_yaml(config_path).profiles[arm]
         except (OSError, ValueError, yaml.YAMLError) as error:
             return self._refusal(arm, f"coordinate profile reload failed: {error}")
         fresh_tool = fresh_profile.tools.get(name)
-        if fresh_tool is None:
+        if name not in profile.tools:
+            if fresh_tool is None:
+                return self._refusal(arm, f"unknown configured tool frame: {name}")
+            conflict = _added_tool_conflict(profile, fresh_profile)
+            if conflict:
+                return self._refusal(arm, conflict)
+        elif fresh_tool is None:
             return self._refusal(arm, f"tool frame {name} is no longer configured; restart the driver")
-        if fresh_tool.controller_name != profile.tools[name].controller_name:
+        elif fresh_tool.controller_name != profile.tools[name].controller_name:
             return self._refusal(
                 arm, f"tool frame {name} controller_name changed; restart the driver to apply it"
             )
@@ -540,6 +551,19 @@ class CoordinateManager:
             status,
             message,
         )
+
+
+def _added_tool_conflict(
+    current: ArmCoordinateDefaults, fresh: ArmCoordinateDefaults
+) -> str | None:
+    """Why a tool may not be added at runtime, or None: every loaded tool must keep its identity."""
+    for existing_name, tool in current.tools.items():
+        fresh_tool = fresh.tools.get(existing_name)
+        if fresh_tool is None:
+            return f"tool frame {existing_name} was removed from the file; restart the driver"
+        if (fresh_tool.controller_name, fresh_tool.ros_frame_id) != (tool.controller_name, tool.ros_frame_id):
+            return f"tool frame {existing_name} identity changed; restart the driver"
+    return None
 
 
 def _profile_from_data(

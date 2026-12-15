@@ -1,5 +1,6 @@
-# Re-read config/ros/realman_coordinates.yaml and push one configured tool to
-# the controller (write, reselect when active, read back). Refused while busy.
+# Re-read config/ros/realman_coordinates.yaml and push one configured tool to the
+# controller: an already-loaded tool, or one newly added to the file (loaded but not
+# selected). The currently selected tool is re-selected, then read back. Refused while busy.
 string name
 ---
 bool success

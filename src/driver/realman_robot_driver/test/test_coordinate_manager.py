@@ -910,3 +910,78 @@ def test_reload_change_tool_frame_failure_blocks_motion_and_profile_has_new_xyz(
     assert result.status != 0
     assert not manager.motion_allowed("l")
     assert manager.profiles["l"].tools["tcpgrip"].xyz_m == (0.0, 0.0, 0.2)
+
+
+def _write_with_pen(path: Path, change=None) -> None:
+    data = profile_data()
+    data["robots"]["l"]["tools"]["pen"] = {
+        "controller_name": "pen",
+        "ros_frame_id": "l/tool/pen",
+        "pose": {"xyz_m": [0.0, 0.0, 0.3], "quaternion_wxyz": [1.0, 0.0, 0.0, 0.0]},
+        "payload_kg": 0.5,
+        "center_of_mass_m": [0.0, 0.0, 0.02],
+    }
+    if change is not None:
+        change(data)
+    path.write_text(yaml.safe_dump(data), encoding="ascii")
+
+
+def test_reload_adds_a_new_tool_without_changing_selection(tmp_path: Path):
+    path, owner, manager, adapter = _reload_setup(tmp_path)
+    _write_with_pen(path)
+    adapter.calls.clear()
+
+    result = manager.reload_tool(adapter, "l", "pen", path)
+
+    assert result.status == 0 and result.matched
+    assert manager.profiles["l"].tools["pen"].xyz_m == (0.0, 0.0, 0.3)
+    assert adapter.tool_frames["pen"].xyz_m == (0.0, 0.0, 0.3)
+    assert [call[0] for call in adapter.calls][:2] == ["set_tool_frame", "change_tool_frame"]
+    assert ("change_tool_frame", "tcpgrip") in adapter.calls
+    assert adapter.tool[1].controller_name == "tcpgrip"
+    assert owner.owned == set() and manager.motion_allowed("l")
+
+    selected = manager.select_tool(adapter, "l", "pen")
+    assert selected.matched and adapter.tool[1].controller_name == "pen"
+
+
+def test_reload_new_tool_ignores_a_changed_default_tool(tmp_path: Path):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    _write_with_pen(path, lambda data: data["robots"]["l"].update(default_tool="pen"))
+
+    result = manager.reload_tool(adapter, "l", "pen", path)
+
+    assert result.status == 0 and "pen" in manager.profiles["l"].tools
+    assert manager.profiles["l"].tool_default == "tcpgrip"
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        (lambda data: data["robots"]["l"]["tools"]["camera"].update(ros_frame_id="l/tool/cam2"), "identity changed"),
+        (lambda data: data["robots"]["l"]["tools"].pop("camera"), "removed"),
+    ],
+)
+def test_reload_new_tool_refused_when_a_loaded_tool_changed(tmp_path: Path, change, expected):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    _write_with_pen(path, change)
+    adapter.calls.clear()
+
+    result = manager.reload_tool(adapter, "l", "pen", path)
+
+    assert result.status == -1 and expected in result.message and "restart the driver" in result.message
+    assert adapter.calls == []
+    assert "pen" not in manager.profiles["l"].tools
+    assert manager.motion_allowed("l")
+
+
+def test_reload_new_tool_controller_write_failure_keeps_profile(tmp_path: Path):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    _write_with_pen(path)
+    adapter.raise_from = "set_tool_frame"
+
+    result = manager.reload_tool(adapter, "l", "pen", path)
+
+    assert result.status != 0 and not result.matched
+    assert "pen" not in manager.profiles["l"].tools
+    assert not manager.motion_allowed("l")

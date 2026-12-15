@@ -38,7 +38,7 @@ from sensor_msgs.msg import JointState
 from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 
-from .coordinate_manager import CoordinateManager
+from .coordinate_manager import CoordinateManager, LiveReferenceResolver
 from .flange_pose import flange_from_tcp
 from .coordinate_services import (
     CoordinateOperation,
@@ -50,7 +50,7 @@ from .cartesian_velocity_session import CartesianVelocitySession
 from .cartesian_pose_session import CartesianPoseSession
 from .cartesian_velocity_telemetry import PoseVelocityEstimator, PoseVelocitySample
 from .motion_coordinator import ArmOwnership, MotionCoordinator
-from .motion_types import MotionSettings, ReferenceState, ReferenceType
+from .motion_types import MotionSettings, ReferenceType
 from .pose_math import (
     euler_to_quaternion,
     pose_from_reference,
@@ -198,17 +198,7 @@ class RealManDriverNode(Node):
             adapter=self.adapter,
             coordinate_manager=self.coordinate_manager,
             ownership=self.arm_ownership,
-            reference_resolver=ReferenceState(
-                {
-                    ReferenceType.BASE: frozenset({"base"}),
-                    ReferenceType.WORK: frozenset(
-                        frame.controller_name for frame in profile.works.values()
-                    ),
-                    ReferenceType.TOOL: frozenset(
-                        frame.controller_name for frame in profile.tools.values()
-                    ),
-                }
-            ),
+            reference_resolver=LiveReferenceResolver(self.coordinate_manager, self.arm_id),
             active_reference=lambda reference_type: self._active_references[reference_type],
             action_type=ExecuteMotion,
             trajectory_action_type=ExecuteTrajectory,

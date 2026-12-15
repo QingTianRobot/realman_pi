@@ -19,6 +19,8 @@ from typing import Any, Callable, Mapping, Protocol
 
 import yaml
 
+from .motion_types import ReferenceType
+
 
 _ARMS = frozenset({"l", "m", "r"})
 _CONTROLLER_NAME = re.compile(r"^[A-Za-z0-9_-]{1,9}$")
@@ -564,6 +566,33 @@ def _added_tool_conflict(
         if (fresh_tool.controller_name, fresh_tool.ros_frame_id) != (tool.controller_name, tool.ros_frame_id):
             return f"tool frame {existing_name} identity changed; restart the driver"
     return None
+
+
+class LiveReferenceResolver:
+    """Configured frame names read from the manager's current profile.
+
+    Unlike the frozen ``ReferenceState`` built at startup, this resolver
+    delegates to ``manager.profiles[arm]`` on every call, so tools added by
+    ``reload_tool`` are immediately accepted without restarting the driver.
+
+    ``ReferenceType`` is imported from ``motion_types``; there is no import
+    cycle because ``motion_types`` does not import ``coordinate_manager``.
+    """
+
+    def __init__(self, manager: CoordinateManager, arm: str) -> None:
+        self._manager = manager
+        self._arm = arm
+
+    def is_configured(self, reference_type: ReferenceType, reference_name: str) -> bool:
+        """Return True when *reference_name* is a valid frame for *reference_type*."""
+        profile = self._manager.profiles[self._arm]
+        if reference_type == ReferenceType.BASE:
+            return reference_name == "base"
+        if reference_type == ReferenceType.WORK:
+            return reference_name in {w.controller_name for w in profile.works.values()}
+        if reference_type == ReferenceType.TOOL:
+            return reference_name in {t.controller_name for t in profile.tools.values()}
+        return False
 
 
 def _profile_from_data(

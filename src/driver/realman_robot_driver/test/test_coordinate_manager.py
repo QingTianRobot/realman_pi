@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from realman_robot_driver.coordinate_manager import CoordinateManager
+from realman_robot_driver.coordinate_manager import CoordinateManager, LiveReferenceResolver
+from realman_robot_driver.motion_types import ReferenceType
 
 
 def profile_data() -> dict:
@@ -953,6 +954,7 @@ def test_reload_new_tool_ignores_a_changed_default_tool(tmp_path: Path):
 
     assert result.status == 0 and "pen" in manager.profiles["l"].tools
     assert manager.profiles["l"].tool_default == "tcpgrip"
+    assert adapter.tool[1].controller_name == "tcpgrip"
 
 
 @pytest.mark.parametrize(
@@ -985,3 +987,68 @@ def test_reload_new_tool_controller_write_failure_keeps_profile(tmp_path: Path):
     assert result.status != 0 and not result.matched
     assert "pen" not in manager.profiles["l"].tools
     assert not manager.motion_allowed("l")
+
+
+# ---------------------------------------------------------------------------
+# LiveReferenceResolver
+# ---------------------------------------------------------------------------
+
+
+def _make_resolver(tmp_path: Path) -> tuple[CoordinateManager, LiveReferenceResolver]:
+    path = tmp_path / "coordinates.yaml"
+    path.write_text(yaml.safe_dump(profile_data()), encoding="ascii")
+    manager = CoordinateManager.from_yaml(path)
+    resolver = LiveReferenceResolver(manager, "l")
+    return manager, resolver
+
+
+def test_live_resolver_accepts_base(tmp_path: Path):
+    _, resolver = _make_resolver(tmp_path)
+    assert resolver.is_configured(ReferenceType.BASE, "base")
+
+
+def test_live_resolver_rejects_unknown_base(tmp_path: Path):
+    _, resolver = _make_resolver(tmp_path)
+    assert not resolver.is_configured(ReferenceType.BASE, "other")
+
+
+def test_live_resolver_accepts_configured_work(tmp_path: Path):
+    _, resolver = _make_resolver(tmp_path)
+    # profile_data sets default_work = "cell" with controller_name "cell"
+    assert resolver.is_configured(ReferenceType.WORK, "cell")
+
+
+def test_live_resolver_rejects_unknown_work(tmp_path: Path):
+    _, resolver = _make_resolver(tmp_path)
+    assert not resolver.is_configured(ReferenceType.WORK, "unknown_work")
+
+
+def test_live_resolver_accepts_configured_tool(tmp_path: Path):
+    _, resolver = _make_resolver(tmp_path)
+    assert resolver.is_configured(ReferenceType.TOOL, "tcpgrip")
+
+
+def test_live_resolver_rejects_unknown_tool(tmp_path: Path):
+    _, resolver = _make_resolver(tmp_path)
+    assert not resolver.is_configured(ReferenceType.TOOL, "pen")
+
+
+def test_live_resolver_accepts_tool_after_reload(tmp_path: Path):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    resolver = LiveReferenceResolver(manager, "l")
+
+    # pen is not configured yet
+    assert not resolver.is_configured(ReferenceType.TOOL, "pen")
+
+    # add pen to the config file and reload
+    _write_with_pen(path)
+    result = manager.reload_tool(adapter, "l", "pen", path)
+    assert result.status == 0 and result.matched
+
+    # now the live resolver sees pen
+    assert resolver.is_configured(ReferenceType.TOOL, "pen")
+
+
+def test_live_resolver_returns_false_for_unknown_reference_type(tmp_path: Path):
+    _, resolver = _make_resolver(tmp_path)
+    assert not resolver.is_configured(99, "base")  # type: ignore[arg-type]

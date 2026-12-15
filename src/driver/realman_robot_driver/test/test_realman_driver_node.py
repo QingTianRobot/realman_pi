@@ -1516,6 +1516,8 @@ def test_mock_node_constructs_and_exposes_services():
             "coordinates/apply",
             "coordinates/select_tool",
             "coordinates/select_work",
+            "coordinates/flange_pose",
+            "coordinates/reload_tool",
             "forward_kinematics",
             "get_current_pose",
             "solve_ik",

@@ -27,7 +27,9 @@ from realman_msgs.msg import CartesianVelocityState
 from realman_msgs.srv import (
     ForwardKinematics,
     GetCurrentPose,
+    GetFlangePose,
     RecoverMotion,
+    ReloadToolFrame,
     SelectFrame,
     SolveIk,
     VerifyCoordinates,
@@ -37,6 +39,7 @@ from std_msgs.msg import Bool, String
 from std_srvs.srv import Trigger
 
 from .coordinate_manager import CoordinateManager
+from .flange_pose import flange_from_tcp
 from .coordinate_services import (
     CoordinateOperation,
     CoordinateOperationResult,
@@ -244,36 +247,11 @@ class RealManDriverNode(Node):
             reanchor_mode=self.passthrough_reanchor_mode,
             init_settle_ms=self.velocity_init_settle_ms,
         )
-        try:
-            from .ik_solver import RealManIK
-
-            urdf_path = (
-                Path(get_package_share_directory('rm65_description'))
-                / 'urdf'
-                / f'{self.robot_model}.urdf'
-            )
-            # SDK FK/IK apply the controller's active tool, which startup reconciles
-            # to the configured default (tcpgrip), so the custom IK uses the same TCP.
-            # The pose session re-checks it against SDK FK before trusting it.
-            ik_tool = profile.tools[profile.tool_default]
-            self._ik_solver = RealManIK(
-                str(urdf_path),
-                tool_position=ik_tool.xyz_m,
-                tool_quaternion_wxyz=ik_tool.quaternion_wxyz,
-            )
-            self.get_logger().info(
-                f"Custom CasADi IK ready for Cartesian pose goals with tool "
-                f"{ik_tool.controller_name} {ik_tool.xyz_m}"
-            )
-        except Exception as error:
-            # The pose session falls back to the controller's own IK, so a missing
-            # CasADi/Pinocchio install or URDF only degrades position teleop quality.
-            # Say so loudly: the fallback is otherwise invisible from the outside.
-            self._ik_solver = None
-            self.get_logger().warning(
-                "Custom CasADi IK unavailable, falling back to the RealMan SDK IK "
-                f"for Cartesian pose goals: {type(error).__name__}: {error}"
-            )
+        # SDK FK/IK apply the controller's active tool, which startup reconciles
+        # to the configured default (tcpgrip), so the custom IK uses the same TCP.
+        # The pose session re-checks it against SDK FK before trusting it.
+        ik_tool = profile.tools[profile.tool_default]
+        self._ik_solver = self._build_ik_solver(ik_tool)
         self.pose_session = CartesianPoseSession(
             arm_id=self.arm_id,
             adapter=self.adapter,
@@ -408,6 +386,16 @@ class RealManDriverNode(Node):
                 SelectFrame,
                 "coordinates/select_work",
                 self._select_work_frame,
+            ),
+            self.create_service(
+                GetFlangePose,
+                "coordinates/flange_pose",
+                self._get_flange_pose,
+            ),
+            self.create_service(
+                ReloadToolFrame,
+                "coordinates/reload_tool",
+                self._reload_tool_frame,
             ),
             self.create_service(GetCurrentPose, "get_current_pose", self._get_current_pose),
             self.create_service(ForwardKinematics, "forward_kinematics", self._forward_kinematics),
@@ -595,6 +583,36 @@ class RealManDriverNode(Node):
         result = self._run_coordinate_operation(CoordinateOperation.APPLY)
         return self._fill_verify_response(response, result)
 
+    def _build_ik_solver(self, tool: Any) -> Any:
+        """Construct a RealManIK for *tool*, or None if unavailable."""
+        try:
+            from .ik_solver import RealManIK
+
+            urdf_path = (
+                Path(get_package_share_directory('rm65_description'))
+                / 'urdf'
+                / f'{self.robot_model}.urdf'
+            )
+            solver = RealManIK(
+                str(urdf_path),
+                tool_position=tool.xyz_m,
+                tool_quaternion_wxyz=tool.quaternion_wxyz,
+            )
+            self.get_logger().info(
+                f"Custom CasADi IK ready for Cartesian pose goals with tool "
+                f"{tool.controller_name} {tool.xyz_m}"
+            )
+            return solver
+        except Exception as error:
+            # The pose session falls back to the controller's own IK, so a missing
+            # CasADi/Pinocchio install or URDF only degrades position teleop quality.
+            # Say so loudly: the fallback is otherwise invisible from the outside.
+            self.get_logger().warning(
+                "Custom CasADi IK unavailable, falling back to the RealMan SDK IK "
+                f"for Cartesian pose goals: {type(error).__name__}: {error}"
+            )
+            return None
+
     def _select_tool_frame(
         self,
         request: SelectFrame.Request,
@@ -614,6 +632,75 @@ class RealManDriverNode(Node):
             CoordinateOperation.SELECT_WORK, request.name
         )
         return self._fill_select_response(response, result)
+
+    def _reload_tool_frame(
+        self,
+        request: ReloadToolFrame.Request,
+        response: ReloadToolFrame.Response,
+    ) -> ReloadToolFrame.Response:
+        result = self._run_coordinate_operation(
+            CoordinateOperation.RELOAD_TOOL, request.name
+        )
+        response.success = result.success
+        response.api2_status = result.api2_status
+        response.active_name = result.active_name
+        response.message = result.message
+        tool = self.coordinate_manager.profiles[self.arm_id].tools.get(request.name)
+        if result.success and tool is not None:
+            response.applied_xyz_m = list(tool.xyz_m)
+        if result.success:
+            profile = self.coordinate_manager.profiles[self.arm_id]
+            if request.name == profile.tool_default and self._ik_solver is not None:
+                new_solver = self._build_ik_solver(profile.tools[request.name])
+                self._ik_solver = new_solver
+                self.pose_session.replace_ik_solver(new_solver)
+                if new_solver is None:
+                    response.message = (
+                        response.message
+                        + "; IK solver rebuild failed, falling back to SDK IK"
+                    )
+        return response
+
+    def _get_flange_pose(
+        self,
+        _request: GetFlangePose.Request,
+        response: GetFlangePose.Response,
+    ) -> GetFlangePose.Response:
+        """Flange pose in BASE: FK of the active tool TCP, undone with the controller's tool readback."""
+        response.success = False
+        try:
+            state = self.adapter.get_state()
+            if state.error_code != 0 or not state.joint_degrees:
+                response.api2_status = int(state.error_code or -1)
+                response.message = "current joint state is unavailable"
+                return response
+            joints = list(state.joint_degrees)
+            if len(joints) == 6:
+                response.current_joint_degrees = joints
+            status, base_pose = self.adapter.forward_kinematics(joints)
+            if status != 0:
+                response.api2_status = int(status)
+                response.message = f"forward kinematics failed with API2 status {status}"
+                return response
+            tool_status, tool = _unpack_frame_result(self.adapter.current_tool_frame())
+            if tool_status != 0 or tool is None:
+                response.api2_status = int(tool_status or -1)
+                response.message = "active tool frame is unavailable"
+                return response
+            position, quaternion = flange_from_tcp(base_pose, tool.xyz_m, tool.quaternion_wxyz)
+            response.success = True
+            response.api2_status = 0
+            response.flange_position_m = list(position)
+            response.flange_quaternion_wxyz = list(quaternion)
+            response.active_tool = str(tool.controller_name)
+            response.active_tool_xyz_m = [float(value) for value in tool.xyz_m]
+            response.message = "flange pose read"
+            return response
+        except Exception as error:
+            self.get_logger().error(f"RealMan flange pose service failed: {error}")
+            response.api2_status = -1
+            response.message = "flange pose query failed"
+            return response
 
     def _get_current_pose(
         self,
@@ -870,6 +957,7 @@ class RealManDriverNode(Node):
             name,
             publish_result=self._update_active_references,
             ownership_already_acquired=ownership_already_acquired,
+            config_path=self.coordinates_config_file,
         )
         if not result.success or not result.matched:
             self.get_logger().warn(

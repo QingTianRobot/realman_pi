@@ -88,6 +88,8 @@ ros2 service call /r/coordinates/flange_pose realman_msgs/srv/GetFlangePose "{}"
 ros2 service call /r/get_current_pose realman_msgs/srv/GetCurrentPose "{reference_type: 0, reference_name: base}"
 ```
 
+上面的对比两边用的是同一个 FK 和同一份工具回读，查不出“控制器的 FK 算法库在重载后仍用旧工具”这种情况。所以第一次应用并重载之后，还要再做一步：用同一个尖点、换 4 个以上姿态重新采样，新的求解结果与刚写入的值之差应接近 0（< 0.5 mm）。如果差得明显（尤其接近上次的修正量），说明 FK 没跟上工具切换，此时要用示教器上的法兰坐标核对 `flange_pose`，确认之前不要做第二次标定。
+
 ## 接口
 
 | 方法 | 路径 | 作用 |

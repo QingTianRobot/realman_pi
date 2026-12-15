@@ -65,13 +65,15 @@ class FakeDriver:
         return self.active
 
 
-def _store(tmp_path, driver, **kwargs):
+def _store(tmp_path, driver, thresholds=None, **kwargs):
     coordinates = tmp_path / "ros/realman_coordinates.yaml"
     if not coordinates.exists():
         coordinates.parent.mkdir(exist_ok=True)
         coordinates.write_text((ROOT / "config/ros/realman_coordinates.yaml").read_text(encoding="utf-8"),
                                encoding="utf-8")
-    config = ToolCalibrationConfig(coordinates, tmp_path / "ros/.backups", Thresholds(), 2.0, 10.0)
+    if thresholds is None:
+        thresholds = Thresholds()
+    config = ToolCalibrationConfig(coordinates, tmp_path / "ros/.backups", thresholds, 2.0, 10.0)
     store = ToolCalibrationStore(config, driver.read_flange, driver.reload_tool,
                                  clock=lambda: datetime(2026, 12, 15, 9, 0, 0), **kwargs)
     return store, coordinates
@@ -293,6 +295,27 @@ def test_verify_fails_when_the_saved_value_is_wrong(setup):
     for _ in range(4):
         state = store.verify_sample("r")
     assert state["verify"]["passed"] is False and state["verify"]["spread_max_mm"] > 0.5
+
+
+def test_verify_enforces_minimum_two_samples_even_when_min_samples_is_one(tmp_path):
+    """When tool_calibration.min_samples is configured as 1, re-test should still require
+    at least 2 samples to compute spread_max. With only 1 verify_sample, passed must be None
+    and min_samples must report 2 (not the config value of 1)."""
+    driver = FakeDriver()
+    thresholds = Thresholds(min_samples=1, max_rms_mm=1.0, max_condition=20.0, max_delta_m=0.05, max_new_tool_offset_m=0.5)
+    store, coordinates = _store(tmp_path, driver, thresholds=thresholds, tool_selector=driver.select_tool,
+                                active_tool_reader=driver.active_tool)
+
+    # Apply a calibration with 6 samples (gates pass with min_samples=1).
+    state = _six(store)
+    result = store.apply("r", "tcpgrip", state["sha"])
+    assert result["reload"]["success"]
+
+    # Take one verify_sample. Must not raise, and passed must be None with min_samples=2.
+    verify_state = store.verify_sample("r")
+    assert verify_state["verify"]["count"] == 1
+    assert verify_state["verify"]["passed"] is None
+    assert verify_state["verify"]["min_samples"] == 2
 
 
 # ---------------------------------------------------------------------------

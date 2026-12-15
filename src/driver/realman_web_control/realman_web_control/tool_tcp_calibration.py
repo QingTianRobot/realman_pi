@@ -354,7 +354,7 @@ class ToolCalibrationStore:
             distances = [float(np.linalg.norm(tip - center)) * 1000.0 for tip in tips]
             spread_max = max(distances)
             spread_rms = math.sqrt(sum(d * d for d in distances) / len(distances))
-        minimum = self.config.thresholds.min_samples
+        minimum = max(2, self.config.thresholds.min_samples)
         passed = None if len(tips) < minimum else bool(spread_max <= self.config.verify_max_spread_mm)
         return {
             "tool": verify.tool, "xyz_m": list(entry.xyz_m), "count": len(tips), "min_samples": minimum,

@@ -19,3 +19,20 @@
 .tc-dialog { display: grid; gap: 14px; padding: 20px; }
 .button.small { padding: 4px 10px; font-size: 11px; }
 #message { white-space: pre-line; }
+.tc-guide { display: grid; gap: 14px; }
+.tc-stepper { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; font-size: 12px; }
+.tc-stepper li { display: flex; gap: 6px; align-items: center; padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--text-3); cursor: default; }
+.tc-stepper li span { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--card-sub); font-weight: 700; }
+.tc-stepper li.done { color: var(--ok); cursor: pointer; }
+.tc-stepper li.current { color: var(--text); border-color: currentColor; font-weight: 700; }
+.tc-guide-box { padding: 12px 14px; border-left: 4px solid var(--line); border-radius: 10px; background: var(--card-sub); }
+.tc-guide-box.ok { border-left-color: var(--ok); }
+.tc-guide-box.warn { border-left-color: var(--warn); }
+.tc-guide-box h2 { margin: 0 0 6px; font-size: 16px; }
+.tc-guide-box ul { margin: 0 0 10px; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; }
+.tc-table td.warn { color: var(--warn); }
+.tc-save { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; margin: 0 0 12px; font-size: 13px; }
+.tc-save input[type="text"] { width: 12ch; }
+.tc-name-error { color: var(--danger); font-size: 12px; }
+.tc-badge { display: inline-block; margin-right: 4px; padding: 1px 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; }
+.tc-badge.active { color: var(--ok); border-color: currentColor; }

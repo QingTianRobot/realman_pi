@@ -6,7 +6,8 @@ import pytest
 import yaml
 
 from realman_web_control.tool_tcp_config import (
-    CoordinatesConflict, CoordinatesFileError, read_arm_tools, write_tool_xyz,
+    CoordinatesConflict, CoordinatesFileError, TOOL_NAME, add_tool, name_loads_as_string, read_arm_tools,
+    write_default_tool, write_tool_xyz,
 )
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -141,3 +142,120 @@ def test_single_file_read_during_write(coordinates, tmp_path, monkeypatch):
 
     # Should read the file exactly once (the initial _load call)
     assert read_count == 1
+
+
+def _r_section(text):
+    start = text.index("\n  r:\n")
+    return start, text[start:]
+
+
+def test_add_tool_inserts_a_block_after_the_last_tool(coordinates, tmp_path):
+    before_l = read_arm_tools(coordinates, "l")
+    sha = read_arm_tools(coordinates, "r").sha
+
+    result = add_tool(coordinates, "r", "pen", [0.00123, -0.0, 0.18731], "tcpgrip", sha,
+                      tmp_path / "b", "rms 0.42 mm n=6 (from tcpgrip)", NOW)
+
+    arm = read_arm_tools(coordinates, "r")
+    assert arm.tools["pen"].xyz_m == (0.0012, 0.0, 0.1873)
+    assert arm.tools["pen"].controller_name == "pen"
+    assert arm.tools["pen"].quaternion_wxyz == arm.tools["tcpgrip"].quaternion_wxyz
+    assert arm.default_tool == "tcpgrip"
+    assert read_arm_tools(coordinates, "l").tools == before_l.tools
+    text = coordinates.read_text(encoding="utf-8")
+    start, section = _r_section(text)
+    assert section.index("      pen:\n") < section.index("    work_frames:")
+    assert section.index("      tcpgrip:\n") < section.index("      pen:\n")
+    assert "        # tool-calib 2026-12-15 14:30 rms 0.42 mm n=6 (from tcpgrip)\n" in section
+    assert "        ros_frame_id: r/tool/pen\n" in section
+    assert "          xyz_m: [0.0012, 0.0000, 0.1873]\n" in section
+    assert result["name"] == "pen" and result["source"] == "tcpgrip"
+    assert result["after"] == [0.0012, 0.0, 0.1873] and result["sha"] == arm.sha
+    assert len(list((tmp_path / "b").iterdir())) == 1
+
+
+def test_add_tool_copies_payload_and_keeps_other_arms(coordinates, tmp_path):
+    before = yaml.safe_load(coordinates.read_text(encoding="utf-8"))
+    add_tool(coordinates, "r", "pen", [0.0, 0.0, 0.2], "tcpgrip", read_arm_tools(coordinates, "r").sha,
+             tmp_path / "b", "n", NOW)
+    after = yaml.safe_load(coordinates.read_text(encoding="utf-8"))
+    pen = after["robots"]["r"]["tools"].pop("pen")
+    source = before["robots"]["r"]["tools"]["tcpgrip"]
+    assert pen["payload_kg"] == source["payload_kg"]
+    assert pen["center_of_mass_m"] == source["center_of_mass_m"]
+    assert pen["pose"]["quaternion_wxyz"] == source["pose"]["quaternion_wxyz"]
+    assert after == before
+
+
+@pytest.mark.parametrize("name", ["tcpgrip", "cell", "1pen", "toolong123", "on", "No", "null", "a-b", ""])
+def test_add_tool_rejects_bad_or_taken_names(coordinates, tmp_path, name):
+    sha = read_arm_tools(coordinates, "r").sha
+    before = coordinates.read_text(encoding="utf-8")
+    with pytest.raises(CoordinatesFileError):
+        add_tool(coordinates, "r", name, [0.0, 0.0, 0.2], "tcpgrip", sha, tmp_path / "b", "n", NOW)
+    assert coordinates.read_text(encoding="utf-8") == before
+
+
+def test_add_tool_rejects_unknown_source_stale_sha_and_bad_values(coordinates, tmp_path):
+    sha = read_arm_tools(coordinates, "r").sha
+    with pytest.raises(CoordinatesFileError):
+        add_tool(coordinates, "r", "pen", [0.0, 0.0, 0.2], "missing", sha, tmp_path / "b", "n", NOW)
+    with pytest.raises(CoordinatesFileError):
+        add_tool(coordinates, "r", "pen", [0.0, float("nan"), 0.2], "tcpgrip", sha, tmp_path / "b", "n", NOW)
+    with pytest.raises(CoordinatesConflict):
+        add_tool(coordinates, "r", "pen", [0.0, 0.0, 0.2], "tcpgrip", "0" * 64, tmp_path / "b", "n", NOW)
+
+
+def test_add_tool_when_tools_is_the_last_block_without_trailing_newline(tmp_path):
+    path = tmp_path / "c.yaml"
+    path.write_text(
+        "robots:\n"
+        "  l:\n"
+        "    default_tool: t\n"
+        "    work_frames:\n"
+        "      cell: {controller_name: cell}\n"
+        "    tools:\n"
+        "      t:\n"
+        "        controller_name: t\n"
+        "        pose:\n"
+        "          xyz_m: [0.0, 0.0, 0.1]\n"
+        "          quaternion_wxyz: [1.0, 0.0, 0.0, 0.0]\n"
+        "        payload_kg: 0.5\n"
+        "        center_of_mass_m: [0.0, 0.0, 0.0]", encoding="utf-8")
+    add_tool(path, "l", "pen", [0.0, 0.0, 0.2], "t", read_arm_tools(path, "l").sha, tmp_path / "b", "n", NOW)
+    tools = yaml.safe_load(path.read_text(encoding="utf-8"))["robots"]["l"]["tools"]
+    assert list(tools) == ["t", "pen"] and tools["pen"]["pose"]["xyz_m"] == [0.0, 0.0, 0.2]
+
+
+def test_write_default_tool_keeps_the_comment(coordinates, tmp_path):
+    add_tool(coordinates, "r", "pen", [0.0, 0.0, 0.2], "tcpgrip", read_arm_tools(coordinates, "r").sha,
+             tmp_path / "b", "n", NOW)
+    text = coordinates.read_text(encoding="utf-8")
+    start, section = _r_section(text)
+    section = section.replace("    default_tool: tcpgrip\n", "    default_tool: tcpgrip  # gripper\n", 1)
+    coordinates.write_text(text[:start] + section, encoding="utf-8")
+
+    result = write_default_tool(coordinates, "r", "pen", read_arm_tools(coordinates, "r").sha, tmp_path / "b", NOW)
+
+    assert read_arm_tools(coordinates, "r").default_tool == "pen"
+    assert read_arm_tools(coordinates, "l").default_tool == "tcpgrip"
+    assert "    default_tool: pen  # gripper\n" in coordinates.read_text(encoding="utf-8")
+    assert result["before"] == "tcpgrip" and result["after"] == "pen"
+
+
+def test_write_default_tool_rejects_unknown_tool_and_stale_sha(coordinates, tmp_path):
+    sha = read_arm_tools(coordinates, "r").sha
+    with pytest.raises(CoordinatesFileError):
+        write_default_tool(coordinates, "r", "missing", sha, tmp_path / "b", NOW)
+    with pytest.raises(CoordinatesConflict):
+        write_default_tool(coordinates, "r", "tcpgrip", "0" * 64, tmp_path / "b", NOW)
+
+
+def test_name_rules():
+    assert TOOL_NAME.fullmatch("pen") and TOOL_NAME.fullmatch("P_1234567")
+    assert not TOOL_NAME.fullmatch("1pen") and not TOOL_NAME.fullmatch("toolong123")
+    assert name_loads_as_string("pen") and not name_loads_as_string("on") and not name_loads_as_string("NULL")
+
+
+def test_read_arm_tools_lists_work_controller_names(coordinates):
+    assert "cell" in read_arm_tools(coordinates, "r").work_controller_names

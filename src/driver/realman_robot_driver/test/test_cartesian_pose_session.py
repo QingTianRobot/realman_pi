@@ -422,3 +422,47 @@ def test_pose_session_rechecks_custom_tcp_for_each_session():
         session.cancel()
 
     assert len(adapter.fk_calls) == 2
+
+
+def test_replace_ik_solver_swaps_solver_and_clears_cache():
+    """replace_ik_solver sets a new solver and resets the per-session TCP-match cache."""
+    adapter = FkAdapter()
+    old_solver = CustomIk()
+    clock = Clock()
+    session = custom_ik_session(adapter, old_solver, clock=clock)
+
+    # Warm up the cache by running one session so _custom_ik_verified is set.
+    assert session.start(goal())
+    assert session.accept_command(pose(position=(0.0, 0.0, 0.9)))
+    clock.advance(0.02)
+    assert session.tick() is None
+    # After a tick the custom-IK TCP-match check has run and the cache is set.
+    assert session._custom_ik_verified is not None
+    session.cancel()
+
+    new_solver = CustomIk()
+    session.replace_ik_solver(new_solver)
+
+    assert session._ik_solver is new_solver
+    # Cache must be cleared so the next session re-checks TCP alignment.
+    assert session._custom_ik_verified is None
+
+
+def test_replace_ik_solver_accepts_none():
+    """replace_ik_solver with None disables custom IK and clears the cache."""
+    adapter = FkAdapter()
+    clock = Clock()
+    session = custom_ik_session(adapter, CustomIk(), clock=clock)
+
+    # Warm up the cache.
+    assert session.start(goal())
+    assert session.accept_command(pose(position=(0.0, 0.0, 0.9)))
+    clock.advance(0.02)
+    assert session.tick() is None
+    assert session._custom_ik_verified is not None
+    session.cancel()
+
+    session.replace_ik_solver(None)
+
+    assert session._ik_solver is None
+    assert session._custom_ik_verified is None

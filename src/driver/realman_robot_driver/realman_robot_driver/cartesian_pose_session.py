@@ -152,6 +152,16 @@ class CartesianPoseSession:
         with self._condition:
             return self._running
 
+    def replace_ik_solver(self, ik_solver: Any | None) -> None:
+        """Swap the IK solver between sessions.
+
+        Resets the per-session TCP-match cache so the next session re-verifies
+        against SDK FK. Must only be called while the session is not running.
+        """
+        with self._condition:
+            self._ik_solver = ik_solver
+            self._custom_ik_verified = None
+
     @property
     def result(self) -> PoseResult:
         with self._condition:

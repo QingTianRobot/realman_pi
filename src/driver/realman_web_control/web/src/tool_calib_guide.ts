@@ -74,7 +74,7 @@ export function gateAdvice(state: GuideState, mode: SaveMode): string[] {
     } else if (name === "condition") {
       lines.push("姿态变化不够，解不稳定：再加 1–2 个绕之前没用过的轴转出来的姿态（例如前面都是前后倾，就加左右倾或绕工具轴转）。");
     } else if (name === "delta_m") {
-      lines.push(`结果与现值相差超过 ${(check.limit * 1000).toFixed(0)} mm：通常是采样时不是同一个尖点，或者选错了工具。确认后重采；如果这本来就是另一个工具，改用"另存为新工具"。`);
+      lines.push(`结果与现值相差超过 ${(check.limit * 1000).toFixed(0)} mm：通常是采样时不是同一个尖点，或者选错了工具。确认后重采；如果这本来就是另一个工具，改用“另存为新工具”。`);
     } else if (name === "offset_m") {
       lines.push(`结果离法兰超过 ${(check.limit * 1000).toFixed(0)} mm，几乎肯定是采样出错，检查尖点和每个样本。`);
     }
@@ -126,7 +126,8 @@ export function guideFor(step: number, state: GuideState | null, ui: GuideUi): G
     case 7: {
       const verify = state?.verify ?? null;
       const limit = state?.guidance.verify_max_spread_mm ?? 0.5;
-      const lines = [`新值已生效。用同一个尖点再采 4 个不同姿态（下方“复测采样”），检查尖端位置是否重合。`];
+      const minSamples = verify?.min_samples ?? 4;
+      const lines = [`新值已生效。用同一个尖点再采 ${minSamples} 个不同姿态（下方“复测采样”），检查尖端位置是否重合。`];
       if (verify) lines.push(`已采 ${verify.count}/${verify.min_samples} 个。`);
       if (verify?.passed === false) {
         lines.push(`尖端位置离散 ${(verify.spread_max_mm ?? 0).toFixed(2)} mm，超过 ${limit} mm。先用示教器的法兰读数核对 flange_pose，不要直接再标一次。`);

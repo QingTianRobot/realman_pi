@@ -105,7 +105,7 @@ app.innerHTML = `
     <section class="panel">
       <div class="panel-title"><div><span class="eyebrow">TOOLS</span><h2>工具列表</h2></div></div>
       <div class="tc-table-wrap"><table class="tc-table"><thead><tr><th>名字</th><th>xyz (mm)</th><th>状态</th><th></th></tr></thead><tbody id="tool-list"></tbody></table></div>
-      <p class="hint">"切换为当前工具"立即生效，驱动重启后回到默认工具。"设为默认"写入 yaml 并立即切换；自定义 IK 和重连后的默认选择在驱动重启后才使用新工具。</p>
+      <p class="hint">“切换为当前工具”立即生效，驱动重启后回到默认工具。“设为默认”写入 yaml 并立即切换；自定义 IK 和重连后的默认选择在驱动重启后才使用新工具。</p>
     </section>
   </main>
   <dialog id="confirm-dialog" class="confirm-dialog"><form method="dialog" class="tc-dialog">
@@ -275,16 +275,16 @@ function confirmSave() {
   $<HTMLDialogElement>("#confirm-dialog").showModal();
 }
 
-function reportSave(result: SaveResult, mode: SaveMode) {
+function reportSave(result: SaveResult, mode: SaveMode, typedName?: string) {
   setState(result.state);
   ui.saved = true;
   ui.finished = false;
   ui.targetConfirmed = true; // saving implies the user worked through the guide
   const restart = result.restart_needed.length ? [`需要重启后才使用新值：${result.restart_needed.join("、")}`] : [];
   const lines = mode === "new"
-    ? [`已另存为新工具 ${result.write.name}：${mm(result.write.after)} mm（备份 ${result.write.backup}）`]
+    ? [`已另存为新工具 ${result.write.name ?? typedName}：${mm(result.write.after)} mm（备份 ${result.write.backup}）`]
     : [`已写入 realman_coordinates.yaml：${mm(result.write.before)} → ${mm(result.write.after)} mm（备份 ${result.write.backup}）`];
-  reloadTarget = mode === "new" ? String(result.write.name) : current!.tool;
+  reloadTarget = mode === "new" ? String(result.write.name ?? typedName ?? "") : current!.tool;
   if (result.reload.success) {
     $("#reload").hidden = true;
     const loaded = mode === "new"
@@ -303,15 +303,21 @@ $<HTMLSelectElement>("#arm").addEventListener("change", (event) => run(async () 
   $("#reload").hidden = true;
   $("#message").textContent = "";
   ui = { ...freshUi(), mode: ui.mode };
+  current = null;
+  render();
   await load();
 }));
 $<HTMLSelectElement>("#tool").addEventListener("change", (event) => run(async () => {
   const tool = (event.target as HTMLSelectElement).value;
   if (current?.samples.length && !confirm("切换工具会清空本臂已有样本，继续？")) { render(); return; }
   setState(await call("/api/tool-calib/select", { arm, tool }));
+  ui.saved = false;
+  ui.finished = false;
 }));
 $("#sample").addEventListener("click", () => run(async () => {
   setState(await call("/api/tool-calib/sample", { arm, tool: current!.tool }));
+  ui.saved = false;
+  ui.finished = false;
   ui.targetConfirmed = true;
   ui.pointReady = true;
   const warning = poseWarning(current!);
@@ -321,6 +327,8 @@ $("#sample").addEventListener("click", () => run(async () => {
 $("#clear").addEventListener("click", () => run(async () => {
   if (!confirm("清空本臂全部样本？")) return;
   setState(await call("/api/tool-calib/delete", { arm }));
+  ui.saved = false;
+  ui.finished = false;
 }));
 $("#samples").addEventListener("change", (event) => {
   const input = event.target as HTMLInputElement;
@@ -343,7 +351,8 @@ $<HTMLDialogElement>("#confirm-dialog").addEventListener("close", () => {
   const mode = ui.mode;
   run(async () => {
     if (mode === "new") {
-      reportSave(await call("/api/tool-calib/save-as", { arm, name: $<HTMLInputElement>("#new-name").value.trim(), expected_sha: current!.sha }), "new");
+      const typedName = $<HTMLInputElement>("#new-name").value.trim();
+      reportSave(await call("/api/tool-calib/save-as", { arm, name: typedName, expected_sha: current!.sha }), "new", typedName);
     } else {
       reportSave(await call("/api/tool-calib/apply", { arm, tool: current!.tool, expected_sha: current!.sha }), "overwrite");
     }

@@ -194,6 +194,45 @@ test("guides the operator step by step", async ({ page }) => {
   await expect(page.locator("#guide-title")).toContainText("检查结果");
 });
 
+test("arm change with a failing state request leaves apply disabled and shows the error", async ({ page }) => {
+  let callCount = 0;
+  await page.route("**/api/tool-calib/state**", async (route: any) => {
+    callCount++;
+    if (callCount === 1) {
+      await route.fulfill({ json: state(true) });
+    } else {
+      await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "x" }) });
+    }
+  });
+  await page.goto("/tool-calib.html?arm=r");
+  await expect(page.locator("#apply")).toBeEnabled();
+  await page.locator("#arm").selectOption("l");
+  await expect(page.locator("#apply")).toBeDisabled();
+  await expect(page.locator("#message")).toContainText("x");
+});
+
+test("new sample after a save resets the guide out of 复测", async ({ page }) => {
+  let current = state(true);
+  await page.route("**/api/tool-calib/state**", (route: any) => route.fulfill({ json: current }));
+  await page.route("**/api/tool-calib/apply", async (route: any) => {
+    current = { ...current, verify: verify(0, null, null) };
+    await route.fulfill({ json: { state: current,
+      write: { before: [0, 0, 0.25], after: [0.002, -0.001, 0.231], backup: "b", sha: "sha-2" },
+      reload: OK_RELOAD, restart_needed: [] } });
+  });
+  await page.route("**/api/tool-calib/sample", async (route: any) => {
+    current = state(false, 6);
+    await route.fulfill({ json: current });
+  });
+  await page.goto("/tool-calib.html?arm=r");
+  await page.locator("#apply").click();
+  await page.locator("#confirm-apply").click();
+  await expect(page.locator("#guide-title")).toContainText("复测");
+  await page.locator("#sample").click();
+  await expect(page.locator("#guide-title")).not.toContainText("复测");
+  await expect(page.locator("#guide-title")).toContainText("检查结果");
+});
+
 test("re-test after saving reaches the wrap-up step when the tips agree", async ({ page }) => {
   let current = state(true);
   await page.route("**/api/tool-calib/state**", (route: any) => route.fulfill({ json: current }));

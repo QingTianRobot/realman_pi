@@ -21,6 +21,14 @@ class Thresholds:
     max_rms_mm: float = 1.0
     max_condition: float = 20.0
     max_delta_m: float = 0.05
+    max_new_tool_offset_m: float = 0.5
+
+
+# Gates that decide "overwrite this tool" and "save as a new tool". The new-tool list swaps
+# the change-from-current check for a distance-from-flange check: a new tool can be much
+# longer than the tool it was sampled with.
+OVERWRITE_GATES = ("min_samples", "rms_mm", "condition", "delta_m")
+NEW_TOOL_GATES = ("min_samples", "rms_mm", "condition", "offset_m")
 
 
 def rotation_matrix(quaternion_wxyz: Sequence[float]) -> np.ndarray:
@@ -41,6 +49,22 @@ def _relative_angle_deg(first: np.ndarray, second: np.ndarray) -> float:
     return math.degrees(math.acos(max(-1.0, min(1.0, cosine))))
 
 
+def closest_poses(quaternions: Sequence[Sequence[float]]) -> list[tuple[float, int] | None]:
+    """For each pose: (smallest rotation angle in degrees to another pose, that pose's position)."""
+    rotations = [rotation_matrix(quaternion) for quaternion in quaternions]
+    result: list[tuple[float, int] | None] = []
+    for index, rotation in enumerate(rotations):
+        best: tuple[float, int] | None = None
+        for other_index, other in enumerate(rotations):
+            if other_index == index:
+                continue
+            angle = _relative_angle_deg(rotation, other)
+            if best is None or angle < best[0]:
+                best = (angle, other_index)
+        result.append(best)
+    return result
+
+
 def solve_tcp(
     poses: Sequence[tuple[Sequence[float], Sequence[float]]],
     current_xyz_m: Sequence[float],
@@ -51,7 +75,7 @@ def solve_tcp(
         "min_samples": {"ok": count >= thresholds.min_samples, "value": count, "limit": thresholds.min_samples},
     }
     if count < 3:
-        return {"solved": False, "applicable": False, "checks": checks, "residuals_mm": []}
+        return {"solved": False, "applicable": False, "applicable_new": False, "checks": checks, "residuals_mm": []}
     rotations = [rotation_matrix(quaternion) for _, quaternion in poses]
     positions = [np.asarray(position, dtype=float).reshape(3) for position, _ in poses]
     matrix = np.vstack([np.hstack([rotation, -np.eye(3)]) for rotation in rotations])
@@ -73,13 +97,18 @@ def solve_tcp(
     }
     checks["delta_m"] = {"ok": delta_norm <= thresholds.max_delta_m, "value": delta_norm,
                          "limit": thresholds.max_delta_m}
+    offset = float(np.linalg.norm(tool))
+    checks["offset_m"] = {"ok": offset <= thresholds.max_new_tool_offset_m, "value": offset,
+                          "limit": thresholds.max_new_tool_offset_m}
     return {
         "solved": True,
-        "applicable": all(check["ok"] for check in checks.values()),
+        "applicable": all(checks[gate]["ok"] for gate in OVERWRITE_GATES),
+        "applicable_new": all(checks[gate]["ok"] for gate in NEW_TOOL_GATES),
         "checks": checks,
         "xyz_m": tool.tolist(),
         "tip_base_m": tip.tolist(),
         "delta_m": delta.tolist(),
+        "offset_m": offset,
         "residuals_mm": residuals,
         "rms_mm": rms,
         "max_mm": max(residuals),

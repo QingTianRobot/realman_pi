@@ -3,7 +3,7 @@ import math
 import numpy as np
 import pytest
 
-from realman_web_control.tool_tcp_solver import Thresholds, rotation_matrix, solve_tcp
+from realman_web_control.tool_tcp_solver import NEW_TOOL_GATES, OVERWRITE_GATES, Thresholds, closest_poses, rotation_matrix, solve_tcp
 
 TOOL = np.array([0.010, -0.005, 0.230])
 TIP = np.array([0.40, 0.10, 0.20])
@@ -81,3 +81,35 @@ def test_too_few_samples():
 def test_rotation_matrix_rejects_zero_quaternion():
     with pytest.raises(ValueError):
         rotation_matrix((0.0, 0.0, 0.0, 0.0))
+
+
+def test_new_tool_gate_ignores_delta_and_limits_offset():
+    result = solve_tcp(_poses(SPREAD), [0.0, 0.0, 0.0], Thresholds())
+    assert not result["checks"]["delta_m"]["ok"]          # 0.23 m from the current value
+    assert not result["applicable"]
+    assert result["checks"]["offset_m"]["ok"] and result["applicable_new"]
+    assert result["offset_m"] == pytest.approx(float(np.linalg.norm(TOOL)), abs=1e-9)
+
+    tight = solve_tcp(_poses(SPREAD), [0.0, 0.0, 0.0], Thresholds(max_new_tool_offset_m=0.1))
+    assert not tight["checks"]["offset_m"]["ok"] and not tight["applicable_new"]
+
+
+def test_gate_lists_match_checks():
+    result = solve_tcp(_poses(SPREAD), [0.0, 0.0, 0.25], Thresholds())
+    assert set(OVERWRITE_GATES) | set(NEW_TOOL_GATES) == set(result["checks"])
+    assert result["applicable"] == all(result["checks"][gate]["ok"] for gate in OVERWRITE_GATES)
+
+
+def test_too_few_samples_are_not_applicable_as_new_tool():
+    result = solve_tcp(_poses(SPREAD[:2]), [0.0, 0.0, 0.25], Thresholds())
+    assert result["applicable_new"] is False and result["applicable"] is False
+
+
+def test_closest_poses_reports_smallest_angle_and_partner():
+    quaternions = [_quaternion((1, 0, 0), 0.001), _quaternion((1, 0, 0), 5), _quaternion((0, 1, 0), 60)]
+    closest = closest_poses(quaternions)
+    assert closest[0][1] == 1 and closest[0][0] == pytest.approx(5.0, abs=0.01)
+    assert closest[1][1] == 0
+    assert closest[2][1] in (0, 1) and closest[2][0] > 55
+    assert closest_poses([quaternions[0]]) == [None]
+    assert closest_poses([]) == []

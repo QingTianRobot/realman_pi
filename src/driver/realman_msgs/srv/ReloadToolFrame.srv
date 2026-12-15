@@ -1,0 +1,9 @@
+# Re-read config/ros/realman_coordinates.yaml and push one configured tool to
+# the controller (write, reselect when active, read back). Refused while busy.
+string name
+---
+bool success
+int32 api2_status
+string active_name
+float64[3] applied_xyz_m
+string message

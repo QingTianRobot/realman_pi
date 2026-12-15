@@ -308,8 +308,11 @@ function reportSave(result: SaveResult, mode: SaveMode, typedName?: string) {
   }
 }
 
-$<HTMLSelectElement>("#arm").addEventListener("change", (event) => run(async () => {
-  arm = (event.target as HTMLSelectElement).value;
+// Read the choice before run(): run() re-renders first, which resets the select to the old value.
+$<HTMLSelectElement>("#arm").addEventListener("change", (event) => {
+  const chosen = (event.target as HTMLSelectElement).value;
+  run(async () => {
+  arm = chosen;
   history.replaceState(null, "", `?arm=${arm}`);
   $("#reload").hidden = true;
   $("#message").textContent = "";
@@ -317,14 +320,17 @@ $<HTMLSelectElement>("#arm").addEventListener("change", (event) => run(async () 
   current = null;
   render();
   await load();
-}));
-$<HTMLSelectElement>("#tool").addEventListener("change", (event) => run(async () => {
+  });
+});
+$<HTMLSelectElement>("#tool").addEventListener("change", (event) => {
   const tool = (event.target as HTMLSelectElement).value;
+  run(async () => {
   if (current?.samples.length && !confirm("切换工具会清空本臂已有样本，继续？")) { render(); return; }
   setState(await call("/api/tool-calib/select", { arm, tool }));
   ui.saved = false;
   ui.finished = false;
-}));
+  });
+});
 $("#sample").addEventListener("click", () => run(async () => {
   setState(await call("/api/tool-calib/sample", { arm, tool: current!.tool }));
   ui.saved = false;

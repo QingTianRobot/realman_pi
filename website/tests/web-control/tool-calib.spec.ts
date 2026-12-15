@@ -300,3 +300,27 @@ test("re-test after saving reaches the wrap-up step when the tips agree", async 
   await expect(page.locator("#guide-lines")).toContainText("0.21");
   await expect(page.locator("#guide-lines")).toContainText("pose6d_perception");
 });
+
+test("switching the arm and tool selects really changes them", async ({ page }) => {
+  const arms: string[] = [];
+  const selects: any[] = [];
+  await page.route("**/api/tool-calib/state**", (route: any) => {
+    const requested = new URL(route.request().url()).searchParams.get("arm") || "";
+    arms.push(requested);
+    route.fulfill({ json: { ...state(false, 0), arm: requested, tools: ["pen", "tcpgrip"], tool_entries: [PEN, TCPGRIP] } });
+  });
+  await page.route("**/api/tool-calib/select", async (route: any) => {
+    const reqBody = route.request().postDataJSON();
+    selects.push(reqBody);
+    await route.fulfill({ json: { ...state(false, 0), arm: reqBody.arm, tool: reqBody.tool, tools: ["pen", "tcpgrip"], tool_entries: [PEN, TCPGRIP] } });
+  });
+  await page.goto("/tool-calib.html?arm=l");
+  await expect(page.locator("#arm")).toHaveValue("l");
+  await page.locator("#arm").selectOption("r");
+  await expect(page.locator("#arm")).toHaveValue("r");
+  await expect.poll(() => arms).toEqual(["l", "r"]);
+  expect(page.url()).toContain("arm=r");
+  await page.locator("#tool").selectOption("pen");
+  await expect.poll(() => selects).toEqual([{ arm: "r", tool: "pen" }]);
+  await expect(page.locator("#tool")).toHaveValue("pen");
+});

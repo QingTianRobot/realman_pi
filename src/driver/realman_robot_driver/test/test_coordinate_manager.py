@@ -763,3 +763,117 @@ def test_loads_checked_in_coordinate_profile():
 
 def _assert_arm_remains_owned(owner: AtomicOwner) -> None:
     assert owner.acquire("l") is False
+
+
+def _reload_setup(tmp_path: Path):
+    path = tmp_path / "coordinates.yaml"
+    path.write_text(yaml.safe_dump(profile_data()), encoding="ascii")
+    owner = AtomicOwner()
+    manager = CoordinateManager.from_yaml(path, acquire_arm=owner.acquire, release_arm=owner.release)
+    adapter = FakeAdapter()
+    assert manager.apply(adapter, "l").matched
+    return path, owner, manager, adapter
+
+
+def _rewrite(path: Path, **changes: object) -> None:
+    data = profile_data()
+    tool = data["robots"]["l"]["tools"]["tcpgrip"]
+    for key, value in changes.items():
+        if key == "xyz_m":
+            tool["pose"]["xyz_m"] = value
+        else:
+            tool[key] = value
+    path.write_text(yaml.safe_dump(data), encoding="ascii")
+
+
+def test_reload_tool_writes_selects_and_reads_back_new_offset(tmp_path: Path):
+    path, owner, manager, adapter = _reload_setup(tmp_path)
+    _rewrite(path, xyz_m=[0.0, 0.0, 0.2])
+    adapter.calls.clear()
+
+    result = manager.reload_tool(adapter, "l", "tcpgrip", path)
+
+    assert result.status == 0 and result.matched
+    assert manager.profiles["l"].tools["tcpgrip"].xyz_m == (0.0, 0.0, 0.2)
+    assert adapter.tool_frames["tcpgrip"].xyz_m == (0.0, 0.0, 0.2)
+    assert [call[0] for call in adapter.calls][:2] == ["set_tool_frame", "change_tool_frame"]
+    assert manager.profiles["l"].tools["camera"].xyz_m == (0.0, 0.0, 0.2)
+    assert owner.owned == set() and owner.released[-1] == "l"
+    assert manager.motion_allowed("l")
+
+
+def test_reload_of_unselected_tool_does_not_change_selection(tmp_path: Path):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    adapter.calls.clear()
+
+    result = manager.reload_tool(adapter, "l", "camera", path)
+
+    assert result.status == 0
+    assert "change_tool_frame" not in [call[0] for call in adapter.calls]
+    assert adapter.tool[1].controller_name == "tcpgrip"
+
+
+@pytest.mark.parametrize(
+    "mutate, expected",
+    [
+        (lambda path: path.write_text("robots: [", encoding="ascii"), "reload"),
+        (lambda path: _rewrite(path, controller_name="tcpnew"), "controller_name"),
+    ],
+)
+def test_reload_refusals_keep_profile_and_motion(tmp_path: Path, mutate, expected):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    mutate(path)
+    adapter.calls.clear()
+
+    result = manager.reload_tool(adapter, "l", "tcpgrip", path)
+
+    assert result.status == -1 and expected in result.message
+    assert adapter.calls == []
+    assert manager.profiles["l"].tools["tcpgrip"].xyz_m == (0.0, 0.0, 0.1)
+    assert manager.motion_allowed("l")
+
+
+def test_reload_unknown_tool_is_refused(tmp_path: Path):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    result = manager.reload_tool(adapter, "l", "missing", path)
+    assert result.status == -1 and "unknown configured tool frame" in result.message
+    assert manager.motion_allowed("l")
+
+
+def test_reload_is_refused_while_arm_is_owned(tmp_path: Path):
+    path, owner, manager, adapter = _reload_setup(tmp_path)
+    _rewrite(path, xyz_m=[0.0, 0.0, 0.2])
+    owner.owned.add("l")
+    adapter.calls.clear()
+
+    result = manager.reload_tool(adapter, "l", "tcpgrip", path)
+
+    assert result.status == -1 and "busy" in result.message
+    assert adapter.calls == []
+    assert manager.motion_allowed("l")
+    assert owner.owned == {"l"}
+
+
+def test_reload_sdk_write_failure_blocks_motion_and_keeps_profile(tmp_path: Path):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    _rewrite(path, xyz_m=[0.0, 0.0, 0.2])
+    adapter.raise_from = "set_tool_frame"
+
+    result = manager.reload_tool(adapter, "l", "tcpgrip", path)
+
+    assert result.status != 0 and not result.matched
+    assert manager.profiles["l"].tools["tcpgrip"].xyz_m == (0.0, 0.0, 0.1)
+    assert not manager.motion_allowed("l")
+
+
+def test_run_coordinate_operation_reload_tool_reports_success(tmp_path: Path):
+    from realman_robot_driver.coordinate_services import CoordinateOperation, run_coordinate_operation
+
+    path, owner, manager, adapter = _reload_setup(tmp_path)
+    _rewrite(path, xyz_m=[0.0, 0.0, 0.2])
+
+    result = run_coordinate_operation(
+        manager, adapter, owner, "l", CoordinateOperation.RELOAD_TOOL, "tcpgrip", config_path=path
+    )
+
+    assert result.success and result.active_name == "tcpgrip"

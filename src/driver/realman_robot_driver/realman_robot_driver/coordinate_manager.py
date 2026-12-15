@@ -10,7 +10,7 @@ blocked motion.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from pathlib import Path
 import re
@@ -342,6 +342,94 @@ class CoordinateManager:
             operation,
             verified_result_callback,
             ownership_already_acquired=ownership_already_acquired,
+        )
+
+    def reload_tool(
+        self,
+        adapter: CoordinateAdapter,
+        arm: str,
+        name: str,
+        config_path: str | Path,
+        *,
+        verified_result_callback: Callable[[CoordinateVerification], None] | None = None,
+        ownership_already_acquired: bool = False,
+    ) -> CoordinateVerification:
+        """Re-read one configured tool from YAML and push it to the controller.
+
+        Refusals (unknown tool, unreadable profile, renamed controller frame, busy
+        arm) touch neither the controller nor the motion permission. A failed
+        controller write blocks motion, the same as a failed startup apply.
+        """
+        profile = self._profile(arm)
+        if name not in profile.tools:
+            return self._refusal(arm, f"unknown configured tool frame: {name}")
+        try:
+            fresh_profile = CoordinateManager.from_yaml(config_path).profiles[arm]
+        except (OSError, ValueError, yaml.YAMLError) as error:
+            return self._refusal(arm, f"coordinate profile reload failed: {error}")
+        fresh_tool = fresh_profile.tools.get(name)
+        if fresh_tool is None:
+            return self._refusal(arm, f"tool frame {name} is no longer configured; restart the driver")
+        if fresh_tool.controller_name != profile.tools[name].controller_name:
+            return self._refusal(
+                arm, f"tool frame {name} controller_name changed; restart the driver to apply it"
+            )
+
+        def operation() -> CoordinateVerification:
+            identity_error = _adapter_identity_error(adapter, arm)
+            if identity_error:
+                return self._refusal(arm, identity_error)
+            status, error = _write_frame(adapter, "set_tool_frame", fresh_tool)
+            if status != 0:
+                return self._failure(arm, status, error)
+            self._replace_tool(arm, name, fresh_tool)
+            if self._selected_tools[arm] == name:
+                status, error = _write_frame(adapter, "change_tool_frame", fresh_tool.controller_name)
+                if status != 0:
+                    return self._failure(arm, status, error)
+            return self.verify(adapter, arm)
+
+        if not ownership_already_acquired:
+            if self._acquire_arm is None or self._release_arm is None:
+                return self._refusal(arm, f"arm {arm} atomic ownership is not configured; tool reload refused")
+            try:
+                acquired = self._acquire_arm(arm)
+            except Exception as error:
+                return self._refusal(arm, f"arm {arm} ownership acquire failed: {error}")
+            if not acquired:
+                return self._refusal(arm, f"arm {arm} is busy; tool reload refused")
+        result = self._run_mutation(
+            arm, operation, verified_result_callback, ownership_already_acquired=True
+        )
+        if not ownership_already_acquired:
+            try:
+                self._release_mutation(arm)
+            except Exception as error:
+                return self._failure(arm, -1, f"ownership release failed: {error}")
+        return result
+
+    def _replace_tool(self, arm: str, name: str, tool: ToolFrame) -> None:
+        profile = self.profiles[arm]
+        tools = dict(profile.tools)
+        tools[name] = tool
+        profiles = dict(self.profiles)
+        profiles[arm] = replace(profile, tools=MappingProxyType(tools))
+        self.profiles = MappingProxyType(profiles)
+
+    def _refusal(self, arm: str, message: str) -> CoordinateVerification:
+        """A refused request: like _failure, but the motion permission is left as it was."""
+        profile = self._profile(arm)
+        return CoordinateVerification(
+            arm,
+            profile.tools[self._selected_tools[arm]].controller_name,
+            None,
+            profile.works[self._selected_works[arm]].controller_name,
+            None,
+            False,
+            False,
+            False,
+            -1,
+            message,
         )
 
     def motion_allowed(self, arm: str) -> bool:

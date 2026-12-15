@@ -29,6 +29,7 @@ class CoordinateOperation(str, Enum):
     APPLY = "apply"
     SELECT_TOOL = "select_tool"
     SELECT_WORK = "select_work"
+    RELOAD_TOOL = "reload_tool"
 
 
 def run_coordinate_operation(
@@ -41,6 +42,7 @@ def run_coordinate_operation(
     *,
     publish_result: Callable[[CoordinateOperationResult], None] | None = None,
     ownership_already_acquired: bool = False,
+    config_path: Any = None,
 ) -> CoordinateOperationResult:
     """Run one coordinate operation without allowing controller access while busy."""
     try:
@@ -100,11 +102,22 @@ def run_coordinate_operation(
             verified_result_callback=publish_verification,
             ownership_already_acquired=ownership_already_acquired,
         )
-    else:
+    elif selected_operation is CoordinateOperation.SELECT_WORK:
         verification = manager.select_work(
             adapter,
             arm,
             name,
+            verified_result_callback=publish_verification,
+            ownership_already_acquired=ownership_already_acquired,
+        )
+    else:
+        if config_path is None:
+            raise ValueError("reload_tool requires config_path")
+        verification = manager.reload_tool(
+            adapter,
+            arm,
+            name,
+            config_path,
             verified_result_callback=publish_verification,
             ownership_already_acquired=ownership_already_acquired,
         )
@@ -163,6 +176,9 @@ def _operation_result(
     elif operation is CoordinateOperation.SELECT_WORK:
         success = verification.status == 0 and verification.work_matched
         active_name = verification.current_work or ""
+    elif operation is CoordinateOperation.RELOAD_TOOL:
+        success = verification.status == 0 and verification.matched
+        active_name = verification.current_tool or ""
     else:
         success = verification.status == 0 and verification.matched
         active_name = ""

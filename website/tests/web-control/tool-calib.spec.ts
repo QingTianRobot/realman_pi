@@ -62,6 +62,14 @@ test("blocks apply until the gates pass, then writes and reloads", async ({ page
   expect(posts[1]).toEqual({ url: "apply", body: { arm: "r", tool: "tcpgrip", expected_sha: "sha-1" } });
 });
 
+test("tool name with HTML characters renders as literal text, not as markup", async ({ page }) => {
+  const s = { ...state(false), tools: ["<b>x</b>", "tcpgrip"], default_tool: "tcpgrip", tool: "tcpgrip" };
+  await page.route("**/api/tool-calib/state**", (route: any) => route.fulfill({ json: s }));
+  await page.goto("/tool-calib.html?arm=r");
+  await expect(page.locator("#tool option").first()).toHaveText("<b>x</b>");
+  await expect(page.locator("#tool b")).toHaveCount(0);
+});
+
 test("shows a retry button when the controller did not take the new value", async ({ page }) => {
   const current = state(true);
   await page.route("**/api/tool-calib/state**", (route: any) => route.fulfill({ json: current }));

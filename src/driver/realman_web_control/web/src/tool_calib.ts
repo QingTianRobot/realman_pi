@@ -76,6 +76,9 @@ let busy = false;
 
 const mm = (values: number[] | undefined) => values ? values.map((value) => (value * 1000).toFixed(1)).join(", ") : "—";
 const fmt = (value: number | null | undefined, digits = 2) => value === null || value === undefined ? "—" : value.toFixed(digits);
+function escapeHtml(value: unknown): string {
+  return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
 
 function showMessage(kind: "ok" | "error" | "warn", lines: string[]) {
   const box = $("#message");
@@ -106,14 +109,14 @@ function render() {
   $<HTMLSelectElement>("#arm").value = arm;
   const toolSelect = $<HTMLSelectElement>("#tool");
   if (state) {
-    toolSelect.innerHTML = state.tools.map((tool) => `<option value="${tool}">${tool}${tool === state.default_tool ? "（默认）" : ""}</option>`).join("");
+    toolSelect.innerHTML = state.tools.map((tool) => `<option value="${escapeHtml(tool)}">${escapeHtml(tool)}${tool === state.default_tool ? "（默认）" : ""}</option>`).join("");
     toolSelect.value = state.tool;
   }
   $("#current-xyz").textContent = state ? mm(state.current.xyz_m) : "—";
   $("#sha").textContent = state ? `yaml ${state.sha.slice(0, 8)}` : "";
   $("#samples").innerHTML = (state?.samples || []).map((sample) => `
     <tr class="${sample.excluded ? "excluded" : ""}">
-      <td>${sample.index + 1}</td><td class="mono">${sample.time.slice(11)}</td>
+      <td>${sample.index + 1}</td><td class="mono">${escapeHtml(sample.time.slice(11))}</td>
       <td class="mono">${sample.joints_deg.map((value) => value.toFixed(1)).join(", ")}</td>
       <td class="mono">${mm(sample.position_m)}</td>
       <td class="mono ${sample.residual_mm !== null && state && sample.residual_mm > state.thresholds.max_rms_mm ? "bad" : ""}">${fmt(sample.residual_mm)}</td>
@@ -127,7 +130,7 @@ function render() {
   $("#solution-spread").textContent = solution?.solved
     ? `${fmt(solution.max_mm)} mm / ${fmt(solution.max_rotation_spread_deg, 0)}°` : "—";
   $("#checks").innerHTML = Object.entries(solution?.checks || {}).map(([name, check]) => `
-    <li data-check="${name}" class="${check.ok ? "pass" : "fail"}">${check.ok ? "✓" : "✗"} ${CHECK_LABELS[name] || name}：
+    <li data-check="${escapeHtml(name)}" class="${check.ok ? "pass" : "fail"}">${check.ok ? "✓" : "✗"} ${escapeHtml(CHECK_LABELS[name] || name)}：
       <span class="mono">${typeof check.value === "number" ? (Number.isInteger(check.value) ? check.value : check.value.toFixed(3)) : "∞"}</span>
       <span class="muted">（${name === "min_samples" ? "≥" : "≤"} ${check.limit}）</span></li>`).join("");
   $<HTMLButtonElement>("#apply").disabled = busy || !solution?.applicable;
@@ -143,7 +146,7 @@ function confirmApply() {
   const state = current!;
   const solution = state.solution;
   $("#confirm-body").innerHTML = `<ul class="confirm-summary">
-    <li>${state.arm} / ${state.tool}：<span class="mono">${mm(state.current.xyz_m)}</span> → <strong class="mono">${mm(solution.xyz_m)}</strong> mm</li>
+    <li>${escapeHtml(state.arm)} / ${escapeHtml(state.tool)}：<span class="mono">${mm(state.current.xyz_m)}</span> → <strong class="mono">${mm(solution.xyz_m)}</strong> mm</li>
     <li>RMS <span class="mono">${fmt(solution.rms_mm)}</span> mm，样本 ${solution.checks.min_samples.value} 个，条件数 <span class="mono">${fmt(solution.condition, 1)}</span></li>
     <li>写入前自动备份；写入后驱动立即重载该工具并回读校验。</li></ul>`;
   $<HTMLDialogElement>("#confirm-dialog").showModal();
@@ -180,7 +183,7 @@ $("#sample").addEventListener("click", () => run(async () => {
 }));
 $("#clear").addEventListener("click", () => run(async () => {
   if (!confirm("清空本臂全部样本？")) return;
-  current = await call("/api/tool-calib/delete", { arm, index: null });
+  current = await call("/api/tool-calib/delete", { arm });
 }));
 $("#samples").addEventListener("change", (event) => {
   const input = event.target as HTMLInputElement;

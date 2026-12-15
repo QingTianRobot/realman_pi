@@ -106,7 +106,7 @@ app.innerHTML = `
       <div class="panel-title"><div><span class="eyebrow">TOOLS</span><h2>工具列表</h2></div></div>
       <div class="tc-table-wrap"><table class="tc-table"><thead><tr><th>名字</th><th>xyz (mm)</th><th>状态</th><th></th></tr></thead><tbody id="tool-list"></tbody></table></div>
       <p id="active-default-hint" class="hint" hidden></p>
-      <p class="hint">”切换为当前工具”立即生效，驱动重启后回到默认工具。”设为默认”写入 yaml 并立即切换；自定义 IK 和重连后的默认选择在驱动重启后才使用新工具。”重载”把工具当前值从 yaml 再推进控制器（不切换）。</p>
+      <p class="hint">“切换为当前工具”立即生效，驱动重启后回到默认工具。“设为默认”写入 yaml 并立即切换；自定义 IK 和重连后的默认选择在驱动重启后才使用新工具。“重载”把工具当前值从 yaml 再推进控制器（不切换）。</p>
     </section>
   </main>
   <dialog id="confirm-dialog" class="confirm-dialog"><form method="dialog" class="tc-dialog">

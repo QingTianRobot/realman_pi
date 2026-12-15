@@ -92,5 +92,8 @@ tool_calibration:
   max_rms_mm: 1.0                   # Residual RMS limit.
   max_condition: 20                 # lstsq condition limit; ~22 at 10 deg spread, ~7 at 30 deg.
   max_delta_m: 0.05                 # Largest allowed change from the current xyz_m.
+  max_new_tool_offset_m: 0.5        # Save as a new tool: largest allowed |xyz| from the flange.
+  min_pose_angle_deg: 20            # The page warns when a sample is within this angle of another one.
+  verify_max_spread_mm: 0.5         # The re-test after saving passes when the tips agree within this.
   flange_timeout_sec: 2.0           # Wait for /<arm>/coordinates/flange_pose.
   reload_timeout_sec: 10.0          # Wait for /<arm>/coordinates/reload_tool.

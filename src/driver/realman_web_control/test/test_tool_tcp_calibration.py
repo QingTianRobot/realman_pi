@@ -31,16 +31,20 @@ class FakeDriver:
     def __init__(self):
         self.next = 0
         self.fail = False
+        self.tool = TOOL.copy()
         self.reloads = []
+        self.selects = []
+        self.active = "tcpgrip"
         self.reload_result = {"success": True, "api2_status": 0, "active_name": "tcpgrip",
                               "applied_xyz_m": [0.002, -0.001, 0.231], "message": "ok"}
+        self.select_result = {"success": True, "api2_status": 0, "active_name": "", "message": "matched"}
 
     def read_flange(self, arm):
         if self.fail:
             return {"success": False, "api2_status": -1, "message": "joint state unavailable"}
         quaternion = QUATERNIONS[self.next % len(QUATERNIONS)]
         self.next += 1
-        position = TIP - rotation_matrix(quaternion) @ TOOL
+        position = TIP - rotation_matrix(quaternion) @ self.tool
         return {"success": True, "api2_status": 0, "joints_deg": [0.0] * 6, "position_m": position.tolist(),
                 "quaternion_wxyz": list(quaternion), "active_tool": "tcpgrip",
                 "active_tool_xyz_m": [0.0, 0.0, 0.25], "message": "flange pose read"}
@@ -49,16 +53,35 @@ class FakeDriver:
         self.reloads.append((arm, tool))
         return dict(self.reload_result)
 
+    def select_tool(self, arm, tool):
+        self.selects.append((arm, tool))
+        result = dict(self.select_result)
+        if result["success"]:
+            self.active = tool
+            result["active_name"] = tool
+        return result
+
+    def active_tool(self, arm):
+        return self.active
+
+
+def _store(tmp_path, driver, **kwargs):
+    coordinates = tmp_path / "ros/realman_coordinates.yaml"
+    if not coordinates.exists():
+        coordinates.parent.mkdir(exist_ok=True)
+        coordinates.write_text((ROOT / "config/ros/realman_coordinates.yaml").read_text(encoding="utf-8"),
+                               encoding="utf-8")
+    config = ToolCalibrationConfig(coordinates, tmp_path / "ros/.backups", Thresholds(), 2.0, 10.0)
+    store = ToolCalibrationStore(config, driver.read_flange, driver.reload_tool,
+                                 clock=lambda: datetime(2026, 12, 15, 9, 0, 0), **kwargs)
+    return store, coordinates
+
 
 @pytest.fixture
 def setup(tmp_path):
-    coordinates = tmp_path / "ros/realman_coordinates.yaml"
-    coordinates.parent.mkdir()
-    coordinates.write_text((ROOT / "config/ros/realman_coordinates.yaml").read_text(encoding="utf-8"), encoding="utf-8")
-    config = ToolCalibrationConfig(coordinates, tmp_path / "ros/.backups", Thresholds(), 2.0, 10.0)
     driver = FakeDriver()
-    store = ToolCalibrationStore(config, driver.read_flange, driver.reload_tool,
-                                 clock=lambda: datetime(2026, 12, 15, 9, 0, 0))
+    store, coordinates = _store(tmp_path, driver, tool_selector=driver.select_tool,
+                                active_tool_reader=driver.active_tool)
     return store, driver, coordinates
 
 
@@ -142,8 +165,134 @@ def test_loads_root_config():
     config = load_tool_calibration_config(
         ROOT / "config/ros/realman_web_control.yaml", ROOT / "config/ros/realman_coordinates.yaml")
     assert config is not None
-    assert config.thresholds == Thresholds(4, 1.0, 20.0, 0.05)
+    assert config.thresholds == Thresholds(4, 1.0, 20.0, 0.05, 0.5)
     assert config.backup_dir == ROOT / "config/ros/.backups"
+    assert config.min_pose_angle_deg == 20.0 and config.verify_max_spread_mm == 0.5
+
+
+# ---------------------------------------------------------------------------
+# New Task 4 tests
+# ---------------------------------------------------------------------------
+
+def _six(store, arm="r", tool="tcpgrip"):
+    state = None
+    for _ in range(6):
+        state = store.sample(arm, tool)
+    return state
+
+
+def test_save_as_adds_a_named_tool_and_loads_it(setup):
+    store, driver, coordinates = setup
+    state = _six(store)
+
+    result = store.save_as("r", "pen", state["sha"])
+
+    text = coordinates.read_text(encoding="utf-8")
+    assert "ros_frame_id: r/tool/pen" in text and "(from tcpgrip)" in text
+    assert driver.reloads == [("r", "pen")]
+    assert "pen" in result["state"]["tools"] and result["write"]["name"] == "pen"
+    pen = next(entry for entry in result["state"]["tool_entries"] if entry["name"] == "pen")
+    assert pen == {"name": "pen", "controller_name": "pen", "xyz_m": [0.002, -0.001, 0.231],
+                   "is_default": False, "is_active": False}
+    assert result["state"]["tool"] == "tcpgrip" and len(result["state"]["samples"]) == 6
+    assert result["state"]["verify"]["tool"] == "pen" and result["state"]["verify"]["count"] == 0
+
+
+def test_save_as_ignores_delta_but_limits_offset(setup):
+    store, driver, _ = setup
+    driver.tool = np.array([0.0, 0.0, 0.40])        # 150 mm longer than tcpgrip's 0.25 m
+    state = _six(store)
+    with pytest.raises(ToolCalibrationError):
+        store.apply("r", "tcpgrip", state["sha"])
+    assert store.save_as("r", "long", state["sha"])["reload"]["success"]
+
+    driver.tool = np.array([0.0, 0.0, 0.60])
+    store.delete("r", None)
+    state = _six(store)
+    with pytest.raises(ToolCalibrationError, match="offset_m"):
+        store.save_as("r", "toolong", state["sha"])
+
+
+@pytest.mark.parametrize("name", ["1pen", "toolong123", "on", "tcpgrip", "cell", "", None])
+def test_save_as_rejects_bad_or_taken_names(setup, name):
+    store, driver, _ = setup
+    state = _six(store)
+    with pytest.raises(ToolCalibrationError):
+        store.save_as("r", name, state["sha"])
+    assert driver.reloads == []
+
+
+def test_set_default_writes_yaml_and_selects(setup):
+    store, driver, coordinates = setup
+    store.save_as("r", "pen", _six(store)["sha"])
+
+    result = store.set_default("r", "pen", store.state("r")["sha"])
+
+    assert (result["write"]["before"], result["write"]["after"]) == ("tcpgrip", "pen")
+    assert driver.selects == [("r", "pen")] and result["select"]["success"]
+    assert result["state"]["default_tool"] == "pen" and result["state"]["active_tool"] == "pen"
+    assert "default_tool: pen" in coordinates.read_text(encoding="utf-8")
+
+
+def test_set_default_reports_select_failure_after_writing(setup):
+    store, driver, coordinates = setup
+    driver.select_result = {"success": False, "api2_status": -1, "active_name": "", "message": "arm r is busy"}
+    result = store.set_default("r", "tcpgrip", store.state("r")["sha"])
+    assert not result["select"]["success"] and result["write"]["after"] == "tcpgrip"
+
+
+def test_activate_calls_the_selector(setup):
+    store, driver, _ = setup
+    store.save_as("r", "pen", _six(store)["sha"])
+    result = store.activate("r", "pen")
+    assert driver.selects == [("r", "pen")]
+    assert {entry["name"]: entry["is_active"] for entry in result["state"]["tool_entries"]} == {
+        "pen": True, "tcpgrip": False}
+    with pytest.raises(ToolCalibrationError):
+        store.activate("r", "missing")
+
+
+def test_activate_without_a_selector_is_unavailable(tmp_path):
+    driver = FakeDriver()
+    store, _ = _store(tmp_path, driver)
+    assert store.state("r")["active_tool"] is None
+    with pytest.raises(ToolCalibrationUnavailable):
+        store.activate("r", "tcpgrip")
+
+
+def test_samples_report_the_closest_pose(setup):
+    store, driver, _ = setup
+    store.sample("r", "tcpgrip")
+    driver.next = 0                                 # same orientation again
+    state = store.sample("r", "tcpgrip")
+    first, second = state["samples"]
+    assert second["min_angle_deg"] == pytest.approx(0.0, abs=1e-4) and second["closest_index"] == 0
+    assert first["closest_index"] == 1
+    state = store.set_excluded("r", 0, True)
+    assert state["samples"][0]["min_angle_deg"] is None and state["samples"][1]["min_angle_deg"] is None
+    assert state["guidance"] == {"min_pose_angle_deg": 20.0, "verify_max_spread_mm": 0.5}
+
+
+def test_verify_requires_a_save_then_measures_the_spread(setup):
+    store, driver, _ = setup
+    with pytest.raises(ToolCalibrationError):
+        store.verify_sample("r")
+    store.apply("r", "tcpgrip", _six(store)["sha"])
+    for _ in range(4):
+        state = store.verify_sample("r")
+    verify = state["verify"]
+    assert verify["count"] == 4 and verify["passed"] is True and verify["spread_max_mm"] < 0.01
+    assert verify["samples"][0]["tip_m"] == pytest.approx(TIP.tolist(), abs=1e-6)
+    assert store.verify_clear("r")["verify"]["count"] == 0
+
+
+def test_verify_fails_when_the_saved_value_is_wrong(setup):
+    store, driver, _ = setup
+    store.apply("r", "tcpgrip", _six(store)["sha"])
+    driver.tool = TOOL + np.array([0.0, 0.0, 0.01])  # the real tip is 10 mm longer than saved
+    for _ in range(4):
+        state = store.verify_sample("r")
+    assert state["verify"]["passed"] is False and state["verify"]["spread_max_mm"] > 0.5
 
 
 # ---------------------------------------------------------------------------

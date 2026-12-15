@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -11,6 +12,13 @@ from realman_web_control.tool_tcp_config import (
 ROOT = Path(__file__).resolve().parents[4]
 REAL = ROOT / "config/ros/realman_coordinates.yaml"
 NOW = datetime(2026, 12, 15, 14, 30, 5)
+
+
+def _first_l_xyz_line(text):
+    """The first robot's (l) tool xyz_m line, whatever values this checkout's yaml holds."""
+    match = re.search(r"^          xyz_m: \[[^\]\n]*\]\n", text, re.MULTILINE)
+    assert match is not None
+    return match.group(0)
 
 
 @pytest.fixture
@@ -69,8 +77,9 @@ def test_unknown_tool_and_non_flow_list_are_rejected(coordinates, tmp_path):
     sha = read_arm_tools(coordinates, "l").sha
     with pytest.raises(CoordinatesFileError):
         write_tool_xyz(coordinates, "l", "missing", [0, 0, 0.2], sha, tmp_path / "b", "n", NOW)
-    text = coordinates.read_text(encoding="utf-8").replace(
-        "          xyz_m: [0.0, 0.0, 0.250]\n", "          xyz_m:\n            - 0.0\n            - 0.0\n            - 0.25\n", 1)
+    text = coordinates.read_text(encoding="utf-8")
+    text = text.replace(
+        _first_l_xyz_line(text), "          xyz_m:\n            - 0.0\n            - 0.0\n            - 0.25\n", 1)
     coordinates.write_text(text, encoding="utf-8")
     with pytest.raises(CoordinatesFileError):
         write_tool_xyz(coordinates, "l", "tcpgrip", [0, 0, 0.2], read_arm_tools(coordinates, "l").sha,
@@ -87,11 +96,8 @@ def test_preserves_non_calib_comment(coordinates, tmp_path):
     """Test that trailing comments other than # tool-calib are preserved."""
     # Add a comment to the xyz_m line
     text = coordinates.read_text(encoding="utf-8")
-    text = text.replace(
-        "          xyz_m: [0.0, 0.0, 0.250]\n",
-        "          xyz_m: [0.0, 0.0, 0.250]  # nominal from drawing\n",
-        1
-    )
+    line = _first_l_xyz_line(text)
+    text = text.replace(line, line.rstrip("\n") + "  # nominal from drawing\n", 1)
     coordinates.write_text(text, encoding="utf-8")
 
     sha = read_arm_tools(coordinates, "l").sha

@@ -1,7 +1,7 @@
 import{A as vt}from"./arm_icon-DOBN1WBZ.js";const lt="realman.params.staged.v1",$t=2e3,kt=5e3,Y=4e3,Q=["#","参数","备注","文件","基线值","文件值","运行值","暂存","新值","最小","最大","单位","生效"],ct={bt_start:"下次启动行为树",bringup_restart:"重启 bringup"},xt=document.querySelector("#app");xt.innerHTML=`
   <header class="topbar">
     <div class="brand"><span class="brand-mark">${vt}</span><div><span class="eyebrow">REALMAN / PARAMETERS</span><h1>参数调试</h1><p>白名单参数 · 暂存后写入配置 · 运行值读回</p></div></div>
-    <div class="top-actions"><a href="/" class="button ghost">运动控制</a><a href="/calibration.html" class="button ghost">相机标定</a></div>
+    <div class="top-actions"><a href="/" class="button ghost">运动控制</a><a href="/calibration.html" class="button ghost">相机标定</a><a href="/tool-calib.html" class="button ghost">工具标定</a></div>
   </header>
   <main class="params-main">
     <section class="panel sheet-panel">

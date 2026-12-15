@@ -1,0 +1,21 @@
+@import "./params.css";
+
+.tc-main { display: grid; gap: 16px; max-width: 1280px; margin: 0 auto; padding: 20px clamp(16px, 3vw, 42px) 36px; }
+.tc-row { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; }
+.tc-row label { display: flex; gap: 8px; align-items: center; font-size: 13px; }
+.tc-current { font-size: 13px; color: var(--text-2); }
+.tc-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; }
+.tc-table { width: 100%; min-width: 760px; border-collapse: collapse; font-size: 12px; }
+.tc-table th, .tc-table td { padding: 7px 10px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.tc-table tr.excluded td { opacity: 0.45; }
+.tc-table td.bad { color: var(--danger); font-weight: 700; }
+.tc-solution { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin: 0 0 12px; }
+.tc-solution div { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card-sub); }
+.tc-solution dt { color: var(--text-3); font-size: 11px; }
+.tc-solution dd { margin: 4px 0 0; font-size: 15px; }
+.tc-checks { display: grid; gap: 6px; margin: 0 0 12px; padding: 0; list-style: none; font-size: 13px; }
+.tc-checks .pass { color: var(--ok); }
+.tc-checks .fail { color: var(--danger); }
+.tc-dialog { display: grid; gap: 14px; padding: 20px; }
+.button.small { padding: 4px 10px; font-size: 11px; }
+#message { white-space: pre-line; }

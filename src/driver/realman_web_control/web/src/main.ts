@@ -156,6 +156,7 @@ app.innerHTML = `
       <a href="/calibration.html" class="button ghost">相机标定</a>
       <a href="/pose6d.html" class="button ghost">6DoF 识别</a>
       <a href="/params.html" class="button ghost">参数调试</a>
+      <a href="/tool-calib.html" class="button ghost">工具标定</a>
     </nav>
     <div class="topbar-group topbar-actions">
       <span id="docker-restart-state" class="status-pill" hidden></span>

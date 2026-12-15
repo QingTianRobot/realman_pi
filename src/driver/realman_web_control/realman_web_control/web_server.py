@@ -22,6 +22,8 @@ from .bt_runtime import UNAVAILABLE as BT_RUNTIME_UNAVAILABLE, compact_runtime_s
 from .model_manifest import resolve_model_asset
 from .param_tuning import ChangeError, ConflictError, ParamWriteError
 from .protocol import ProtocolError, parse_message
+from .tool_tcp_calibration import ToolCalibrationError, ToolCalibrationUnavailable
+from .tool_tcp_config import CoordinatesConflict, CoordinatesFileError
 
 
 # pose6d_perception debug bundles (see pose6d_perception/debug_bundle.py).
@@ -227,6 +229,7 @@ class WebControlServer:
         param_store_error: str = "",
         param_reader: Callable[[dict[str, list[str]]], dict[str, Any]] | None = None,
         link_reader: Callable[[], dict[str, Any]] | None = None,
+        tool_calibration_store: Any = None,
     ) -> None:
         self.config = config
         self.manifest = manifest
@@ -245,6 +248,8 @@ class WebControlServer:
         self.param_reader = param_reader
         # Topbar link strip (GET /api/links); None answers "unavailable".
         self.link_reader = link_reader
+        # /tool-calib.html sessions (tool_tcp_calibration.ToolCalibrationStore); None disables the page API.
+        self.tool_calibration_store = tool_calibration_store
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
@@ -334,6 +339,13 @@ class WebControlServer:
         app.router.add_post("/api/params/revert", self._params_revert)
         app.router.add_post("/api/params/baseline/reset", self._params_baseline_reset)
         app.router.add_post("/api/params/pending/clear", self._params_pending_clear)
+        app.router.add_get("/api/tool-calib/state", self._tool_calib_state)
+        app.router.add_post("/api/tool-calib/select", self._tool_calib_select)
+        app.router.add_post("/api/tool-calib/sample", self._tool_calib_sample)
+        app.router.add_post("/api/tool-calib/exclude", self._tool_calib_exclude)
+        app.router.add_post("/api/tool-calib/delete", self._tool_calib_delete)
+        app.router.add_post("/api/tool-calib/apply", self._tool_calib_apply)
+        app.router.add_post("/api/tool-calib/reload", self._tool_calib_reload)
         app.router.add_get("/api/calibration", self._calibration)
         app.router.add_get("/api/calibration/sessions", self._calibration_sessions)
         app.router.add_delete(
@@ -678,6 +690,81 @@ class WebControlServer:
 
         store, _body = await self._params_body(request)
         return web.json_response(await asyncio.to_thread(store.clear_pending))
+
+    def _tool_calib_store_or_raise(self) -> Any:
+        from aiohttp import web
+
+        if self.tool_calibration_store is None:
+            raise web.HTTPNotFound(text="tool calibration is disabled")
+        return self.tool_calibration_store
+
+    async def _tool_calib_body(self, request: Any) -> tuple[Any, dict[str, Any]]:
+        from aiohttp import web
+
+        if not self._origin_allowed(request):
+            raise web.HTTPForbidden(text="origin is not allowed")
+        store = self._tool_calib_store_or_raise()
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            raise web.HTTPBadRequest(text="request body must be a JSON object")
+        return store, body
+
+    async def _tool_calib_run(self, call: Callable[[], dict[str, Any]]) -> Any:
+        from aiohttp import web
+
+        try:
+            result = await asyncio.to_thread(call)
+        except ToolCalibrationError as error:
+            return web.json_response({"error": str(error)}, status=400)
+        except CoordinatesConflict as error:
+            return web.json_response({"error": str(error)}, status=409)
+        except (ToolCalibrationUnavailable, CoordinatesFileError) as error:
+            return web.json_response({"error": str(error)}, status=503)
+        except OSError as error:
+            self.logger.error(f"Tool calibration file write failed: {error}")
+            return web.json_response({"error": f"file write failed: {error}"}, status=500)
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
+
+    async def _tool_calib_state(self, request: Any) -> Any:
+        store = self._tool_calib_store_or_raise()
+        arm = request.query.get("arm", "")
+        return await self._tool_calib_run(lambda: store.state(arm))
+
+    async def _tool_calib_select(self, request: Any) -> Any:
+        store, body = await self._tool_calib_body(request)
+        return await self._tool_calib_run(lambda: store.select(body.get("arm"), body.get("tool")))
+
+    async def _tool_calib_sample(self, request: Any) -> Any:
+        store, body = await self._tool_calib_body(request)
+        return await self._tool_calib_run(lambda: store.sample(body.get("arm"), body.get("tool")))
+
+    async def _tool_calib_exclude(self, request: Any) -> Any:
+        store, body = await self._tool_calib_body(request)
+        return await self._tool_calib_run(
+            lambda: store.set_excluded(body.get("arm"), body.get("index"), body.get("excluded")))
+
+    async def _tool_calib_delete(self, request: Any) -> Any:
+        store, body = await self._tool_calib_body(request)
+        return await self._tool_calib_run(lambda: store.delete(body.get("arm"), body.get("index")))
+
+    async def _tool_calib_apply(self, request: Any) -> Any:
+        store, body = await self._tool_calib_body(request)
+        response = await self._tool_calib_run(
+            lambda: store.apply(body.get("arm"), body.get("tool"), body.get("expected_sha")))
+        if response.status == 200:
+            result = json.loads(response.text)
+            log = getattr(self.logger, "warning", None) or self.logger.error
+            log(f"Tool calibration apply {body.get('arm')}/{body.get('tool')} from {request.remote}: "
+                f"{result.get('write', {}).get('before')} -> {result.get('write', {}).get('after')}, "
+                f"reload={result.get('reload', {}).get('success')}")
+        return response
+
+    async def _tool_calib_reload(self, request: Any) -> Any:
+        store, body = await self._tool_calib_body(request)
+        return await self._tool_calib_run(lambda: store.reload(body.get("arm"), body.get("tool")))
 
     async def _calibration(self, _request: Any) -> Any:
         from aiohttp import web

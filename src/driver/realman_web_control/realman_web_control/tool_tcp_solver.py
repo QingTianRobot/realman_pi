@@ -1,0 +1,88 @@
+"""Least-squares tool tip (TCP) from flange poses that all touch one fixed point.
+
+Every sample i gives the flange pose (R_i, p_i) in BASE. The tool offset t (flange
+frame) and the fixed tip P (BASE) satisfy R_i t + p_i = P, stacked as
+[R_i  -I] [t; P] = -p_i and solved with numpy.linalg.lstsq.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import itertools
+import math
+from typing import Any, Sequence
+
+import numpy as np
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    min_samples: int = 4
+    max_rms_mm: float = 1.0
+    max_condition: float = 20.0
+    max_delta_m: float = 0.05
+
+
+def rotation_matrix(quaternion_wxyz: Sequence[float]) -> np.ndarray:
+    w, x, y, z = (float(value) for value in quaternion_wxyz)
+    norm = math.sqrt(w * w + x * x + y * y + z * z)
+    if not math.isfinite(norm) or norm < 1e-9:
+        raise ValueError("quaternion must be finite and non-zero")
+    w, x, y, z = w / norm, x / norm, y / norm, z / norm
+    return np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+        [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+        [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+    ])
+
+
+def _relative_angle_deg(first: np.ndarray, second: np.ndarray) -> float:
+    cosine = (float(np.trace(first.T @ second)) - 1.0) / 2.0
+    return math.degrees(math.acos(max(-1.0, min(1.0, cosine))))
+
+
+def solve_tcp(
+    poses: Sequence[tuple[Sequence[float], Sequence[float]]],
+    current_xyz_m: Sequence[float],
+    thresholds: Thresholds,
+) -> dict[str, Any]:
+    count = len(poses)
+    checks: dict[str, dict[str, Any]] = {
+        "min_samples": {"ok": count >= thresholds.min_samples, "value": count, "limit": thresholds.min_samples},
+    }
+    if count < 3:
+        return {"solved": False, "applicable": False, "checks": checks, "residuals_mm": []}
+    rotations = [rotation_matrix(quaternion) for _, quaternion in poses]
+    positions = [np.asarray(position, dtype=float).reshape(3) for position, _ in poses]
+    matrix = np.vstack([np.hstack([rotation, -np.eye(3)]) for rotation in rotations])
+    vector = -np.concatenate(positions)
+    solution, *_ = np.linalg.lstsq(matrix, vector, rcond=None)
+    tool, tip = solution[:3], solution[3:]
+    residuals = [float(np.linalg.norm(rotation @ tool + position - tip)) * 1000.0
+                 for rotation, position in zip(rotations, positions)]
+    rms = math.sqrt(sum(value * value for value in residuals) / count)
+    condition = float(np.linalg.cond(matrix))
+    condition_value = condition if math.isfinite(condition) else None
+    spread = max(_relative_angle_deg(a, b) for a, b in itertools.combinations(rotations, 2))
+    delta = tool - np.asarray(current_xyz_m, dtype=float).reshape(3)
+    delta_norm = float(np.linalg.norm(delta))
+    checks["rms_mm"] = {"ok": rms <= thresholds.max_rms_mm, "value": rms, "limit": thresholds.max_rms_mm}
+    checks["condition"] = {
+        "ok": condition_value is not None and condition_value <= thresholds.max_condition,
+        "value": condition_value, "limit": thresholds.max_condition,
+    }
+    checks["delta_m"] = {"ok": delta_norm <= thresholds.max_delta_m, "value": delta_norm,
+                         "limit": thresholds.max_delta_m}
+    return {
+        "solved": True,
+        "applicable": all(check["ok"] for check in checks.values()),
+        "checks": checks,
+        "xyz_m": tool.tolist(),
+        "tip_base_m": tip.tolist(),
+        "delta_m": delta.tolist(),
+        "residuals_mm": residuals,
+        "rms_mm": rms,
+        "max_mm": max(residuals),
+        "condition": condition_value,
+        "max_rotation_spread_deg": spread,
+    }

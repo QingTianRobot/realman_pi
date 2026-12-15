@@ -27,8 +27,10 @@ class Thresholds:
 # Gates that decide "overwrite this tool" and "save as a new tool". The new-tool list swaps
 # the change-from-current check for a distance-from-flange check: a new tool can be much
 # longer than the tool it was sampled with.
-OVERWRITE_GATES = ("min_samples", "rms_mm", "condition", "delta_m")
-NEW_TOOL_GATES = ("min_samples", "rms_mm", "condition", "offset_m")
+# rms_mm is NOT a gate: it is computed and returned as information only (see checks["rms_mm"]),
+# so the operator can see the residual, but a large rms does not block saving.
+OVERWRITE_GATES = ("min_samples", "condition", "delta_m")
+NEW_TOOL_GATES = ("min_samples", "condition", "offset_m")
 
 
 def rotation_matrix(quaternion_wxyz: Sequence[float]) -> np.ndarray:

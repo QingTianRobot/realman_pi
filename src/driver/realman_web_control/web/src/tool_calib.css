@@ -16,6 +16,8 @@
 .tc-checks { display: grid; gap: 6px; margin: 0 0 12px; padding: 0; list-style: none; font-size: 13px; }
 .tc-checks .pass { color: var(--ok); }
 .tc-checks .fail { color: var(--danger); }
+.tc-checks li.info { color: var(--text-2); }
+.tc-calib-info { font-size: 11px; color: var(--text-2); white-space: nowrap; }
 .tc-dialog { display: grid; gap: 14px; padding: 20px; }
 .button.small { padding: 4px 10px; font-size: 11px; }
 #message { white-space: pre-line; }

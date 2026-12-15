@@ -413,7 +413,8 @@ class ToolCalibrationStore:
         entries = [
             {"name": name, "controller_name": entry.controller_name, "xyz_m": list(entry.xyz_m),
              "is_default": name == arm_tools.default_tool,
-             "is_active": active is not None and entry.controller_name == active}
+             "is_active": active is not None and entry.controller_name == active,
+             "calibration": entry.calibration}
             for name, entry in sorted(arm_tools.tools.items())
         ]
         return {

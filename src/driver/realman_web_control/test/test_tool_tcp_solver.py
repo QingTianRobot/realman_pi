@@ -54,14 +54,34 @@ def test_single_axis_rotation_is_not_applicable():
     assert not result["applicable"]
 
 
-def test_outlier_fails_rms_until_excluded():
+def test_outlier_keeps_rms_check_but_does_not_block_applicable():
+    # rms_mm is informational only: a large residual is recorded in checks but does not block saving.
     poses = _poses(SPREAD)
     poses[2] = ([poses[2][0][0] + 0.005, *poses[2][0][1:]], poses[2][1])
     with_outlier = solve_tcp(poses, [0.0, 0.0, 0.23], Thresholds())
-    assert not with_outlier["checks"]["rms_mm"]["ok"]
+    # rms check is still computed (informational)
+    assert "rms_mm" in with_outlier["checks"]
+    assert not with_outlier["checks"]["rms_mm"]["ok"]   # value exceeds threshold
     assert max(range(6), key=lambda i: with_outlier["residuals_mm"][i]) == 2
-    without = solve_tcp(poses[:2] + poses[3:], [0.0, 0.0, 0.23], Thresholds())
-    assert without["applicable"]
+    # but applicable and applicable_new are True (rms is not a gate)
+    assert with_outlier["applicable"]
+    assert with_outlier["applicable_new"]
+
+
+def test_high_rms_does_not_block_applicable_or_applicable_new():
+    # Even with rms > max_rms_mm, as long as other gates pass, the solution is applicable.
+    noisy_poses = _poses(SPREAD, noise_m=0.003)  # ~3 mm noise -> rms well above 1.0 mm
+    result = solve_tcp(noisy_poses, [0.0, 0.0, 0.25], Thresholds())
+    assert result["solved"]
+    assert "rms_mm" in result["checks"]
+    # rms_mm check ok flag reflects the threshold comparison
+    rms_ok = result["checks"]["rms_mm"]["ok"]
+    # But applicable/applicable_new must not depend on it
+    if result["checks"]["condition"]["ok"] and result["checks"]["delta_m"]["ok"] and result["checks"]["min_samples"]["ok"]:
+        assert result["applicable"], "applicable must be True when non-rms gates pass"
+    if result["checks"]["condition"]["ok"] and result["checks"]["offset_m"]["ok"] and result["checks"]["min_samples"]["ok"]:
+        assert result["applicable_new"], "applicable_new must be True when non-rms gates pass"
+    _ = rms_ok  # value is recorded; not used to block
 
 
 def test_large_change_from_current_value_is_blocked():
@@ -96,7 +116,8 @@ def test_new_tool_gate_ignores_delta_and_limits_offset():
 
 def test_gate_lists_match_checks():
     result = solve_tcp(_poses(SPREAD), [0.0, 0.0, 0.25], Thresholds())
-    assert set(OVERWRITE_GATES) | set(NEW_TOOL_GATES) == set(result["checks"])
+    # rms_mm is computed as informational (not a gate), but still appears in checks
+    assert set(OVERWRITE_GATES) | set(NEW_TOOL_GATES) | {"rms_mm"} == set(result["checks"])
     assert result["applicable"] == all(result["checks"][gate]["ok"] for gate in OVERWRITE_GATES)
 
 

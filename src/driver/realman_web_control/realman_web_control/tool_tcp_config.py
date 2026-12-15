@@ -25,6 +25,10 @@ from .param_tuning import sha256_text, write_preserving
 _KEY = re.compile(r"^(\s*)([A-Za-z0-9_.\-]+):")
 _XYZ = re.compile(r"^(?P<indent>\s*)xyz_m:\s*\[[^\]]*\](?P<rest>.*)$")
 _DEFAULT = re.compile(r"^(?P<indent>\s*)default_tool:\s*(?P<value>[^\s#]+)(?P<rest>.*)$")
+_CALIB_RE = re.compile(
+    r"tool-calib (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) rms ([0-9.]+) mm n=(\d+)"
+    r"(?: \(from ([A-Za-z0-9_]+)\))?"
+)
 TOOL_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,8}$")
 
 
@@ -42,6 +46,7 @@ class ToolEntry:
     controller_name: str
     xyz_m: tuple[float, float, float]
     quaternion_wxyz: tuple[float, float, float, float]
+    calibration: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -63,19 +68,62 @@ def _load(path: Path) -> tuple[str, dict[str, Any]]:
     return text, data
 
 
+def _parse_calibration(lines: list[str], tool_line: int) -> dict | None:
+    """Scan lines from tool_line forward (up to the next sibling key) for a tool-calib annotation.
+
+    Returns the last matching annotation as a dict with keys time/rms_mm/samples/source,
+    or None if no annotation is found.
+    """
+    if tool_line < 0 or tool_line >= len(lines):
+        return None
+    tool_indent_match = _KEY.match(lines[tool_line])
+    if tool_indent_match is None:
+        return None
+    tool_indent = len(tool_indent_match.group(1))
+    last_match: re.Match | None = None
+    for line in lines[tool_line + 1:]:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        m = _KEY.match(line)
+        if m is not None:
+            indent = len(m.group(1))
+            if indent <= tool_indent:
+                break  # reached next sibling or parent
+        cm = _CALIB_RE.search(line)
+        if cm is not None:
+            last_match = cm
+    if last_match is None:
+        return None
+    return {
+        "time": last_match.group(1),
+        "rms_mm": float(last_match.group(2)),
+        "samples": int(last_match.group(3)),
+        "source": last_match.group(4),  # None when not present
+    }
+
+
 def read_arm_tools(path: Path, arm: str) -> ArmTools:
     text, data = _load(path)
     robot = data["robots"].get(arm)
     if not isinstance(robot, dict) or not isinstance(robot.get("tools"), dict):
         raise CoordinatesFileError(f"robots.{arm}.tools is missing")
+    lines = text.splitlines(keepends=True)
     tools: dict[str, ToolEntry] = {}
     for name, tool in robot["tools"].items():
         try:
             pose = tool["pose"]
+            # Find the tool's key line to scan its block for a calibration annotation.
+            try:
+                tool_line = _find_line(lines, ["robots", arm, "tools", str(name)])
+            except CoordinatesFileError:
+                tool_line = -1
+            calibration = _parse_calibration(lines, tool_line)
             tools[str(name)] = ToolEntry(
                 str(name), str(tool["controller_name"]),
                 tuple(float(value) for value in pose["xyz_m"]),
                 tuple(float(value) for value in pose["quaternion_wxyz"]),
+                calibration,
             )
         except (KeyError, TypeError, ValueError) as error:
             raise CoordinatesFileError(f"robots.{arm}.tools.{name} is malformed: {error}") from error

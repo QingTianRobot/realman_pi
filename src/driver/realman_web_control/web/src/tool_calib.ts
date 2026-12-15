@@ -221,10 +221,15 @@ function render() {
   $("#solution-spread").textContent = solution?.solved
     ? `${fmt(solution.max_mm)} mm / ${fmt(solution.max_rotation_spread_deg, 0)}°` : "—";
   const gates = gatesFor(ui.mode);
-  $("#checks").innerHTML = Object.entries(solution?.checks || {}).filter(([name]) => gates.includes(name)).map(([name, check]) => `
+  const gateItems = Object.entries(solution?.checks || {}).filter(([name]) => gates.includes(name)).map(([name, check]) => `
     <li data-check="${escapeHtml(name)}" class="${check.ok ? "pass" : "fail"}">${check.ok ? "✓" : "✗"} ${escapeHtml(CHECK_LABELS[name] || name)}：
       <span class="mono">${typeof check.value === "number" ? (Number.isInteger(check.value) ? check.value : check.value.toFixed(3)) : "∞"}</span>
-      <span class="muted">（${name === "min_samples" ? "≥" : "≤"} ${check.limit}）</span></li>`).join("");
+      <span class="muted">（${name === "min_samples" ? "≥" : "≤"} ${check.limit}）</span></li>`);
+  const rmsCheck = solution?.checks?.["rms_mm"];
+  const rmsItem = rmsCheck
+    ? `<li data-check="rms_mm" class="info">残差 RMS (mm)：<span class="mono">${typeof rmsCheck.value === "number" ? rmsCheck.value.toFixed(3) : "∞"}</span>（仅记录，不作为门槛）</li>`
+    : "";
+  $("#checks").innerHTML = gateItems.join("") + rmsItem;
   $("#mode-tool").textContent = state?.tool ?? "";
   const nameInput = $<HTMLInputElement>("#new-name");
   nameInput.disabled = busy || ui.mode !== "new";
@@ -250,12 +255,18 @@ function render() {
   $<HTMLButtonElement>("#verify-sample").disabled = busy;
   $<HTMLButtonElement>("#verify-clear").disabled = busy || !verify?.count;
 
-  $("#tool-list").innerHTML = (state?.tool_entries || []).map((entry) => `
-    <tr><td class="mono">${escapeHtml(entry.name)}</td><td class="mono">${mm(entry.xyz_m)}</td>
+  $("#tool-list").innerHTML = (state?.tool_entries || []).map((entry) => {
+    const c = entry.calibration;
+    const calibText = c
+      ? escapeHtml(`RMS ${c.rms_mm.toFixed(2)} mm · n=${c.samples} · ${c.time}${c.source ? ` · 来自 ${c.source}` : ""}`)
+      : "—";
+    return `<tr><td class="mono">${escapeHtml(entry.name)}</td><td class="mono">${mm(entry.xyz_m)}</td>
+      <td class="mono tc-calib-info">${calibText}</td>
       <td>${entry.is_active ? `<span class="tc-badge active">当前</span>` : ""}${entry.is_default ? `<span class="tc-badge">默认</span>` : ""}</td>
       <td><button class="button ghost small" type="button" data-activate="${escapeHtml(entry.name)}" ${busy || entry.is_active ? "disabled" : ""}>切换为当前工具</button>
         <button class="button ghost small" type="button" data-default="${escapeHtml(entry.name)}" ${busy || entry.is_default ? "disabled" : ""}>设为默认</button>
-        <button class="button ghost small" type="button" data-reload="${escapeHtml(entry.name)}" ${busy ? "disabled" : ""}>重载</button></td></tr>`).join("");
+        <button class="button ghost small" type="button" data-reload="${escapeHtml(entry.name)}" ${busy ? "disabled" : ""}>重载</button></td></tr>`;
+  }).join("");
   // Item F: show hint when active_tool is known and differs from default's controller_name.
   const activeDefaultHint = $<HTMLParagraphElement>("#active-default-hint");
   if (state?.active_tool && state.active_tool !== (state.tool_entries.find((e) => e.is_default)?.controller_name ?? "")) {
@@ -292,9 +303,11 @@ function reportSave(result: SaveResult, mode: SaveMode, typedName?: string) {
   ui.targetConfirmed = true; // saving implies the user worked through the guide
   ui.reloadOk = result.reload.success;
   const restart = result.restart_needed.length ? [`需要重启后才使用新值：${result.restart_needed.join("、")}`] : [];
+  const rmsVal = typeof result.state.solution?.rms_mm === "number" ? result.state.solution.rms_mm.toFixed(2) : null;
+  const rmsSuffix = rmsVal !== null ? `，残差 RMS ${rmsVal} mm` : "";
   const lines = mode === "new"
-    ? [`已另存为新工具 ${result.write.name ?? typedName}：${mm(result.write.after)} mm（备份 ${result.write.backup}）`]
-    : [`已写入 realman_coordinates.yaml：${mm(result.write.before)} → ${mm(result.write.after)} mm（备份 ${result.write.backup}）`];
+    ? [`已另存为新工具 ${result.write.name ?? typedName}：${mm(result.write.after)} mm${rmsSuffix}（备份 ${result.write.backup}）`]
+    : [`已写入 realman_coordinates.yaml：${mm(result.write.before)} → ${mm(result.write.after)} mm${rmsSuffix}（备份 ${result.write.backup}）`];
   reloadTarget = mode === "new" ? String(result.write.name ?? typedName ?? "") : current!.tool;
   if (result.reload.success) {
     $("#reload").hidden = true;

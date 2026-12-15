@@ -251,6 +251,52 @@ def test_write_default_tool_rejects_unknown_tool_and_stale_sha(coordinates, tmp_
         write_default_tool(coordinates, "r", "tcpgrip", "0" * 64, tmp_path / "b", NOW)
 
 
+def test_calibration_parsed_after_write_tool_xyz(coordinates, tmp_path):
+    """After write_tool_xyz, the tool entry has calibration parsed from the inline comment."""
+    sha = read_arm_tools(coordinates, "r").sha
+    write_tool_xyz(coordinates, "r", "tcpgrip", [0.001, 0.0, 0.230], sha,
+                   tmp_path / "b", "rms 0.42 mm n=6", NOW)
+    arm = read_arm_tools(coordinates, "r")
+    calib = arm.tools["tcpgrip"].calibration
+    assert calib is not None
+    assert calib["time"] == "2026-12-15 14:30"
+    assert abs(calib["rms_mm"] - 0.42) < 1e-9
+    assert calib["samples"] == 6
+    assert calib["source"] is None
+
+
+def test_calibration_parsed_after_add_tool_with_source(coordinates, tmp_path):
+    """After add_tool with 'rms 0.42 mm n=6 (from tcpgrip)', calibration has source."""
+    sha = read_arm_tools(coordinates, "r").sha
+    add_tool(coordinates, "r", "pen", [0.001, 0.0, 0.18], "tcpgrip", sha,
+             tmp_path / "b", "rms 0.42 mm n=6 (from tcpgrip)", NOW)
+    arm = read_arm_tools(coordinates, "r")
+    calib = arm.tools["pen"].calibration
+    assert calib is not None
+    assert calib["time"] == "2026-12-15 14:30"
+    assert abs(calib["rms_mm"] - 0.42) < 1e-9
+    assert calib["samples"] == 6
+    assert calib["source"] == "tcpgrip"
+
+
+def test_calibration_none_when_no_comment(coordinates):
+    """A tool without a tool-calib comment has calibration=None."""
+    arm = read_arm_tools(coordinates, "r")
+    # The real yaml has no tool-calib comment yet, so calibration should be None
+    assert arm.tools["tcpgrip"].calibration is None
+
+
+def test_calibration_does_not_affect_tools_equality_across_arms(coordinates, tmp_path):
+    """Writing one arm's calibration comment does not change the other arm's tools equality."""
+    before_l = read_arm_tools(coordinates, "l")
+    sha_r = read_arm_tools(coordinates, "r").sha
+    write_tool_xyz(coordinates, "r", "tcpgrip", [0.0, 0.0, 0.25], sha_r,
+                   tmp_path / "b", "rms 0.10 mm n=5", NOW)
+    # l arm tools should be unchanged
+    after_l = read_arm_tools(coordinates, "l")
+    assert after_l.tools == before_l.tools
+
+
 def test_name_rules():
     assert TOOL_NAME.fullmatch("pen") and TOOL_NAME.fullmatch("P_1234567")
     assert not TOOL_NAME.fullmatch("1pen") and not TOOL_NAME.fullmatch("toolong123")

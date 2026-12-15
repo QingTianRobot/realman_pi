@@ -2,8 +2,8 @@ import { expect, test } from "@playwright/test";
 
 function check(ok: boolean, value: number, limit: number) { return { ok, value, limit }; }
 
-const TCPGRIP = { name: "tcpgrip", controller_name: "tcpgrip", xyz_m: [0, 0, 0.25], is_default: true, is_active: true };
-const PEN = { name: "pen", controller_name: "pen", xyz_m: [0.002, -0.001, 0.231], is_default: false, is_active: false };
+const TCPGRIP = { name: "tcpgrip", controller_name: "tcpgrip", xyz_m: [0, 0, 0.25], is_default: true, is_active: true, calibration: { time: "2026-12-15 14:30", rms_mm: 0.42, samples: 6, source: null } };
+const PEN = { name: "pen", controller_name: "pen", xyz_m: [0.002, -0.001, 0.231], is_default: false, is_active: false, calibration: { time: "2026-12-15 15:00", rms_mm: 0.55, samples: 5, source: "tcpgrip" } };
 
 function state(applicable: boolean, samples = 6, extra: Record<string, unknown> = {}): any {
   const solved = samples >= 3;
@@ -19,8 +19,8 @@ function state(applicable: boolean, samples = 6, extra: Record<string, unknown> 
     })),
     solution: solved ? {
       solved: true, applicable, applicable_new: applicable,
-      checks: { min_samples: check(samples >= 4, samples, 4), rms_mm: check(applicable, applicable ? 0.3 : 1.4, 1),
-        condition: check(true, 7.1, 20), delta_m: check(true, 0.019, 0.05), offset_m: check(true, 0.231, 0.5) },
+      checks: { min_samples: check(samples >= 4, samples, 4), rms_mm: check(false, 1.4, 1),
+        condition: check(applicable, applicable ? 7.1 : 25, 20), delta_m: check(true, 0.019, 0.05), offset_m: check(true, 0.231, 0.5) },
       xyz_m: [0.002, -0.001, 0.231], tip_base_m: [0.4, 0.1, 0.2], delta_m: [0.002, -0.001, -0.019],
       residuals_mm: [], rms_mm: applicable ? 0.3 : 1.4, max_mm: 3.2, condition: 7.1, max_rotation_spread_deg: 48,
     } : { solved: false, applicable: false, applicable_new: false, checks: { min_samples: check(false, samples, 4) }, residuals_mm: [] },
@@ -59,7 +59,8 @@ test("blocks apply until the gates pass, then writes and reloads", async ({ page
   await page.goto("/tool-calib.html?arm=r");
   await expect(page.locator("#solution-xyz")).toContainText("231.0");
   await expect(page.locator("#apply")).toBeDisabled();
-  await expect(page.locator("[data-check='rms_mm']")).toHaveClass(/fail/);
+  await expect(page.locator("[data-check='condition']")).toHaveClass(/fail/);
+  await expect(page.locator("[data-check='rms_mm']")).toHaveClass(/info/);
   await expect(page.locator("[data-check='offset_m']")).toHaveCount(0);
 
   await page.locator("[data-exclude='2']").check();
@@ -186,7 +187,7 @@ test("guides the operator step by step", async ({ page }) => {
   next = state(false, 6);
   await page.locator("#sample").click();
   await expect(page.locator("#guide-title")).toContainText("检查结果");
-  await expect(page.locator("#guide-lines")).toContainText("没对准");
+  await expect(page.locator("#guide-lines")).toContainText("姿态变化不够");
 
   await page.locator("#stepper [data-step='2']").click();
   await expect(page.locator("#guide-title")).toContainText("准备参考尖点");
@@ -323,4 +324,22 @@ test("switching the arm and tool selects really changes them", async ({ page }) 
   await page.locator("#tool").selectOption("pen");
   await expect.poll(() => selects).toEqual([{ arm: "r", tool: "pen" }]);
   await expect(page.locator("#tool")).toHaveValue("pen");
+});
+
+test("tool list shows calibration from fixture and rms_mm check is info", async ({ page }) => {
+  const tcpWithCalib = { ...TCPGRIP, calibration: { time: "2026-12-15 14:30", rms_mm: 0.42, samples: 6, source: null } };
+  const penWithCalib = { ...PEN, calibration: { time: "2026-12-15 15:00", rms_mm: 0.55, samples: 5, source: "tcpgrip" } };
+  const current = { ...state(true, 6), tools: ["pen", "tcpgrip"], tool_entries: [penWithCalib, tcpWithCalib] };
+  await page.route("**/api/tool-calib/state**", (route: any) => route.fulfill({ json: current }));
+  await page.goto("/tool-calib.html?arm=r");
+  // calibration column shows RMS
+  await expect(page.locator("#tool-list")).toContainText("RMS 0.42 mm");
+  await expect(page.locator("#tool-list")).toContainText("RMS 0.55 mm");
+  // pen has source annotation
+  await expect(page.locator("#tool-list")).toContainText("tcpgrip");
+  // rms_mm check is shown as info (not fail)
+  await expect(page.locator("[data-check='rms_mm']")).toHaveClass(/info/);
+  await expect(page.locator("[data-check='rms_mm']")).not.toHaveClass(/fail/);
+  // apply is enabled because condition and other gates pass
+  await expect(page.locator("#apply")).toBeEnabled();
 });

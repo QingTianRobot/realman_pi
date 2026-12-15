@@ -23,8 +23,9 @@ export type GuideState = {
 export type Guide = { step: number; title: string; lines: string[]; tone: "info" | "warn" | "ok" };
 
 export const STEPS = ["选臂和工具", "准备参考尖点", "第一个样本", "换姿态继续采样", "检查结果", "保存", "复测", "收尾"];
-export const OVERWRITE_GATES = ["min_samples", "rms_mm", "condition", "delta_m"];
-export const NEW_GATES = ["min_samples", "rms_mm", "condition", "offset_m"];
+// rms_mm is informational only — a large residual does not block saving.
+export const OVERWRITE_GATES = ["min_samples", "condition", "delta_m"];
+export const NEW_GATES = ["min_samples", "condition", "offset_m"];
 
 export function gatesFor(mode: SaveMode): string[] {
   return mode === "new" ? NEW_GATES : OVERWRITE_GATES;
@@ -69,13 +70,10 @@ export function gateAdvice(state: GuideState, mode: SaveMode): string[] {
     if (!check || check.ok) continue;
     if (name === "min_samples") {
       lines.push(`样本不够：还差 ${check.limit - (check.value ?? 0)} 个，继续换姿态采样。`);
-    } else if (name === "rms_mm") {
-      const worst = worstSample(state);
-      lines.push(`残差偏大：至少有一个样本没对准尖点（或尖点被碰动了）。先排除残差最大的样本${worst ? `（第 ${worst.index + 1} 个）` : ""}看是否通过；如果尖点动过，清空重来。`);
     } else if (name === "condition") {
       lines.push("姿态变化不够，解不稳定：再加 1–2 个绕之前没用过的轴转出来的姿态（例如前面都是前后倾，就加左右倾或绕工具轴转）。");
     } else if (name === "delta_m") {
-      lines.push(`结果与现值相差超过 ${(check.limit * 1000).toFixed(0)} mm：通常是采样时不是同一个尖点，或者选错了工具。确认后重采；如果这本来就是另一个工具，改用“另存为新工具”。`);
+      lines.push(`结果与现值相差超过 ${(check.limit * 1000).toFixed(0)} mm：通常是采样时不是同一个尖点，或者选错了工具。确认后重采；如果这本来就是另一个工具，改用”另存为新工具”。`);
     } else if (name === "offset_m") {
       lines.push(`结果离法兰超过 ${(check.limit * 1000).toFixed(0)} mm，几乎肯定是采样出错，检查尖点和每个样本。`);
     }
@@ -122,13 +120,25 @@ export function guideFor(step: number, state: GuideState | null, ui: GuideUi): G
       const lines = ["看下面的求解结果。没通过的检查和处理办法：", ...advice];
       return { step, title, tone: "warn", lines: warning ? [...lines, warning] : lines };
     }
-    case 6:
-      return { step, title, tone: "ok", lines: [
+    case 6: {
+      const rms = state?.solution.checks["rms_mm"];
+      const rmsVal = typeof rms?.value === "number" ? rms.value.toFixed(2) : null;
+      const maxRms = state?.thresholds.max_rms_mm ?? 1.0;
+      const saveLines: string[] = [
         "检查全部通过。选择保存方式：",
         `覆盖：把结果写进当前工具 ${state?.tool ?? ""}。`,
         `另存为新工具：起一个新名字（字母开头，只含字母、数字、下划线，最多 9 个字符），姿态和负载从 ${state?.tool ?? ""} 复制。`,
         "保存会先自动备份，再写入 realman_coordinates.yaml，并立即加载进控制器。",
-      ] };
+      ];
+      if (rmsVal !== null) {
+        saveLines.push(`本次残差 RMS ${rmsVal} mm（会写进配置注释，并显示在工具列表里）。`);
+        if (rms && typeof rms.value === "number" && rms.value > maxRms) {
+          const worst = worstSample(state!);
+          saveLines.push(`残差偏大：可以保存，但建议排除残差最大的样本${worst ? `（第 ${worst.index + 1} 个）` : ""}或补采后再保存。`);
+        }
+      }
+      return { step, title, tone: "ok", lines: saveLines };
+    }
     case 7: {
       const verify = state?.verify ?? null;
       const limit = state?.guidance.verify_max_spread_mm ?? 0.5;

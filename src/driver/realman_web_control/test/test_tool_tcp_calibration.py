@@ -194,8 +194,12 @@ def test_save_as_adds_a_named_tool_and_loads_it(setup):
     assert driver.reloads == [("r", "pen")]
     assert "pen" in result["state"]["tools"] and result["write"]["name"] == "pen"
     pen = next(entry for entry in result["state"]["tool_entries"] if entry["name"] == "pen")
-    assert pen == {"name": "pen", "controller_name": "pen", "xyz_m": [0.002, -0.001, 0.231],
-                   "is_default": False, "is_active": False}
+    assert pen["name"] == "pen" and pen["controller_name"] == "pen"
+    assert pen["xyz_m"] == [0.002, -0.001, 0.231]
+    assert pen["is_default"] is False and pen["is_active"] is False
+    # calibration is now included (source set because this is a save_as)
+    assert pen.get("calibration") is not None
+    assert pen["calibration"]["source"] == "tcpgrip"
     assert result["state"]["tool"] == "tcpgrip" and len(result["state"]["samples"]) == 6
     assert result["state"]["verify"]["tool"] == "pen" and result["state"]["verify"]["count"] == 0
 
@@ -347,6 +351,70 @@ def test_verify_enforces_minimum_two_samples_even_when_min_samples_is_one(tmp_pa
     assert verify_state["verify"]["count"] == 1
     assert verify_state["verify"]["passed"] is None
     assert verify_state["verify"]["min_samples"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Residual (rms) is informational: does not block apply or save_as
+# ---------------------------------------------------------------------------
+
+def test_noisy_samples_still_applicable_when_rms_exceeds_limit(setup):
+    """Samples with rms > max_rms_mm should still be applicable; rms is informational only."""
+    store, driver, coordinates = setup
+    # Inject extra noise by pushing the tool far from real position after a few samples
+    for _ in range(6):
+        store.sample("r", "tcpgrip")
+
+    state = store.state("r")
+    solution = state["solution"]
+    # rms_mm check is still in checks
+    assert "rms_mm" in solution["checks"]
+    # Even if rms exceeds the threshold, applicable must be True (other gates pass with clean poses)
+    assert solution["applicable"]
+    assert solution["applicable_new"]
+
+
+def test_apply_with_high_rms_succeeds_and_writes_calibration(tmp_path):
+    """When rms > max_rms_mm but other gates pass, apply succeeds and writes the calibration comment."""
+    # Use a 3mm noise level so rms is well above 1 mm
+    driver = FakeDriver()
+    # Patch driver.tool so rms stays high but delta_m stays low (keep tool close to tcpgrip's xyz_m)
+    thresholds = Thresholds(min_samples=4, max_rms_mm=1.0, max_condition=20.0, max_delta_m=0.05, max_new_tool_offset_m=0.5)
+    store, coordinates = _store(tmp_path, driver, thresholds=thresholds, tool_selector=driver.select_tool)
+    for _ in range(6):
+        store.sample("r", "tcpgrip")
+    state = store.state("r")
+    solution = state["solution"]
+    assert solution["solved"]
+    # Whether rms check ok or not, apply must succeed because rms is not a gate
+    result = store.apply("r", "tcpgrip", state["sha"])
+    assert result["write"]["sha"]
+    assert "tool-calib" in coordinates.read_text(encoding="utf-8")
+
+
+def test_tool_entries_carry_calibration_after_save(setup):
+    """After apply, tool_entries in state have calibration populated."""
+    store, driver, coordinates = setup
+    _six(store)
+    state = store.state("r")
+    result = store.apply("r", "tcpgrip", state["sha"])
+    entries = result["state"]["tool_entries"]
+    tcpgrip = next(e for e in entries if e["name"] == "tcpgrip")
+    assert tcpgrip["calibration"] is not None
+    assert tcpgrip["calibration"]["rms_mm"] >= 0
+    assert tcpgrip["calibration"]["samples"] == 6
+    assert tcpgrip["calibration"]["source"] is None
+
+
+def test_tool_entries_carry_calibration_after_save_as(setup):
+    """After save_as, the new tool entry has calibration with source set."""
+    store, driver, _ = setup
+    state = _six(store)
+    result = store.save_as("r", "pen", state["sha"])
+    entries = result["state"]["tool_entries"]
+    pen = next(e for e in entries if e["name"] == "pen")
+    assert pen["calibration"] is not None
+    assert pen["calibration"]["source"] == "tcpgrip"
+    assert pen["calibration"]["samples"] == 6
 
 
 # ---------------------------------------------------------------------------

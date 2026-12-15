@@ -252,6 +252,7 @@ class RealManDriverNode(Node):
         # The pose session re-checks it against SDK FK before trusting it.
         ik_tool = profile.tools[profile.tool_default]
         self._ik_solver = self._build_ik_solver(ik_tool)
+        self._ik_enabled_at_init = self._ik_solver is not None
         self.pose_session = CartesianPoseSession(
             arm_id=self.arm_id,
             adapter=self.adapter,
@@ -650,15 +651,30 @@ class RealManDriverNode(Node):
             response.applied_xyz_m = list(tool.xyz_m)
         if result.success:
             profile = self.coordinate_manager.profiles[self.arm_id]
-            if request.name == profile.tool_default and self._ik_solver is not None:
-                new_solver = self._build_ik_solver(profile.tools[request.name])
-                self._ik_solver = new_solver
-                self.pose_session.replace_ik_solver(new_solver)
-                if new_solver is None:
-                    response.message = (
-                        response.message
-                        + "; IK solver rebuild failed, falling back to SDK IK"
-                    )
+            if request.name == profile.tool_default and self._ik_enabled_at_init:
+                tool = profile.tools.get(request.name)
+                if tool is not None:
+                    try:
+                        new_solver = self._build_ik_solver(tool)
+                        self._ik_solver = new_solver
+                        self.pose_session.replace_ik_solver(new_solver)
+                        if new_solver is None:
+                            response.message = (
+                                response.message
+                                + "; IK solver rebuild failed, falling back to SDK IK"
+                            )
+                    except Exception as error:
+                        self.get_logger().warning(
+                            f"IK solver rebuild failed with exception: "
+                            f"{type(error).__name__}: {error}"
+                        )
+                        self._ik_solver = None
+                        self.pose_session.replace_ik_solver(None)
+                        response.success = True
+                        response.message = (
+                            response.message
+                            + "; IK solver rebuild failed with exception, falling back to SDK IK"
+                        )
         return response
 
     def _get_flange_pose(

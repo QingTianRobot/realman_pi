@@ -8,7 +8,7 @@ const app = document.querySelector<HTMLDivElement>("#app")!;
 app.innerHTML = `
   <header class="topbar">
     <div class="brand"><span class="brand-mark">${ARM_ICON_SVG}</span><div><span class="eyebrow">REALMAN / CALIBRATION</span><h1>ChArUco 手眼标定</h1><p>多臂原子采样 · 手眼求解 · 相对位姿 · 固定相机外参</p></div></div>
-    <div class="top-actions"><a href="/" class="button ghost">返回控制界面</a><span id="connection" class="status offline">OFFLINE</span></div>
+    <div class="top-actions"><a href="/" class="button ghost">返回控制界面</a><a href="/tool-calib.html" class="button ghost">工具标定</a><span id="connection" class="status offline">OFFLINE</span></div>
   </header>
   <main class="grid">
     <section class="panel config-panel"><div class="panel-title"><div><span class="eyebrow">BOARD CONFIG</span><h2>标定板配置</h2></div><span id="config-state" class="status">LOADING</span></div><div id="config" class="config-list">读取 config/ros/camera_calibration.yaml…</div></section>

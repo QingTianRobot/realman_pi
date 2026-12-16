@@ -232,10 +232,12 @@ ros2 service call /l/coordinates/select_work realman_msgs/srv/SelectFrame \
   "{name: cell}"
 ```
 
-`coordinates/apply` 会修改真实控制器；只能在机械臂空闲、标定值已复核且现场安全条件满足时显式调用。所有 mutation 在写入后回读，返回 `api2_status`，失败时保持 motion gate 关闭。
+`coordinates/apply` 会修改真实控制器；只能在机械臂空闲、标定值已复核且现场安全条件满足时显式调用。所有 mutation 在写入后回读，返回 `api2_status`，写入失败时保持 motion gate 关闭。**预检拒绝**（工具名未知、臂忙）属于 refusal，不改写 motion gate——`select_tool` 和 `select_work` 未知名字或臂忙时均是 refusal，控制器未被触碰。
 当同名工具或工作坐标已经存在时，适配器会在新建接口返回 API2 状态 `1` 后改用
 `rm_update_tool_frame()` 或 `rm_update_work_frame()` 覆盖该配置，再选择并回读；因此重复
 执行 `coordinates/apply` 不需要人工先删除控制器中的同名坐标。
+
+运行时可以不重启地更新某个工具：`/<arm>/coordinates/reload_tool`（`realman_msgs/srv/ReloadToolFrame`）会重新读取 `realman_coordinates.yaml`，只替换这一个工具（也可以是文件里新加的工具：写进控制器、加入内存配置，但不切换；已加载工具被删或改名时拒绝，不比较 `default_tool`），写入控制器，再对当前选中的工具重发一次选中（真实 SDK 写工具时可能顺带切换激活工具），然后回读。臂忙、文件坏或 `controller_name` 被改时直接拒绝，运动许可不变；控制器写入失败时会阻止运动。运动目标的参考帧名按 `LiveReferenceResolver` 读取当前内存配置校验，所以运行时新加的工具无需重启即可作为 TOOL 参考帧。`/<arm>/coordinates/flange_pose`（`GetFlangePose`）返回法兰在 BASE 下的位姿：FK 得到当前工具的 TCP，再用控制器回读的工具值换算回法兰。两者都由[工具坐标系标定](./tool-tcp-calibration)页面使用。
 
 ## 笛卡尔速度 session
 ```mermaid

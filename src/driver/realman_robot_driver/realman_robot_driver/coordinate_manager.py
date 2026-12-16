@@ -10,7 +10,7 @@ blocked motion.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from pathlib import Path
 import re
@@ -18,6 +18,8 @@ from types import MappingProxyType
 from typing import Any, Callable, Mapping, Protocol
 
 import yaml
+
+from .motion_types import ReferenceType
 
 
 _ARMS = frozenset({"l", "m", "r"})
@@ -289,10 +291,16 @@ class CoordinateManager:
         verified_result_callback: Callable[[CoordinateVerification], None] | None = None,
         ownership_already_acquired: bool = False,
     ) -> CoordinateVerification:
-        """Select a configured tool only while the ownership callback says arm is idle."""
+        """Select a configured tool only while the ownership callback says arm is idle.
+
+        Refusals (unknown tool name, arm busy or no atomic owner) leave motion permission
+        unchanged — selecting touched nothing on the controller. Failures that occur after
+        the controller write (change_tool_frame error, verification mismatch, ownership
+        release failure) block motion the same as any other failed mutation.
+        """
         profile = self._profile(arm)
         if name not in profile.tools:
-            return self._failure(arm, -1, f"unknown configured tool frame: {name}")
+            return self._refusal(arm, f"unknown configured tool frame: {name}")
         def operation() -> CoordinateVerification:
             identity_error = _adapter_identity_error(adapter, arm)
             if identity_error:
@@ -303,12 +311,24 @@ class CoordinateManager:
             self._selected_tools[arm] = name
             return self.verify(adapter, arm)
 
-        return self._run_mutation(
-            arm,
-            operation,
-            verified_result_callback,
-            ownership_already_acquired=ownership_already_acquired,
-        )
+        if not ownership_already_acquired:
+            acquire_error = self._acquire_mutation(arm)
+            if acquire_error:
+                return self._refusal(arm, acquire_error)
+        release_error: Exception | None = None
+        try:
+            result = self._run_mutation(
+                arm, operation, verified_result_callback, ownership_already_acquired=True
+            )
+        finally:
+            if not ownership_already_acquired:
+                try:
+                    self._release_mutation(arm)
+                except Exception as exc:
+                    release_error = exc
+        if release_error is not None:
+            return self._failure(arm, -1, f"ownership release failed: {release_error}")
+        return result
 
     def select_work(
         self,
@@ -342,6 +362,114 @@ class CoordinateManager:
             operation,
             verified_result_callback,
             ownership_already_acquired=ownership_already_acquired,
+        )
+
+    def reload_tool(
+        self,
+        adapter: CoordinateAdapter,
+        arm: str,
+        name: str,
+        config_path: str | Path,
+        *,
+        verified_result_callback: Callable[[CoordinateVerification], None] | None = None,
+        ownership_already_acquired: bool = False,
+    ) -> CoordinateVerification:
+        """Re-read one configured tool from YAML and push it to the controller.
+
+        ``name`` may be a tool that is already loaded, or one newly added to the file (the
+        web calibration page's "save as a new tool"): a new tool is written to the controller
+        and added to the in-memory profile without being selected. Adding is refused when a
+        loaded tool was removed from the file or its controller_name/ros_frame_id changed;
+        ``default_tool`` is not compared, because the page can set a new default in the file
+        that only takes effect at the next driver start.
+
+        Refusals (unknown tool, unreadable profile, renamed controller frame, busy arm) touch
+        neither the controller nor the motion permission. A failed controller write blocks
+        motion, the same as a failed startup apply.
+
+        If ``change_tool_frame`` fails after a successful ``set_tool_frame``, the in-memory
+        profile has already been updated with the new values (the controller holds them),
+        but motion is blocked until the next verification.
+        """
+        profile = self._profile(arm)
+        try:
+            fresh_profile = CoordinateManager.from_yaml(config_path).profiles[arm]
+        except (OSError, ValueError, yaml.YAMLError) as error:
+            return self._refusal(arm, f"coordinate profile reload failed: {error}")
+        fresh_tool = fresh_profile.tools.get(name)
+        if name not in profile.tools:
+            if fresh_tool is None:
+                return self._refusal(arm, f"unknown configured tool frame: {name}")
+            conflict = _added_tool_conflict(profile, fresh_profile)
+            if conflict:
+                return self._refusal(arm, conflict)
+        elif fresh_tool is None:
+            return self._refusal(arm, f"tool frame {name} is no longer configured; restart the driver")
+        elif fresh_tool.controller_name != profile.tools[name].controller_name:
+            return self._refusal(
+                arm, f"tool frame {name} controller_name changed; restart the driver to apply it"
+            )
+
+        def operation() -> CoordinateVerification:
+            identity_error = _adapter_identity_error(adapter, arm)
+            if identity_error:
+                return self._refusal(arm, identity_error)
+            status, error = _write_frame(adapter, "set_tool_frame", fresh_tool)
+            if status != 0:
+                return self._failure(arm, status, error)
+            self._replace_tool(arm, name, fresh_tool)
+            # Always re-issue change_tool_frame to restore the currently selected
+            # tool. The real SDK (and the mock) may switch the active tool on a
+            # bare set_tool_frame write, so we must re-select regardless of which
+            # tool was just written.
+            selected = self._selected_tools[arm]
+            selected_controller_name = self.profiles[arm].tools[selected].controller_name
+            status, error = _write_frame(adapter, "change_tool_frame", selected_controller_name)
+            if status != 0:
+                return self._failure(arm, status, error)
+            return self.verify(adapter, arm)
+
+        if not ownership_already_acquired:
+            acquire_error = self._acquire_mutation(arm)
+            if acquire_error:
+                return self._refusal(arm, acquire_error)
+        release_error: Exception | None = None
+        try:
+            result = self._run_mutation(
+                arm, operation, verified_result_callback, ownership_already_acquired=True
+            )
+        finally:
+            if not ownership_already_acquired:
+                try:
+                    self._release_mutation(arm)
+                except Exception as exc:
+                    release_error = exc
+        if release_error is not None:
+            return self._failure(arm, -1, f"ownership release failed: {release_error}")
+        return result
+
+    def _replace_tool(self, arm: str, name: str, tool: ToolFrame) -> None:
+        profile = self.profiles[arm]
+        tools = dict(profile.tools)
+        tools[name] = tool
+        profiles = dict(self.profiles)
+        profiles[arm] = replace(profile, tools=MappingProxyType(tools))
+        self.profiles = MappingProxyType(profiles)
+
+    def _refusal(self, arm: str, message: str) -> CoordinateVerification:
+        """A refused request: like _failure, but the motion permission is left as it was."""
+        profile = self._profile(arm)
+        return CoordinateVerification(
+            arm,
+            profile.tools[self._selected_tools[arm]].controller_name,
+            None,
+            profile.works[self._selected_works[arm]].controller_name,
+            None,
+            False,
+            False,
+            False,
+            -1,
+            message,
         )
 
     def motion_allowed(self, arm: str) -> bool:
@@ -443,6 +571,46 @@ class CoordinateManager:
             status,
             message,
         )
+
+
+def _added_tool_conflict(
+    current: ArmCoordinateDefaults, fresh: ArmCoordinateDefaults
+) -> str | None:
+    """Why a tool may not be added at runtime, or None: every loaded tool must keep its identity."""
+    for existing_name, tool in current.tools.items():
+        fresh_tool = fresh.tools.get(existing_name)
+        if fresh_tool is None:
+            return f"tool frame {existing_name} was removed from the file; restart the driver"
+        if (fresh_tool.controller_name, fresh_tool.ros_frame_id) != (tool.controller_name, tool.ros_frame_id):
+            return f"tool frame {existing_name} identity changed; restart the driver"
+    return None
+
+
+class LiveReferenceResolver:
+    """Configured frame names read from the manager's current profile.
+
+    Unlike the frozen ``ReferenceState`` built at startup, this resolver
+    delegates to ``manager.profiles[arm]`` on every call, so tools added by
+    ``reload_tool`` are immediately accepted without restarting the driver.
+
+    ``ReferenceType`` is imported from ``motion_types``; there is no import
+    cycle because ``motion_types`` does not import ``coordinate_manager``.
+    """
+
+    def __init__(self, manager: CoordinateManager, arm: str) -> None:
+        self._manager = manager
+        self._arm = arm
+
+    def is_configured(self, reference_type: ReferenceType, reference_name: str) -> bool:
+        """Return True when *reference_name* is a valid frame for *reference_type*."""
+        profile = self._manager.profiles[self._arm]
+        if reference_type == ReferenceType.BASE:
+            return reference_name == "base"
+        if reference_type == ReferenceType.WORK:
+            return reference_name in {w.controller_name for w in profile.works.values()}
+        if reference_type == ReferenceType.TOOL:
+            return reference_name in {t.controller_name for t in profile.tools.values()}
+        return False
 
 
 def _profile_from_data(

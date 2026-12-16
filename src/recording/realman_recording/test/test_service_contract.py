@@ -70,9 +70,17 @@ def _service_harness():
     except ImportError as error:  # pragma: no cover - only available in Humble test images
         pytest.skip(f"ROS recording interfaces are unavailable: {error}")
 
+    logged: list[tuple[str, str]] = []
+
     class Logger:
-        def error(self, _message):
-            pass
+        def info(self, message):
+            logged.append(("info", message))
+
+        def warning(self, message):
+            logged.append(("warning", message))
+
+        def error(self, message):
+            logged.append(("error", message))
 
     class Result:
         def __init__(self, ready: bool):
@@ -88,6 +96,8 @@ def _service_harness():
     harness._last_preflight = None
     harness._prepared_cameras = False
     harness.get_logger = lambda: Logger()
+    harness.logged = logged
+    harness._manage_client_nodes = lambda: ["/_ros2cli_4242", "/pika_episode_trigger"]
     harness._manage_service_serial = lambda request, response: RecordingRecorderNode._manage_service_serial(
         harness, request, response
     )
@@ -179,3 +189,33 @@ def test_repeated_stop_is_an_explicit_safe_failure():
     assert response.session_id == "previous-session"
     assert response.state == "IDLE"
     assert "no active recording session" in response.message
+
+
+def test_every_lifecycle_request_is_logged_with_parameters_and_clients():
+    """An unlimited START names its parameters and the nodes that could have sent it."""
+    from realman_recording.session_store import SessionState
+
+    harness = _service_harness()
+
+    def prepare(_request):
+        harness._last_preflight = harness._Result(ready=True)
+        return ""
+
+    def start_session(_request):
+        harness._state = SessionState.RECORDING
+        return "session-started"
+
+    harness._prepare = prepare
+    harness._start_session = start_session
+    request = harness._ManageRecording.Request()
+    request.command = request.START
+    request.profile = "teleop"
+    request.task = "pick"
+    request.record_cameras = True
+    response = harness._ManageRecording.Response()
+
+    harness._manage_service(request, response)
+
+    assert response.success is True
+    assert ("info", "recording service START profile='teleop' task='pick' duration_sec=0 (unlimited) "
+            "record_cameras=true clients=[/_ros2cli_4242, /pika_episode_trigger]") in harness.logged

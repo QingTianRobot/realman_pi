@@ -214,6 +214,7 @@ export default defineConfig({
         params: resolve(webDirectory, "params.html"),
         pose6d: resolve(webDirectory, "pose6d.html"),
         pose6d_models: resolve(webDirectory, "pose6d-models.html"),
+        "tool-calib": resolve(webDirectory, "tool-calib.html"),
       },
     },
   },

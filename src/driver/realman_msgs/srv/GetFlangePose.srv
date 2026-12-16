@@ -1,0 +1,11 @@
+# Flange pose of this arm in BASE, from FK of the controller's active tool TCP
+# and the active tool frame read back from the controller (not from YAML).
+---
+bool success
+int32 api2_status
+float64[6] current_joint_degrees
+float64[3] flange_position_m
+float64[4] flange_quaternion_wxyz
+string active_tool
+float64[3] active_tool_xyz_m
+string message

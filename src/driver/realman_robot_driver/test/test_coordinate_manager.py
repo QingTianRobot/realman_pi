@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from realman_robot_driver.coordinate_manager import CoordinateManager
+from realman_robot_driver.coordinate_manager import CoordinateManager, LiveReferenceResolver
+from realman_robot_driver.motion_types import ReferenceType
 
 
 def profile_data() -> dict:
@@ -96,6 +97,7 @@ class FakeAdapter:
         self.calls: list[tuple[object, ...]] = []
         self.raise_from: str | None = None
         self.on_call = None
+        self.switch_on_set: bool = False  # mimic SDK: set_tool_frame switches active frame
 
     def _record(self, *call: object) -> None:
         self.calls.append(call)
@@ -121,6 +123,8 @@ class FakeAdapter:
             payload_kg=frame.payload_kg,
             center_of_mass_m=frame.center_of_mass_m,
         )
+        if self.switch_on_set:
+            self.tool = (0, self.tool_frames[frame.controller_name])
         return 0
 
     def set_work_frame(self, frame: object) -> int:
@@ -637,9 +641,49 @@ def test_select_refuses_busy_arm(profile_path: Path, fake_adapter: FakeAdapter):
     assert result.matched is False
     assert result.status != 0
     assert "busy" in result.message
+    # A refusal leaves motion permission unchanged (initial state is False here).
     assert manager.motion_allowed("l") is False
     assert result.expected_tool == "tcpgrip"
     assert result.current_tool is None
+    assert not any(call[0] == "change_tool_frame" for call in fake_adapter.calls)
+
+
+def test_select_tool_unknown_name_is_refused_and_motion_stays_allowed(
+    atomic_owner: AtomicOwner, profile_path: Path, fake_adapter: FakeAdapter
+):
+    """An unknown tool name must be a refusal, leaving motion permission unchanged."""
+    manager = CoordinateManager.from_yaml(
+        profile_path,
+        acquire_arm=atomic_owner.acquire,
+        release_arm=atomic_owner.release,
+    )
+    # Bring the arm to a known-good state so motion is allowed.
+    manager.apply(fake_adapter, "l")
+    assert manager.motion_allowed("l") is True
+    calls_before = len(fake_adapter.calls)
+
+    result = manager.select_tool(fake_adapter, "l", "no_such_tool")
+
+    assert result.matched is False
+    assert "unknown" in result.message
+    assert manager.motion_allowed("l") is True  # refusal: permission must not change
+    # No adapter calls should have been added by the refused select.
+    assert len(fake_adapter.calls) == calls_before
+
+
+def test_select_tool_busy_arm_is_refused_and_motion_stays_allowed(
+    profile_path: Path, fake_adapter: FakeAdapter
+):
+    """A busy arm must be a refusal, leaving motion permission unchanged."""
+    manager = CoordinateManager.from_yaml(profile_path)
+    # Seed motion_allowed to True by writing it directly (simulate post-startup state).
+    manager._motion_allowed["l"] = True
+
+    result = manager.select_tool(fake_adapter, "l", "tcpgrip")
+
+    assert result.matched is False
+    assert "ownership" in result.message.lower() or "busy" in result.message.lower()
+    assert manager.motion_allowed("l") is True  # refusal: permission must not change
     assert not any(call[0] == "change_tool_frame" for call in fake_adapter.calls)
 
 
@@ -763,3 +807,288 @@ def test_loads_checked_in_coordinate_profile():
 
 def _assert_arm_remains_owned(owner: AtomicOwner) -> None:
     assert owner.acquire("l") is False
+
+
+def _reload_setup(tmp_path: Path):
+    path = tmp_path / "coordinates.yaml"
+    path.write_text(yaml.safe_dump(profile_data()), encoding="ascii")
+    owner = AtomicOwner()
+    manager = CoordinateManager.from_yaml(path, acquire_arm=owner.acquire, release_arm=owner.release)
+    adapter = FakeAdapter()
+    assert manager.apply(adapter, "l").matched
+    return path, owner, manager, adapter
+
+
+def _rewrite(path: Path, **changes: object) -> None:
+    data = profile_data()
+    tool = data["robots"]["l"]["tools"]["tcpgrip"]
+    for key, value in changes.items():
+        if key == "xyz_m":
+            tool["pose"]["xyz_m"] = value
+        else:
+            tool[key] = value
+    path.write_text(yaml.safe_dump(data), encoding="ascii")
+
+
+def test_reload_tool_writes_selects_and_reads_back_new_offset(tmp_path: Path):
+    path, owner, manager, adapter = _reload_setup(tmp_path)
+    _rewrite(path, xyz_m=[0.0, 0.0, 0.2])
+    adapter.calls.clear()
+
+    result = manager.reload_tool(adapter, "l", "tcpgrip", path)
+
+    assert result.status == 0 and result.matched
+    assert manager.profiles["l"].tools["tcpgrip"].xyz_m == (0.0, 0.0, 0.2)
+    assert adapter.tool_frames["tcpgrip"].xyz_m == (0.0, 0.0, 0.2)
+    assert [call[0] for call in adapter.calls][:2] == ["set_tool_frame", "change_tool_frame"]
+    assert manager.profiles["l"].tools["camera"].xyz_m == (0.0, 0.0, 0.2)
+    assert owner.owned == set() and owner.released[-1] == "l"
+    assert manager.motion_allowed("l")
+
+
+def test_reload_of_unselected_tool_does_not_change_selection(tmp_path: Path):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    adapter.calls.clear()
+
+    result = manager.reload_tool(adapter, "l", "camera", path)
+
+    assert result.status == 0 and result.matched
+    call_names = [call[0] for call in adapter.calls]
+    assert call_names[:2] == ["set_tool_frame", "change_tool_frame"]
+    assert ("change_tool_frame", "tcpgrip") in adapter.calls
+    assert adapter.tool[1].controller_name == "tcpgrip"
+    assert manager.motion_allowed("l")
+
+
+@pytest.mark.parametrize(
+    "mutate, expected",
+    [
+        (lambda path: path.write_text("robots: [", encoding="ascii"), "reload"),
+        (lambda path: _rewrite(path, controller_name="tcpnew"), "controller_name"),
+    ],
+)
+def test_reload_refusals_keep_profile_and_motion(tmp_path: Path, mutate, expected):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    mutate(path)
+    adapter.calls.clear()
+
+    result = manager.reload_tool(adapter, "l", "tcpgrip", path)
+
+    assert result.status == -1 and expected in result.message
+    assert adapter.calls == []
+    assert manager.profiles["l"].tools["tcpgrip"].xyz_m == (0.0, 0.0, 0.1)
+    assert manager.motion_allowed("l")
+
+
+def test_reload_unknown_tool_is_refused(tmp_path: Path):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    result = manager.reload_tool(adapter, "l", "missing", path)
+    assert result.status == -1 and "unknown configured tool frame" in result.message
+    assert manager.motion_allowed("l")
+
+
+def test_reload_is_refused_while_arm_is_owned(tmp_path: Path):
+    path, owner, manager, adapter = _reload_setup(tmp_path)
+    _rewrite(path, xyz_m=[0.0, 0.0, 0.2])
+    owner.owned.add("l")
+    adapter.calls.clear()
+
+    result = manager.reload_tool(adapter, "l", "tcpgrip", path)
+
+    assert result.status == -1 and "busy" in result.message
+    assert adapter.calls == []
+    assert manager.motion_allowed("l")
+    assert owner.owned == {"l"}
+
+
+def test_reload_sdk_write_failure_blocks_motion_and_keeps_profile(tmp_path: Path):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    _rewrite(path, xyz_m=[0.0, 0.0, 0.2])
+    adapter.raise_from = "set_tool_frame"
+
+    result = manager.reload_tool(adapter, "l", "tcpgrip", path)
+
+    assert result.status != 0 and not result.matched
+    assert manager.profiles["l"].tools["tcpgrip"].xyz_m == (0.0, 0.0, 0.1)
+    assert not manager.motion_allowed("l")
+
+
+def test_run_coordinate_operation_reload_tool_reports_success(tmp_path: Path):
+    from realman_robot_driver.coordinate_services import CoordinateOperation, run_coordinate_operation
+
+    path, owner, manager, adapter = _reload_setup(tmp_path)
+    _rewrite(path, xyz_m=[0.0, 0.0, 0.2])
+
+    result = run_coordinate_operation(
+        manager, adapter, owner, "l", CoordinateOperation.RELOAD_TOOL, "tcpgrip", config_path=path
+    )
+
+    assert result.success and result.active_name == "tcpgrip"
+
+
+def test_reload_unselected_tool_with_switch_on_set_still_restores_selection(tmp_path: Path):
+    """SDK behaviour: set_tool_frame switches the active frame; reload must re-select."""
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    adapter.switch_on_set = True  # mimic SDK: set_tool_frame makes written frame current
+    adapter.calls.clear()
+
+    result = manager.reload_tool(adapter, "l", "camera", path)
+
+    assert result.status == 0 and result.matched
+    assert adapter.tool[1].controller_name == "tcpgrip"
+    assert manager.motion_allowed("l")
+    assert ("change_tool_frame", "tcpgrip") in adapter.calls
+
+
+def test_reload_change_tool_frame_failure_blocks_motion_and_profile_has_new_xyz(tmp_path: Path):
+    """After set succeeds the profile holds the new values even when change_tool_frame fails."""
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    _rewrite(path, xyz_m=[0.0, 0.0, 0.2])
+    adapter.raise_from = "change_tool_frame"
+
+    result = manager.reload_tool(adapter, "l", "tcpgrip", path)
+
+    assert result.status != 0
+    assert not manager.motion_allowed("l")
+    assert manager.profiles["l"].tools["tcpgrip"].xyz_m == (0.0, 0.0, 0.2)
+
+
+def _write_with_pen(path: Path, change=None) -> None:
+    data = profile_data()
+    data["robots"]["l"]["tools"]["pen"] = {
+        "controller_name": "pen",
+        "ros_frame_id": "l/tool/pen",
+        "pose": {"xyz_m": [0.0, 0.0, 0.3], "quaternion_wxyz": [1.0, 0.0, 0.0, 0.0]},
+        "payload_kg": 0.5,
+        "center_of_mass_m": [0.0, 0.0, 0.02],
+    }
+    if change is not None:
+        change(data)
+    path.write_text(yaml.safe_dump(data), encoding="ascii")
+
+
+def test_reload_adds_a_new_tool_without_changing_selection(tmp_path: Path):
+    path, owner, manager, adapter = _reload_setup(tmp_path)
+    _write_with_pen(path)
+    adapter.calls.clear()
+
+    result = manager.reload_tool(adapter, "l", "pen", path)
+
+    assert result.status == 0 and result.matched
+    assert manager.profiles["l"].tools["pen"].xyz_m == (0.0, 0.0, 0.3)
+    assert adapter.tool_frames["pen"].xyz_m == (0.0, 0.0, 0.3)
+    assert [call[0] for call in adapter.calls][:2] == ["set_tool_frame", "change_tool_frame"]
+    assert ("change_tool_frame", "tcpgrip") in adapter.calls
+    assert adapter.tool[1].controller_name == "tcpgrip"
+    assert owner.owned == set() and manager.motion_allowed("l")
+
+    selected = manager.select_tool(adapter, "l", "pen")
+    assert selected.matched and adapter.tool[1].controller_name == "pen"
+
+
+def test_reload_new_tool_ignores_a_changed_default_tool(tmp_path: Path):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    _write_with_pen(path, lambda data: data["robots"]["l"].update(default_tool="pen"))
+
+    result = manager.reload_tool(adapter, "l", "pen", path)
+
+    assert result.status == 0 and "pen" in manager.profiles["l"].tools
+    assert manager.profiles["l"].tool_default == "tcpgrip"
+    assert adapter.tool[1].controller_name == "tcpgrip"
+
+
+@pytest.mark.parametrize(
+    "change, expected",
+    [
+        (lambda data: data["robots"]["l"]["tools"]["camera"].update(ros_frame_id="l/tool/cam2"), "identity changed"),
+        (lambda data: data["robots"]["l"]["tools"].pop("camera"), "removed"),
+    ],
+)
+def test_reload_new_tool_refused_when_a_loaded_tool_changed(tmp_path: Path, change, expected):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    _write_with_pen(path, change)
+    adapter.calls.clear()
+
+    result = manager.reload_tool(adapter, "l", "pen", path)
+
+    assert result.status == -1 and expected in result.message and "restart the driver" in result.message
+    assert adapter.calls == []
+    assert "pen" not in manager.profiles["l"].tools
+    assert manager.motion_allowed("l")
+
+
+def test_reload_new_tool_controller_write_failure_keeps_profile(tmp_path: Path):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    _write_with_pen(path)
+    adapter.raise_from = "set_tool_frame"
+
+    result = manager.reload_tool(adapter, "l", "pen", path)
+
+    assert result.status != 0 and not result.matched
+    assert "pen" not in manager.profiles["l"].tools
+    assert not manager.motion_allowed("l")
+
+
+# ---------------------------------------------------------------------------
+# LiveReferenceResolver
+# ---------------------------------------------------------------------------
+
+
+def _make_resolver(tmp_path: Path) -> tuple[CoordinateManager, LiveReferenceResolver]:
+    path = tmp_path / "coordinates.yaml"
+    path.write_text(yaml.safe_dump(profile_data()), encoding="ascii")
+    manager = CoordinateManager.from_yaml(path)
+    resolver = LiveReferenceResolver(manager, "l")
+    return manager, resolver
+
+
+def test_live_resolver_accepts_base(tmp_path: Path):
+    _, resolver = _make_resolver(tmp_path)
+    assert resolver.is_configured(ReferenceType.BASE, "base")
+
+
+def test_live_resolver_rejects_unknown_base(tmp_path: Path):
+    _, resolver = _make_resolver(tmp_path)
+    assert not resolver.is_configured(ReferenceType.BASE, "other")
+
+
+def test_live_resolver_accepts_configured_work(tmp_path: Path):
+    _, resolver = _make_resolver(tmp_path)
+    # profile_data sets default_work = "cell" with controller_name "cell"
+    assert resolver.is_configured(ReferenceType.WORK, "cell")
+
+
+def test_live_resolver_rejects_unknown_work(tmp_path: Path):
+    _, resolver = _make_resolver(tmp_path)
+    assert not resolver.is_configured(ReferenceType.WORK, "unknown_work")
+
+
+def test_live_resolver_accepts_configured_tool(tmp_path: Path):
+    _, resolver = _make_resolver(tmp_path)
+    assert resolver.is_configured(ReferenceType.TOOL, "tcpgrip")
+
+
+def test_live_resolver_rejects_unknown_tool(tmp_path: Path):
+    _, resolver = _make_resolver(tmp_path)
+    assert not resolver.is_configured(ReferenceType.TOOL, "pen")
+
+
+def test_live_resolver_accepts_tool_after_reload(tmp_path: Path):
+    path, _owner, manager, adapter = _reload_setup(tmp_path)
+    resolver = LiveReferenceResolver(manager, "l")
+
+    # pen is not configured yet
+    assert not resolver.is_configured(ReferenceType.TOOL, "pen")
+
+    # add pen to the config file and reload
+    _write_with_pen(path)
+    result = manager.reload_tool(adapter, "l", "pen", path)
+    assert result.status == 0 and result.matched
+
+    # now the live resolver sees pen
+    assert resolver.is_configured(ReferenceType.TOOL, "pen")
+
+
+def test_live_resolver_returns_false_for_unknown_reference_type(tmp_path: Path):
+    _, resolver = _make_resolver(tmp_path)
+    assert not resolver.is_configured(99, "base")  # type: ignore[arg-type]

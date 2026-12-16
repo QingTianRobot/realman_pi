@@ -144,3 +144,33 @@ def test_instance_cache_rejects_non_binary_wrong_size_and_unbounded_masks():
         store.set_instances(oid, {"i": {"status": "ok", "mask": np.full((4, 4), 255, np.uint8)}}, {})
     with pytest.raises(ValueError, match="cache limit"):
         store.set_instances(oid, {"i": {"status": "ok", "mask": np.ones((4, 4), np.uint8)}}, {}, max_bytes=4)
+
+
+def test_rigid_accepts_and_refuses_exactly_like_the_isclose_form():
+    from pose6d_perception.geometry import rigid
+
+    def reference(matrix):
+        rotation = matrix[:3, :3]
+        return bool(np.allclose(matrix[3], [0, 0, 0, 1], atol=1e-6)
+                    and np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-5)
+                    and np.isclose(np.linalg.det(rotation), 1, atol=1e-5))
+
+    rng = np.random.default_rng(3)
+    for index in range(2000):
+        T = np.eye(4)
+        q, r = np.linalg.qr(rng.normal(size=(3, 3)))
+        T[:3, :3] = q * np.sign(np.diag(r)) * np.sign(np.linalg.det(q * np.sign(np.diag(r))))   # a rotation
+        T[:3, 3] = rng.normal(size=3)
+        kind = index % 4
+        if kind == 1:
+            T[:3, :3] += rng.normal(scale=10 ** rng.uniform(-7, -4), size=(3, 3))   # around the 1e-5 limit
+        elif kind == 2:
+            T[3, :] += rng.normal(scale=10 ** rng.uniform(-7, -5), size=4)        # around the 1e-6 limit
+        elif kind == 3:
+            T[:3, :3] *= -1                                                       # a reflection
+        try:
+            rigid(T)
+            accepted = True
+        except ValueError:
+            accepted = False
+        assert accepted == reference(T), index

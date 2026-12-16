@@ -6,6 +6,7 @@ import numpy as np
 
 from .arm_clearance import ArmScene
 from .frames import to_pose
+from .ik import MemoIkPort
 from .motion_plan import MotionPlanner
 from .nudge import plan_nudge as _plan_nudge_path
 from .observation import ObservationStore
@@ -131,7 +132,7 @@ def _other_instances(obs, instance_id, shape):
     return others
 
 
-def _screen_table_instance(item, obs, table, settings, ik_port, model, planner=None):
+def _screen_table_instance(item, obs, table, settings, ik_port, model, planner=None, sweep_cache=None):
     """Return (candidates, rejection rows, stats) for one reliable WAPR pose against the enabled table.
 
     The posed mesh is rendered first: an instance with something lying on it is rejected OBJECT_COVERED before
@@ -173,7 +174,7 @@ def _screen_table_instance(item, obs, table, settings, ik_port, model, planner=N
         self_mask=self_pixels(depth, rendered, mask, clutter, K=obs["K"], support_plane=plane, others=others),
         bin_config=settings.profile.get("bin"),
         support_plane=plane if clutter["support_clearance_m"] > 0 else None, motion_planner=planner,
-        min_width=settings.grasp_tables.get("min_width_m", 0.0))
+        min_width=settings.grasp_tables.get("min_width_m", 0.0), sweep_cache=sweep_cache)
     stats["covered"] = covered
     stats["support_plane"] = plane
     top = object_top_z(samples, base_camera @ camera_object)
@@ -188,8 +189,10 @@ def _screen_table_instance(item, obs, table, settings, ik_port, model, planner=N
 
 
 def _screen_all(classified, obs, model, table, table_problem, settings, ik_port, planner,
-                avoid_positions_m, avoid_radius_m, trace, check_cancel):
-    """Screen every reliable pose with one settings object; (eligible, unavailable, rows)."""
+                avoid_positions_m, avoid_radius_m, trace, check_cancel, memo=None):
+    """Screen every reliable pose with one settings object; (eligible, unavailable, rows).
+
+    ``memo`` (a dict kept for one capture across screening profiles) holds each instance's sweep measurements."""
     eligible, unavailable, rows = [], [], []
     for item in classified:
         row = {"instance_id": item.get("instance_id"), "status": item.get("status"),
@@ -216,8 +219,9 @@ def _screen_all(classified, obs, model, table, table_problem, settings, ik_port,
                 check_cancel()
                 if table is not None:
                     try:
+                        sweep_cache = None if memo is None else memo.setdefault(str(item.get("instance_id")), {})
                         candidates, rejected, stats = _screen_table_instance(item, obs, table, settings, ik_port, model,
-                                                                           planner)
+                                                                           planner, sweep_cache)
                         trace.setdefault("table", {})[str(item.get("instance_id"))] = stats
                         best = select_table_candidate(candidates)
                     except (Canceled, TimeoutError):
@@ -371,13 +375,17 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
         if problem:
             return DetectionOutcome("tool_mismatch", problem, observation_id=oid, instance_count=len(usable))
         obs = store.get(oid)
+        # One capture, so one answer per IK question: a later profile (and the planner) re-asks the same ones.
+        ik_port = MemoIkPort(ik_port)
         planner = _motion_planner(frame, settings, ik_port, obs)
+        memo = {}
         trace["motion_plan_checked"] = planner is not None
         trace["screening"] = []
         for name in names:
             profiled = with_profile(settings, configured["profiles"][name])
             eligible, unavailable, rows = _screen_all(classified, obs, model, table, table_problem, profiled, ik_port,
-                                                      planner, avoid_positions_m, avoid_radius_m, trace, check_cancel)
+                                                      planner, avoid_positions_m, avoid_radius_m, trace, check_cancel,
+                                                      memo)
             trace["screening"].append({"profile": name, "eligible": len(eligible)})
             if eligible or unavailable:
                 break

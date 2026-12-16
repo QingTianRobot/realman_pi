@@ -16,6 +16,7 @@ A candidate that fails any step is rejected with a reason and screening moves on
   capture --MoveJ--> transit (above poses[0]) --MoveJ--> poses[0] --MoveL--> poses[1] --MoveL--> ... --MoveJ--> transit --MoveJ--> capture.
 """
 
+import copy
 import math
 
 import numpy as np
@@ -40,6 +41,7 @@ class MotionPlanner:
         self.tool_length_m = float(self.T_flange_tcp[2, 3])
         self.start = [float(v) for v in start_joint_degrees]
         self.minimum, self.maximum = ([float(v) for v in limits] for limits in joint_limits_degrees)
+        self._plans = {}                        # plan() answers for this capture (a later profile re-asks them)
 
     def _solve(self, T_base_tcp, seed):
         T_camera_tcp = np.linalg.inv(self.T_base_camera) @ T_base_tcp
@@ -56,7 +58,19 @@ class MotionPlanner:
         return False
 
     def plan(self, T_camera_prepare_tcp, T_camera_grasp_tcp, prepare_joint_degrees):
-        """(plan, None, {}) or (None, reason, details)."""
+        """(plan, None, {}) or (None, reason, details). The same question asked again (a second screening profile
+        re-checks the same grasp) is answered from memory, as a copy, unless it depended on an unchecked IK
+        answer."""
+        key = (rigid(T_camera_prepare_tcp).tobytes(), rigid(T_camera_grasp_tcp).tobytes(),
+               tuple(float(v) for v in prepare_joint_degrees))
+        if key in self._plans:
+            return copy.deepcopy(self._plans[key])
+        answer = self._plan(T_camera_prepare_tcp, T_camera_grasp_tcp, prepare_joint_degrees)
+        if answer[1] != "GRASP_CHECK_UNAVAILABLE":
+            self._plans[key] = copy.deepcopy(answer)
+        return answer
+
+    def _plan(self, T_camera_prepare_tcp, T_camera_grasp_tcp, prepare_joint_degrees):
         config = self.config
         prepare = rigid(self.T_base_camera @ rigid(T_camera_prepare_tcp))
         grasp = rigid(self.T_base_camera @ rigid(T_camera_grasp_tcp))

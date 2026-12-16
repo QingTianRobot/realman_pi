@@ -88,7 +88,7 @@ struct MoveJStub final : MotionStub {
 struct MoveLStub final : MotionStub {
   using MotionStub::MotionStub;
   static bt_core::PortsList providedPorts() {
-    return stringPorts({"arm_id", "dry_run", "pose", "offset_z_m", "velocity_percent", "timeout_sec",
+    return stringPorts({"arm_id", "dry_run", "pose", "offset_z_m", "offset_tool_z_m", "velocity_percent", "timeout_sec",
                         "current_limits_ma", "current_sustain_sec"});
   }
 };

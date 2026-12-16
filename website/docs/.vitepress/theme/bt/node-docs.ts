@@ -259,7 +259,7 @@ export const nodeDocs: Record<string, NodeDoc> = {
   },
   MoveL: {
     category: "action",
-    summary: "单臂直线运动：向 /<arm_id>/execute_motion 发送 MOVEL goal，TCP 沿直线到 pose（x,y,z,qw,qx,qy,qz，与 DetectPose6dTarget 的输出同格式）。参考系为工作系 reference_name（默认 cell，各臂都是单位变换，即基座系）；offset_z_m 把目标沿基座 z 平移（放回物体时抬高几毫米）。等待、超时、取消、halt 交接与 MoveJ 完全相同。",
+    summary: "单臂直线运动：向 /<arm_id>/execute_motion 发送 MOVEL goal，TCP 沿直线到 pose（x,y,z,qw,qx,qy,qz，与 DetectPose6dTarget 的输出同格式）。参考系为工作系 reference_name（默认 cell，各臂都是单位变换，即基座系）；offset_z_m 把目标沿基座 z 平移（放回物体时抬高几毫米）；offset_tool_z_m 把目标沿位姿自身的工具 z 轴平移，负值沿接近方向退回（例如 -0.03 停在抓取位前 30 mm，仍在同一条接近直线上）。等待、超时、取消、halt 交接与 MoveJ 完全相同。",
     success: "Action 成功；完成后保持 SUCCESS，直到被 halt()",
     failure: "位姿或其他端口无效（四元数须为单位长度）、goal 被拒绝、执行失败或超时",
     running: "goal 执行中",

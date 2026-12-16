@@ -35,6 +35,9 @@ bt_core::PortsList MoveLNode::providedPorts() {
       bt_core::InputPort<std::string>("reference_name", "cell",
                                       "Work frame the pose is in; cell is the identity frame on every arm"),
       bt_core::InputPort<double>("offset_z_m", "0", "Added to the pose's z before the move, metres (e.g. 0.003 to set an object down)"),
+      bt_core::InputPort<double>("offset_tool_z_m", "0",
+                                 "Moves the target along its own tool z axis, metres; negative = back along the "
+                                 "approach (e.g. -0.03 stops 30 mm before a grasp pose, on the same straight line)"),
       bt_core::InputPort<int>("velocity_percent", "10", "MoveL velocity ratio [1, 100]"),
       bt_core::InputPort<std::string>("current_limits_ma", "",
                                       "Six joint-current limits in mA (absolute); empty = no current guard"),
@@ -60,6 +63,14 @@ bool MoveLNode::readGoal(Action::Goal* goal) {
   if (reference.empty()) throw std::invalid_argument("reference_name must not be empty");
   const double offset_z = getInput<double>("offset_z_m").value_or(0.0);
   if (!std::isfinite(offset_z) || std::abs(offset_z) > 0.2) throw std::invalid_argument("offset_z_m must be within 0.2 m");
+  const double offset_tool = getInput<double>("offset_tool_z_m").value_or(0.0);
+  if (!std::isfinite(offset_tool) || std::abs(offset_tool) > 0.2) {
+    throw std::invalid_argument("offset_tool_z_m must be within 0.2 m");
+  }
+  // Tool z axis = third column of R(q), q = (w, x, y, z) already normalised by parsePose.
+  const double qw = pose[3], qx = pose[4], qy = pose[5], qz = pose[6];
+  const std::array<double, 3> tool_z{2.0 * (qx * qz + qw * qy), 2.0 * (qy * qz - qw * qx),
+                                     1.0 - 2.0 * (qx * qx + qy * qy)};
   const int velocity = getInput<int>("velocity_percent").value_or(10);
   timeout_sec_ = getInput<double>("timeout_sec").value_or(30.0);
   if (velocity < 1 || velocity > 100) throw std::invalid_argument("velocity_percent must be in [1, 100]");
@@ -70,7 +81,8 @@ bool MoveLNode::readGoal(Action::Goal* goal) {
   goal->command = Action::Goal::MOVEL;
   goal->reference_type = Action::Goal::WORK;
   goal->reference_name = reference;
-  goal->pose_position_m = {pose[0], pose[1], pose[2] + offset_z};
+  goal->pose_position_m = {pose[0] + offset_tool * tool_z[0], pose[1] + offset_tool * tool_z[1],
+                           pose[2] + offset_tool * tool_z[2] + offset_z};
   goal->pose_quaternion_wxyz = {pose[3], pose[4], pose[5], pose[6]};
   goal->velocity_percent = static_cast<uint32_t>(velocity);
   goal->blend_radius_percent = 0;

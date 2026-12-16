@@ -2,6 +2,7 @@
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
+#include <array>
 #include <cassert>
 #include <atomic>
 #include <chrono>
@@ -104,7 +105,7 @@ int main(int argc, char** argv) {
   // Invalid ports fail before any goal or event.
   for (const auto& [port, value] : std::vector<std::pair<std::string, std::string>>{
            {"arm_id", "x"}, {"pose", ""}, {"pose", "1,2,3"}, {"velocity_percent", "0"},
-           {"velocity_percent", "101"}, {"timeout_sec", "0"}, {"reference_name", ""}, {"offset_z_m", "0.5"},
+           {"velocity_percent", "101"}, {"timeout_sec", "0"}, {"reference_name", ""}, {"offset_z_m", "0.5"}, {"offset_tool_z_m", "-0.3"},
            {"current_limits_ma", "1,2,3"}, {"current_sustain_sec", "-1"}, {"goal_response_timeout_sec", "0"}}) {
     realman_bt::RuntimeDiagnostics diagnostics;
     auto bad = config(ros_node.get(), &diagnostics, false);
@@ -224,6 +225,38 @@ int main(int argc, char** argv) {
     assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::SUCCESS);
     std::lock_guard<std::mutex> lock(state.mutex);
     assert(std::abs(state.goals.back().pose_position_m[2] - (-0.1464 + 0.003)) < 1e-9);
+  }
+
+  // offset_tool_z_m moves the target along the pose's own tool z axis (the approach line), by its length.
+  {
+    realman_bt::RuntimeDiagnostics diagnostics;
+    auto plain = config(ros_node.get(), &diagnostics, false);
+    realman_bt::MoveLNode reference("reference_move_l", plain);
+    assert(tickUntilDone(reference, std::chrono::seconds(5)) == bt_core::NodeStatus::SUCCESS);
+    std::array<double, 3> at{};
+    {
+      std::lock_guard<std::mutex> lock(state.mutex);
+      for (size_t i = 0; i < 3; ++i) at[i] = state.goals.back().pose_position_m[i];
+    }
+    auto backed = config(ros_node.get(), &diagnostics, false);
+    backed.port_values["offset_tool_z_m"] = "-0.03";
+    realman_bt::MoveLNode node("approach_move_l", backed);
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::SUCCESS);
+    std::lock_guard<std::mutex> lock(state.mutex);
+    const auto& goal = state.goals.back();
+    const double qw = goal.pose_quaternion_wxyz[0], qx = goal.pose_quaternion_wxyz[1];
+    const double qy = goal.pose_quaternion_wxyz[2], qz = goal.pose_quaternion_wxyz[3];
+    const std::array<double, 3> tool_z{2.0 * (qx * qz + qw * qy), 2.0 * (qy * qz - qw * qx),
+                                       1.0 - 2.0 * (qx * qx + qy * qy)};
+    double moved = 0.0;
+    for (size_t i = 0; i < 3; ++i) {
+      const double delta = goal.pose_position_m[i] - at[i];
+      assert(std::abs(delta - -0.03 * tool_z[i]) < 1e-9);
+      moved += delta * delta;
+    }
+    assert(std::abs(std::sqrt(moved) - 0.03) < 1e-9);
+    assert(tool_z[2] < 0.0);   // the test grasp points down, so backing off raises the target
+    assert(goal.pose_position_m[2] > at[2]);
   }
 
   // Joint-current guard: a joint held above its limit stops the motion (goal cancelled) with an overcurrent

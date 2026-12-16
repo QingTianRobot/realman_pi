@@ -95,6 +95,8 @@ class MoveJNode : public bt_core::ActionNode {
 
   bool initialize();
   void startCurrentGuard();
+  void startJointWatch();
+  bool atJointTarget();
   void onJointCurrents(const sensor_msgs::msg::JointState& message);
   bool currentGuardTripped();
   std::string peakCurrentsText();
@@ -133,6 +135,15 @@ class MoveJNode : public bt_core::ActionNode {
   std::optional<std::chrono::steady_clock::time_point> over_since_;
   std::string trip_reason_;
   rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr current_subscription_;
+
+  // Lost goal response: MoveJ watches /<arm>/joint_states (under current_mutex_) to tell whether the arm already
+  // stands at the target.
+  static constexpr double kAtTargetToleranceDeg = 0.2;
+  double goal_response_timeout_sec_{5.0};
+  std::chrono::steady_clock::time_point sent_at_{};
+  std::optional<std::array<double, 6>> joints_deg_;
+  std::chrono::steady_clock::time_point joints_at_{};
+  rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr joint_subscription_;
 };
 
 }  // namespace realman_bt

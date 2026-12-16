@@ -40,7 +40,10 @@ bt_core::PortsList MoveLNode::providedPorts() {
                                       "Six joint-current limits in mA (absolute); empty = no current guard"),
       bt_core::InputPort<double>("current_sustain_sec", "0.2",
                                  "How long a joint must stay above its limit before the motion is stopped"),
-      bt_core::InputPort<double>("timeout_sec", "30", "Action timeout in seconds"));
+      bt_core::InputPort<double>("timeout_sec", "30", "Action timeout in seconds"),
+      bt_core::InputPort<double>("goal_response_timeout_sec", "5",
+                                 "MoveJ only: with the goal neither accepted nor rejected after this long and the arm "
+                                 "already at the target joints, finish SUCCESS (lost goal response)"));
 }
 
 bool MoveLNode::readGoal(Action::Goal* goal) {

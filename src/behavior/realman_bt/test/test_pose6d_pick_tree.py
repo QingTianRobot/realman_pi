@@ -72,7 +72,8 @@ def test_nudge_closes_the_jaws_pushes_slowly_and_stops_the_run_if_a_motion_fails
     assert ok.find("GripperOpenTo").attrib["opening_m"] == "0.001"
     moves = [c for c in ok if c.tag == "MoveL"]
     assert [m.attrib["pose"] for m in moves] == ["{nudge_down_pose}", "{nudge_end_pose}", "{nudge_up_pose}"]
-    assert all(m.attrib["velocity_percent"] == "5" for m in moves)
+    # At the belt slowly; the way back up is free space.
+    assert [m.attrib["velocity_percent"] for m in moves] == ["5", "5", "20"]
     assert any(c.tag == "SetBool" and c.attrib == {"key": "policy_fault", "value": "true"} for c in failed)
     # nudge_failed=true must be set so nothing_to_pick can skip the capture return move.
     assert any(c.tag == "SetBool" and c.attrib == {"key": "nudge_failed", "value": "true"} for c in failed)
@@ -168,7 +169,7 @@ def test_only_an_executed_push_becomes_the_previous_direction():
     assert {"key": "nudge_executed", "value": "false"} in [c.attrib for c in attempt if c.tag == "SetBool"]
 
 
-GUARDED = {"transit", "prepare", "descend", "lift", "set_down", "leave",
+GUARDED = {"transit", "prepare", "descend_fast", "descend", "lift_clear", "lift", "set_down_fast", "set_down", "leave",
            "nudge_transit", "nudge_above", "nudge_down", "nudge_push", "nudge_up", "nudge_transit_back",
            # return moves, guarded since the 2026-12-14 middle-column hit
            "transit_back", "capture_back", "capture_after_search", "nudge_from_capture"}
@@ -179,7 +180,7 @@ def _all_moves():
     return [m for tag in ("MoveJ", "MoveL") for m in root.iter(tag)]
 
 
-AT_THE_BELT = {"descend", "set_down", "nudge_down", "nudge_push"}
+AT_THE_BELT = {"descend_fast", "descend", "set_down_fast", "set_down", "nudge_down", "nudge_push"}
 
 
 def test_moves_near_the_belt_carry_the_shared_current_limit_settings():
@@ -227,3 +228,25 @@ def test_only_the_first_close_caps_the_squeeze_and_both_need_torque():
     # The re-close after the lift squeezes further on a held object (2026-12-14: 8107 -> 8244 on torque).
     assert "max_squeeze_ratio" not in checks["still_held"]
     assert all(attrib.get("require_torque", "true") == "true" for attrib in checks.values())
+
+
+def test_straight_moves_are_fast_except_the_last_30_mm_at_the_object():
+    """2026-12-16: free-space straight moves run at 20 %; the 30 mm next to the object (offset_tool_z_m -0.03,
+    back along the approach line) stays at 5 % going down, coming up and setting down. MoveJ runs at 25 %."""
+    pick = _trees()["MainTree"].find(".//Sequence[@name='pick_and_put_back']")
+    moves = [(m.attrib["name"], m.attrib["pose"], m.attrib.get("offset_tool_z_m"), m.attrib.get("offset_z_m"),
+              m.attrib["velocity_percent"]) for m in pick if m.tag == "MoveL"]
+    assert moves == [
+        ("descend_fast", "{grasp_pose}", "-0.03", None, "20"),
+        ("descend", "{grasp_pose}", None, None, "5"),
+        ("lift_clear", "{grasp_pose}", "-0.03", None, "5"),
+        ("lift", "{prepare_pose}", None, None, "20"),
+        ("set_down_fast", "{grasp_pose}", "-0.03", "0.003", "20"),
+        ("set_down", "{grasp_pose}", None, "0.003", "5"),
+        ("leave", "{prepare_pose}", None, None, "20"),
+    ]
+    # The grasp check closes right after the slow descend, and lift_clear comes straight after the close.
+    names = [c.attrib.get("name") for c in pick]
+    assert names[names.index("descend") + 1] == "close_on_object"
+    assert names[names.index("close_on_object") + 1] == "lift_clear"
+    assert {m.attrib["velocity_percent"] for m in ET.parse(TREE).getroot().iter("MoveJ")} == {"25"}

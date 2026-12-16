@@ -416,3 +416,62 @@ def test_pose6d_post_routes_reject_bad_origin(tmp_path):
 
     with pytest.raises(web.HTTPForbidden):
         asyncio.run(server._pose6d_model_upload(FakeBadOriginRequest(b"", {"object_id": "cube"})))
+
+
+class FakeJsonRequest:
+    scheme = "http"
+    host = "127.0.0.1:8765"
+
+    def __init__(self, body, object_id="cube", item_id="", origin=None):
+        self._body = body
+        self.query = {}
+        self.headers = {"Origin": origin} if origin else {}
+        self.match_info = {"object_id": object_id, "item_id": item_id}
+
+    async def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+def test_pose6d_manual_and_exclusion_routes(tmp_path):
+    server, _ = _pose6d_server_with_models(tmp_path)
+    top = {"p": [.02, 0, 0], "q": [-.02, 0, 0], "approach": [0, 0, -1]}
+    preview = json.loads(asyncio.run(server._pose6d_manual_preview(FakeJsonRequest(top))).body)
+    assert preview["feasible"] is True and len(preview["neighbours"]) == 8
+    response = asyncio.run(server._pose6d_manual_preview(FakeJsonRequest(ValueError("not json"))))
+    assert response.status == 400 and "JSON" in json.loads(response.body)["error"]
+    saved = json.loads(asyncio.run(server._pose6d_manual_add(FakeJsonRequest(top))).body)
+    annotation_id = saved["annotation"]["id"]
+    listing = json.loads(asyncio.run(server._pose6d_manual_list(FakeJsonRequest(None))).body)
+    assert [a["id"] for a in listing["annotations"]] == [annotation_id]
+    req = type("R", (), {"match_info": {"object_id": "cube"}, "query": {"which": "draft", "top": "1"}})()
+    draft_version = json.loads(asyncio.run(server._pose6d_model_table(req)).body)["draft_version"]
+    response = asyncio.run(server._pose6d_exclude(FakeJsonRequest({"grasp_indices": [0], "draft_version": "old"})))
+    assert response.status == 409
+    excluded = json.loads(asyncio.run(server._pose6d_exclude(
+        FakeJsonRequest({"grasp_indices": [0], "draft_version": draft_version}))).body)
+    assert len(excluded["added"]) == 1
+    listed = json.loads(asyncio.run(server._pose6d_excluded_list(FakeJsonRequest(None))).body)
+    assert [x["id"] for x in listed["excluded"]] == excluded["added"]
+    req = type("R", (), {"match_info": {"object_id": "cube"},
+                         "query": {"which": "draft", "top": "50", "include_excluded": "1"}})()
+    table = json.loads(asyncio.run(server._pose6d_model_table(req)).body)
+    assert table["grasps"][0]["stage"] == "manual" and any(g["excluded"] for g in table["grasps"])
+    restored = json.loads(asyncio.run(server._pose6d_restore(
+        FakeJsonRequest(None, item_id=excluded["added"][0]))).body)
+    assert restored["excluded"] == []
+    assert asyncio.run(server._pose6d_manual_delete(FakeJsonRequest(None, item_id=annotation_id))).status == 200
+    assert asyncio.run(server._pose6d_manual_delete(FakeJsonRequest(None, item_id="m-00000000"))).status == 404
+
+
+def test_pose6d_edit_routes_reject_bad_origin(tmp_path):
+    from aiohttp import web
+
+    server, _ = _pose6d_server_with_models(tmp_path)
+    evil = "http://evil.example.com"
+    for handler, body in ((server._pose6d_manual_preview, {}), (server._pose6d_manual_add, {}),
+                          (server._pose6d_manual_delete, None), (server._pose6d_exclude, {}),
+                          (server._pose6d_restore, None)):
+        with pytest.raises(web.HTTPForbidden):
+            asyncio.run(handler(FakeJsonRequest(body, item_id="m-00000000", origin=evil)))

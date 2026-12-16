@@ -1,12 +1,13 @@
 import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
 import yaml
 
 from pose6d_grasp_tables.fixtures import box_obj, hand_built_table
-from pose6d_grasp_tables.table import mesh_sha256, read_json, read_table, write_table
+from pose6d_grasp_tables.table import mesh_sha256, read_json, read_table, write_json, write_table
 from realman_web_control.pose6d_models import ModelError, ModelStore
 
 
@@ -273,8 +274,11 @@ def test_replace_of_an_upload_keeps_files_it_did_not_create(tmp_path):
     s = store(tmp_path)
     s.create("cube", "方块", "mm", box_obj(40, 40, 40).encode(), False)
     (s.root / "cube" / "notes.txt").write_text("keep")
+    (s.root / "cube" / ".draft-old.0123").mkdir()           # left behind by an interrupted rebuild
+    (s.root / "cube" / ".draft.4567").mkdir()
     s.create("cube", "方块", "mm", box_obj(30, 30, 30).encode(), True)
     assert (s.root / "cube" / "notes.txt").read_text() == "keep"
+    assert not list((s.root / "cube").glob(".draft*"))
     assert read_json(s.root / "cube" / "model.json")["source"] == "upload"
 
 
@@ -338,3 +342,241 @@ def test_a_draft_generated_at_another_scale_is_stale_and_cannot_be_enabled(tmp_p
     with pytest.raises(ModelError) as error:
         s.enable("cube")
     assert error.value.status == 409 and "单位" in error.value.message
+
+REPO_YAML = Path(__file__).resolve().parents[4] / "config/ros/pose6d_perception.yaml"
+TOP = {"p": [.02, 0, 0], "q": [-.02, 0, 0], "approach": [0, 0, -1]}
+
+
+def manual_store(tmp_path, script=DONE):
+    raw = yaml.safe_load(REPO_YAML.read_text(encoding="utf-8"))
+    raw["models"] = {}
+    raw["vision"] = {"pose_ws_uri": "ws://127.0.0.1:9"}
+    raw["grasp_tables"].update(n_samples=600, n_dense=4000, max_pairs=200, approach_steps=6)
+    path = tmp_path / "pose6d_perception.yaml"
+    path.write_text(yaml.safe_dump(raw, allow_unicode=True), encoding="utf-8")
+    root = tmp_path / "models"
+    root.mkdir()
+    s = ModelStore(root, path, job_command=stub(script))
+    s.create("cube", "方块", "mm", box_obj(40, 40, 40).encode(), False)
+    return s
+
+
+def auto_draft(s, poses):
+    directory = s.root / "cube"
+    grasps, meta = hand_built_table(poses, widths=[.04] * len(poses), scores=[.9] * len(poses),
+                                    mesh_sha256=mesh_sha256(directory / "mesh.obj"))
+    meta["mesh_scale_to_m"] = .001
+    meta["created_at"] = "2026-12-09T00:00:00+00:00"
+    write_table(directory / "draft", grasps, meta)
+
+
+def test_manual_preview_reports_the_grasp_and_neighbours_without_writing(tmp_path):
+    s = manual_store(tmp_path)
+    payload = s.manual_preview("cube", TOP)
+    assert payload["feasible"] is True and payload["reason_text"] == ""
+    assert abs(payload["primary"]["width_m"] - .04) < 1e-6 and len(payload["neighbours"]) == 8
+    assert np.allclose(np.asarray(payload["primary"]["T_O_G"])[:3, 2], [0, 0, -1])
+    assert not (s.root / "cube" / "manual.json").exists()
+
+
+@pytest.mark.parametrize("body, text", [
+    ({"p": [0, 0], "q": [-.02, 0, 0], "approach": [0, 0, -1]}, "p"),
+    ("not an object", "JSON"),
+    ({**TOP, "approach": [1, 0, 0]}, "平行"),
+])
+def test_manual_preview_rejects_bad_input(tmp_path, body, text):
+    s = manual_store(tmp_path)
+    with pytest.raises(ModelError) as error:
+        s.manual_preview("cube", body)
+    assert error.value.status == 400 and text in error.value.message
+
+
+def test_saving_and_deleting_an_annotation_rebuilds_the_draft(tmp_path):
+    s = manual_store(tmp_path)
+    saved = s.manual_add("cube", TOP)
+    annotation_id = saved["annotation"]["id"]
+    assert annotation_id.startswith("m-") and saved["counts"]["manual"] == 18 and saved["stale"] is False
+    preview = s.table_preview("cube", "draft", 5)
+    assert preview["grasps"][0]["stage"] == "manual" and preview["grasps"][0]["source_id"] == annotation_id
+    assert s.summary("cube")["manual"] == 1 and s.summary("cube")["draft"]["passing"] == 18
+    deleted = s.manual_delete("cube", annotation_id)
+    assert deleted["annotations"] == [] and deleted["counts"]["manual"] == 0
+    assert s.summary("cube")["draft"] is None
+    with pytest.raises(ModelError) as error:
+        s.manual_delete("cube", annotation_id)
+    assert error.value.status == 404
+
+
+def test_an_infeasible_annotation_is_not_saved(tmp_path):
+    s = manual_store(tmp_path)
+    with pytest.raises(ModelError) as error:
+        # beside the cube: the jaws close on empty space (clicks far *across* the cube would still find it)
+        s.manual_add("cube", {"p": [.2, .2, 0], "q": [.1, .2, 0], "approach": [0, 0, -1]})
+    assert error.value.status == 400 and "表面" in error.value.message
+    assert s.manual_list("cube")["annotations"] == []
+
+
+def version(s):
+    return s.table_preview("cube", "draft", 1)["draft_version"]
+
+
+def test_excluding_and_restoring_grasps(tmp_path):
+    s = manual_store(tmp_path)
+    moved = np.eye(4)
+    moved[2, 3] = .01
+    auto_draft(s, [np.eye(4), moved])
+    result = s.exclude("cube", {"grasp_indices": [0, 0], "draft_version": version(s)})
+    assert len(result["added"]) == 1 and result["counts"]["excluded"] == 1
+    preview = s.table_preview("cube", "draft", 10, include_excluded=True)
+    assert [(g["index"], g["excluded"]) for g in preview["grasps"]] == [(1, False), (0, True)]
+    assert len(s.table_preview("cube", "draft", 10)["grasps"]) == 1
+    assert s.exclude("cube", {"grasp_indices": [0], "draft_version": version(s)})["added"] == []   # already excluded
+    restored = s.restore("cube", result["added"][0])
+    assert restored["excluded"] == [] and len(s.table_preview("cube", "draft", 10)["grasps"]) == 2
+    assert s.summary("cube")["excluded"] == 0
+    assert read_json(s.root / "cube" / "excluded.json")["mesh_sha256"] is None     # nothing left to pin
+
+
+def test_exclude_refuses_a_selection_made_on_an_older_draft(tmp_path):
+    s = manual_store(tmp_path)
+    moved = np.eye(4)
+    moved[2, 3] = .01
+    auto_draft(s, [np.eye(4), moved])
+    seen = version(s)
+    assert seen
+    s.manual_add("cube", TOP)                                  # the draft changes: row 0 is now a manual row
+    with pytest.raises(ModelError) as error:
+        s.exclude("cube", {"grasp_indices": [0], "draft_version": seen})
+    assert error.value.status == 409 and "刷新预览" in error.value.message
+    assert s.excluded_list("cube")["excluded"] == []
+    with pytest.raises(ModelError) as error:
+        s.exclude("cube", {"grasp_indices": [0]})
+    assert error.value.status == 400 and "draft_version" in error.value.message
+    assert len(s.exclude("cube", {"grasp_indices": [0], "draft_version": version(s)})["added"]) == 1
+
+
+@pytest.mark.parametrize("body", [{"grasp_indices": []}, {"grasp_indices": [99]}, {"grasp_indices": ["0"]}, None])
+def test_exclude_validates_indices(tmp_path, body):
+    s = manual_store(tmp_path)
+    auto_draft(s, [np.eye(4)])
+    if isinstance(body, dict):
+        body = {**body, "draft_version": version(s)}
+    with pytest.raises(ModelError) as error:
+        s.exclude("cube", body)
+    assert error.value.status == 400
+
+
+def test_exclude_without_a_draft_is_404(tmp_path):
+    s = manual_store(tmp_path)
+    with pytest.raises(ModelError) as error:
+        s.exclude("cube", {"grasp_indices": [0], "draft_version": "x"})
+    assert error.value.status == 404
+
+
+def test_edits_wait_for_a_running_job(tmp_path):
+    s = manual_store(tmp_path, script="import time; time.sleep(2)")
+    s.start_job("cube")
+    try:
+        with pytest.raises(ModelError) as error:
+            s.manual_add("cube", TOP)
+        assert error.value.status == 409
+    finally:
+        s._process.terminate()
+        s._process.wait(timeout=5)
+
+
+def test_deleting_the_last_annotation_drops_the_pinned_mesh(tmp_path):
+    s = manual_store(tmp_path)
+    saved = s.manual_add("cube", TOP)
+    assert read_json(s.root / "cube" / "manual.json")["mesh_sha256"] == mesh_sha256(s.root / "cube" / "mesh.obj")
+    s.manual_delete("cube", saved["annotation"]["id"])
+    assert read_json(s.root / "cube" / "manual.json")["mesh_sha256"] is None
+
+
+def test_edits_from_a_replaced_mesh_are_stale_and_block_enabling(tmp_path):
+    s = manual_store(tmp_path)
+    auto_draft(s, [np.eye(4)])
+    s.exclude("cube", {"grasp_indices": [0], "draft_version": version(s)})
+    assert s.excluded_list("cube")["stale"] is False
+    s.create("cube", "方块", "mm", box_obj(30, 30, 30).encode(), True)       # edit files are kept
+    auto_draft(s, [np.eye(4)])
+    assert s.excluded_list("cube")["stale"] is True
+    with pytest.raises(ModelError) as error:
+        s.enable("cube")
+    assert error.value.status == 409 and "删除旧的人工标注和删除记录" in error.value.message
+    s.restore("cube", s.excluded_list("cube")["excluded"][0]["id"])
+    assert s.excluded_list("cube")["stale"] is False
+    assert s.enable("cube")["enabled"]["passing"] == 1
+
+
+def test_stale_annotations_block_enabling(tmp_path):
+    s = manual_store(tmp_path)
+    s.manual_add("cube", TOP)
+    s.create("cube", "方块", "mm", box_obj(30, 30, 30).encode(), True)
+    auto_draft(s, [np.eye(4)])
+    assert s.manual_list("cube")["stale"] is True
+    with pytest.raises(ModelError) as error:
+        s.enable("cube")
+    assert error.value.status == 409 and "网格已更换" in error.value.message
+    assert not (s.root / "cube" / "enabled").exists()
+
+
+def test_old_exclusion_files_without_a_mesh_are_not_stale(tmp_path):
+    s = manual_store(tmp_path)
+    auto_draft(s, [np.eye(4)])
+    record = {"id": "x-0000abcd", "centre": [0, 0, 5], "axis": [0, 1, 0], "approach": [0, 0, 1], "created_at": "x"}
+    write_json(s.root / "cube" / "excluded.json", {"excluded": [record]})
+    assert s.excluded_list("cube")["stale"] is False
+    s.exclude("cube", {"grasp_indices": [0], "draft_version": version(s)})
+    assert read_json(s.root / "cube" / "excluded.json")["mesh_sha256"] == mesh_sha256(s.root / "cube" / "mesh.obj")
+
+
+def test_manual_add_refuses_when_stale_then_allows_after_delete(tmp_path):
+    """Replace mesh → manual_add refuses 409 → delete old → manual_add works → enable succeeds."""
+    s = manual_store(tmp_path)
+    saved = s.manual_add("cube", TOP)
+    annotation_id = saved["annotation"]["id"]
+    # Replace the mesh — manual.json is now stale
+    s.create("cube", "方块", "mm", box_obj(30, 30, 30).encode(), True)
+    assert s.manual_list("cube")["stale"] is True
+    # manual_add must refuse with 409
+    with pytest.raises(ModelError) as error:
+        s.manual_add("cube", TOP)
+    assert error.value.status == 409 and "网格已更换" in error.value.message and "人工标注" in error.value.message
+    # Remove the old annotation
+    s.manual_delete("cube", annotation_id)
+    assert s.manual_list("cube")["stale"] is False
+    # Now manual_add works and pins the new sha
+    new_sha = mesh_sha256(s.root / "cube" / "mesh.obj")
+    result = s.manual_add("cube", TOP)
+    assert result["stale"] is False
+    assert read_json(s.root / "cube" / "manual.json")["mesh_sha256"] == new_sha
+    # Enable should work once a fresh draft exists
+    auto_draft(s, [np.eye(4)])
+    assert s.enable("cube")["enabled"] is not None
+
+
+def test_exclude_refuses_when_stale_then_allows_after_restore(tmp_path):
+    """Replace mesh → exclude refuses 409 → restore old exclusion → exclude works → enable succeeds."""
+    s = manual_store(tmp_path)
+    auto_draft(s, [np.eye(4)])
+    result = s.exclude("cube", {"grasp_indices": [0], "draft_version": version(s)})
+    exclusion_id = result["added"][0]
+    assert s.excluded_list("cube")["stale"] is False
+    # Replace the mesh — excluded.json is now stale
+    s.create("cube", "方块", "mm", box_obj(30, 30, 30).encode(), True)
+    auto_draft(s, [np.eye(4)])
+    assert s.excluded_list("cube")["stale"] is True
+    # exclude must refuse with 409
+    with pytest.raises(ModelError) as error:
+        s.exclude("cube", {"grasp_indices": [0], "draft_version": version(s)})
+    assert error.value.status == 409 and "网格已更换" in error.value.message and "删除记录" in error.value.message
+    # Restore the old exclusion record
+    s.restore("cube", exclusion_id)
+    assert s.excluded_list("cube")["stale"] is False
+    # Now exclude works and pins the new sha
+    new_sha = mesh_sha256(s.root / "cube" / "mesh.obj")
+    s.exclude("cube", {"grasp_indices": [0], "draft_version": version(s)})
+    assert read_json(s.root / "cube" / "excluded.json")["mesh_sha256"] == new_sha
+    # Enable should work
+    assert s.enable("cube")["enabled"] is not None

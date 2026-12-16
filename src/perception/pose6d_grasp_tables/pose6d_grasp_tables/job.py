@@ -1,7 +1,7 @@
 """Generate one object's draft grasp table: python3 -m pose6d_grasp_tables.job <model_dir> --config <yaml>.
 
-Started by the :8765 web backend. Progress and the result go to <model_dir>/job.json; the table goes to
-<model_dir>/draft/. The enabled table is never touched here.
+Started by the :8765 web backend. Progress and the result go to <model_dir>/job.json; the generated table goes to
+<model_dir>/draft_auto/ and draft/ is rebuilt from it plus the operator's edits (overlay.py). The enabled table is never touched here.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import yaml
 
 from .generator import GeneratorParams, MeshError, generate
 from .gripper_model import GripperModel
+from .overlay import AUTO_DIR, rebuild_draft
 from .posemarker.io import load_obj
 from .table import SCHEMA, mesh_sha256, read_model, write_job, write_table
 
@@ -77,16 +78,23 @@ def run(model_dir, config_file) -> dict:
             "extra_fields": {"entry_depth_m": "object depth behind the grasp centre inside the jaw column (m)"},
             "created_at": _now(),
         }
-        # Write the whole table beside draft/, then swap, so a failure never leaves a half-written draft.
+        # Write the generated table beside draft_auto/, then swap, so a failure never leaves a half-written table;
+        # draft/ is then rebuilt from it plus the operator's annotations and exclusions.
         write_table(staging, grasps, meta)
-        shutil.rmtree(model_dir / "draft", ignore_errors=True)
-        os.replace(staging, model_dir / "draft")
+        shutil.rmtree(model_dir / AUTO_DIR, ignore_errors=True)
+        os.replace(staging, model_dir / AUTO_DIR)
+        try:
+            counts = rebuild_draft(model_dir, config_file)
+        except Exception as error:
+            raise RuntimeError(f"生成成功但重建草稿失败：{error}") from error
     except Exception as error:  # the job must always end in a final state the page can show
         shutil.rmtree(staging, ignore_errors=True)
         return write_job(model_dir, state="failed", message=str(error) or type(error).__name__, finished_at=_now())
-    return write_job(model_dir, state="done", progress=1.0, finished_at=_now(),
-                     message=f"{report['passing']} 个抓取通过，{report['rejected']} 个淘汰样例",
-                     counts=meta["counts"], caveats=report["caveats"])
+    message = f"{report['passing']} 个抓取通过，{report['rejected']} 个淘汰样例"
+    if counts.get("manual"):
+        message += f"，人工 {counts['manual']} 个"
+    return write_job(model_dir, state="done", progress=1.0, finished_at=_now(), message=message,
+                     counts=counts, caveats=report["caveats"])
 
 
 def main(argv=None) -> int:

@@ -203,3 +203,11 @@ def test_table_cache_reports_a_dangling_enabled_link(tmp_path):
     os.symlink("tables/gone", tmp_path / "enabled")
     table, problem = TableCache().get(tmp_path / "enabled", "a" * 64)
     assert table is None and "链接目标不存在" in problem
+
+
+def test_passing_order_puts_manual_rows_first(tmp_path):
+    grasps, meta = hand_built_table([np.eye(4)] * 4, widths=[.02] * 4, scores=[.9, .5, .8, .7],
+                                    closure_ok=[True, True, True, False])
+    grasps["stage"] = np.array(["antipodal", "manual", "antipodal", "manual"], dtype="<U16")
+    write_table(tmp_path / "t", grasps, meta)
+    assert read_table(tmp_path / "t").passing_order().tolist() == [1, 0, 2]

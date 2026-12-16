@@ -50,9 +50,12 @@ class GraspTable:
         return int(len(self.grasps["grasp_id"]))
 
     def passing_order(self) -> np.ndarray:
-        """Indices of closure_ok grasps, highest score first (stable for equal scores)."""
+        """Indices of closure_ok grasps: operator (stage "manual") rows first, then highest score first.
+
+        np.lexsort is stable, so equal keys keep table order."""
         index = np.flatnonzero(self.grasps["closure_ok"])
-        return index[np.argsort(-self.grasps["score"][index], kind="stable")]
+        automatic = self.grasps["stage"][index] != "manual"
+        return index[np.lexsort((-self.grasps["score"][index], automatic))]
 
 
 def write_json(path, value) -> None:

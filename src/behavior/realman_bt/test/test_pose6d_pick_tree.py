@@ -232,17 +232,17 @@ def test_only_the_first_close_caps_the_squeeze_and_both_need_torque():
 
 def test_straight_moves_are_fast_except_the_last_30_mm_at_the_object():
     """2026-12-16: free-space straight moves run at 20 %; the 30 mm next to the object (offset_tool_z_m -0.03,
-    back along the approach line) stays at 5 % going down, coming up and setting down. MoveJ runs at 25 %."""
+    back along the approach line) runs at 10 % (5 % in the first version) going down, coming up and setting down. MoveJ runs at 25 %."""
     pick = _trees()["MainTree"].find(".//Sequence[@name='pick_and_put_back']")
     moves = [(m.attrib["name"], m.attrib["pose"], m.attrib.get("offset_tool_z_m"), m.attrib.get("offset_z_m"),
               m.attrib["velocity_percent"]) for m in pick if m.tag == "MoveL"]
     assert moves == [
         ("descend_fast", "{grasp_pose}", "-0.03", None, "20"),
-        ("descend", "{grasp_pose}", None, None, "5"),
-        ("lift_clear", "{grasp_pose}", "-0.03", None, "5"),
+        ("descend", "{grasp_pose}", None, None, "10"),
+        ("lift_clear", "{grasp_pose}", "-0.03", None, "10"),
         ("lift", "{prepare_pose}", None, None, "20"),
         ("set_down_fast", "{grasp_pose}", "-0.03", "0.003", "20"),
-        ("set_down", "{grasp_pose}", None, "0.003", "5"),
+        ("set_down", "{grasp_pose}", None, "0.003", "10"),
         ("leave", "{prepare_pose}", None, None, "20"),
     ]
     # The grasp check closes right after the slow descend, and lift_clear comes straight after the close.

@@ -94,13 +94,13 @@
                 <Fallback name="pick_or_back_off">
                   <Sequence name="pick_and_put_back">
                     <!-- Speeds (2026-12-16): straight moves run at 20% except the 30 mm next to the object, which
-                         stays at 5% (offset_tool_z_m = -0.03 is 30 mm back along the approach line, so both
+                         stays at 10% (offset_tool_z_m = -0.03 is 30 mm back along the approach line, so both
                          segments stay on the path the detection checked). Free-space MoveJ moves run at 25%. -->
                     <MoveL name="descend_fast" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" offset_tool_z_m="-0.03" velocity_percent="20" timeout_sec="60"/>
-                    <MoveL name="descend" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" velocity_percent="5" timeout_sec="60"/>
+                    <MoveL name="descend" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" velocity_percent="10" timeout_sec="60"/>
                     <GripperCloseCheck name="close_on_object" arm_id="r" dry_run="{dry_run}"
                                        object_width_m="{grasp_width_m}" max_squeeze_ratio="0.75" close_position="{close_position}"/>
-                    <MoveL name="lift_clear" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" offset_tool_z_m="-0.03" velocity_percent="5" timeout_sec="60"/>
+                    <MoveL name="lift_clear" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" offset_tool_z_m="-0.03" velocity_percent="10" timeout_sec="60"/>
                     <MoveL name="lift" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" pose="{prepare_pose}" velocity_percent="20" timeout_sec="60"/>
                     <!-- No max_squeeze_ratio here: the re-close after the lift squeezes further (2026-12-14: 8107 -> 8244
                          and 8287 -> 8347 with the gripper stopping on torque), so the 0.75 cap of close_on_object
@@ -110,7 +110,7 @@
                     <MoveL name="set_down_fast" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" offset_z_m="0.003"
                            offset_tool_z_m="-0.03" velocity_percent="20" timeout_sec="60"/>
                     <MoveL name="set_down" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" offset_z_m="0.003"
-                           velocity_percent="5" timeout_sec="60"/>
+                           velocity_percent="10" timeout_sec="60"/>
                     <GripperOpenTo name="release" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
                     <MoveL name="leave" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" pose="{prepare_pose}" velocity_percent="20" timeout_sec="60"/>
                     <SetBool key="pose6d_pick_ok" value="true"/>

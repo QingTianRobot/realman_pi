@@ -288,13 +288,13 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 | 2 | `SubTree FindTarget` | 识别并检查路径，写出过渡位、准备位、抓取位、`required_opening_m` 和物体原点 `object_position`；跳过 `failed_positions` 中各点 25 mm 内的物体；找不到抓取时按[没有可抓取时的自动策略](#没有可抓取时的自动策略)换视点、推拨，最后以 `belt_empty`、`no_graspable_object` 或 `stopped_on_fault` 结束 |
 | 3 | `GripperOpenTo open_to_width` | 只张开到 `required_opening_m`，不全开（见上文「夹爪的弧形行程」） |
 | 4 | `MoveJ transit`、`MoveJ prepare` | 先过渡位再准备位（25 % 速度） |
-| 5 | `MoveL descend_fast`、`MoveL descend` | 20 % 速度直线下到抓取位前 30 mm（`offset_tool_z_m="-0.03"`），再以 5 % 走完最后 30 mm |
+| 5 | `MoveL descend_fast`、`MoveL descend` | 20 % 速度直线下到抓取位前 30 mm（`offset_tool_z_m="-0.03"`），再以 10 % 走完最后 30 mm |
 | 6 | `GripperCloseCheck close_on_object` | 闭合后读数须落在按这次抓取的物体宽度 `grasp_width_m` 算出的窗口里：软指垫把物体压缩 3–12 mm（`min_squeeze_m`、`max_squeeze_m`）后的指间距，按夹爪驱动的开口换算（原始值 = 8500 − 间距 / 0.0965 × 8450）。14 mm 插头颈约为 7537–8325（2026-12-10 夹好的为 7700–7950；空夹约 8500，夹到角上提前停住约 6700），40 mm 本体约为 5260–6048（2026-12-11 实测 5842）。树里还设了 `max_squeeze_ratio="0.75"`：压缩量上限同时不超过物体宽度的 75%，薄的抓取合得太紧（只捏住了边缘）也算没夹住。9 mm 的底座圆盘窗口因此是 7975–8303（2026-12-12 夹住的为 7979、7996、8244，提起就掉的为 8399、8416）；14 mm 颈部为 7537–8194，40 mm 本体不变。夹爪应答是 `close: position`（走到闭合位才停、没有出现力矩停止，说明两指之间没有东西）时一律判为没夹住（`require_torque`，默认 true）：2026-12-12 第 17 次提起后读数 8450 落在 9 mm 窗口里，实际是空夹 |
-| 7 | `MoveL lift_clear`、`MoveL lift`、`GripperCloseCheck still_held` | 先以 5 % 沿原路抬起 30 mm，再以 20 % 直线抬回准备位，再闭合一次确认没掉（掉了会合到约 8500，应答为 `close: position`，由 `require_torque` 判失败）。这一步不设 `max_squeeze_ratio`，窗口上限回到默认的 12 mm 压缩（14 mm 颈部 8325，9 mm 圆盘到 8500）：提起后再闭合会再压紧一些，2026-12-14 第 22、26 次两次都是力矩停止在 8347、8244，却被 0.75 的上限判成掉了，白白多试一次 |
-| 8 | `MoveL set_down_fast`、`MoveL set_down`、`GripperOpenTo release`、`MoveL leave` | 20 % 下到放回点前 30 mm，5 % 下到抓取位上方 3 mm（`offset_z_m="0.003"`），张开，20 % 直线回准备位 |
+| 7 | `MoveL lift_clear`、`MoveL lift`、`GripperCloseCheck still_held` | 先以 10 % 沿原路抬起 30 mm，再以 20 % 直线抬回准备位，再闭合一次确认没掉（掉了会合到约 8500，应答为 `close: position`，由 `require_torque` 判失败）。这一步不设 `max_squeeze_ratio`，窗口上限回到默认的 12 mm 压缩（14 mm 颈部 8325，9 mm 圆盘到 8500）：提起后再闭合会再压紧一些，2026-12-14 第 22、26 次两次都是力矩停止在 8347、8244，却被 0.75 的上限判成掉了，白白多试一次 |
+| 8 | `MoveL set_down_fast`、`MoveL set_down`、`GripperOpenTo release`、`MoveL leave` | 20 % 下到放回点前 30 mm，10 % 下到抓取位上方 3 mm（`offset_z_m="0.003"`），张开，20 % 直线回准备位 |
 | 9 | `MoveJ transit_back`、`MoveJ capture_back`、`CheckBool` | 经过渡位回采集位；`pose6d_pick_ok` 决定整棵树成功或失败 |
 
-速度（2026-12-16）：离物体 30 mm 以外的直线运动用 20 %，贴近物体的 30 mm（下降、夹住后抬起、放回）保持 5 %，所有关节运动用 25 %。之前直线运动全程 5 %、关节运动 10 %，一次顺利的抓取约 58 s，其中四段直线运动约 37 s。`offset_tool_z_m` 把目标沿该位姿自身的工具 z 轴平移，负值即沿接近方向退回；准备位就是抓取位沿工具 z 轴退回 `prepare_distance_m`、姿态相同（当天 22 次成功识别，偏离该轴不超过 1e-8 m），所以快慢两段都在识别检查过的同一条直线上。`back_off_up`（失败后退回）仍是 5 %。
+速度（2026-12-16）：离物体 30 mm 以外的直线运动用 20 %，贴近物体的 30 mm（下降、夹住后抬起、放回）用 10 %，所有关节运动用 25 %。第一版（第 60–62 次实跑，3/3 成功，每次 33.5–36.8 s）这 30 mm 还是 5 %，带面电流峰值远低于限值（J3 最高 2603 / 4500 mA），因此同日提到 10 %。之前直线运动全程 5 %、关节运动 10 %，一次顺利的抓取约 58 s，其中四段直线运动约 37 s。`offset_tool_z_m` 把目标沿该位姿自身的工具 z 轴平移，负值即沿接近方向退回；准备位就是抓取位沿工具 z 轴退回 `prepare_distance_m`、姿态相同（当天 22 次成功识别，偏离该轴不超过 1e-8 m），所以快慢两段都在识别检查过的同一条直线上。`back_off_up`（失败后退回）仍是 5 %。
 
 步骤 5–8 任一步失败时，`Fallback` 执行 `back_off`：张开到 `required_opening_m`，直线回准备位，再用 `RememberAvoidPosition` 把这个物体的位置追加到 `failed_positions`，然后照常经过渡位回采集位，`CheckBool` 让这次尝试失败。直线回到准备位是安全的，因为下降走的就是这条线。回准备位的 `back_off_up` 被拒绝时每 5 s 重试一次，最多 12 次（约 1 分钟）：控制器碰撞急停后驱动会断线再重连，重连之前的运动都会被拒。
 

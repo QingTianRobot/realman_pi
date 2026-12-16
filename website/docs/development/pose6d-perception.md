@@ -88,7 +88,7 @@ git update-index --skip-worktree config/ros/camera_extrinsics.yaml
 
 ### 夹爪工具坐标系 `tcpgrip`
 
-所有抓取任务默认使用 `tcpgrip`：**法兰（睿尔曼"末端位姿"所指的末端法兰中心）沿 +Z 平移，姿态与法兰相同**（`quaternion_wxyz: [1, 0, 0, 0]`）。`l` 臂为 0.212 m，即夹爪指垫中心：14 mm 安装偏移加上 AG2F90-C URDF 中指垫中心的 198 mm（指垫 168–228 mm，指尖在法兰 +0.242 m）。`r` 自 2026-12-10 起为 0.231 m：实测法兰面到指尖约 260 mm（开口 24 mm），比 URDF 加安装偏移（约 241 mm）长 19 mm，所以指垫中心也后移 19 mm（`l` 还没实测，仍按 URDF）；`m` 仍是 0.25 m，这个值已经超过指尖。pose6d 把 TCP 当作指垫中心，2026-12-09 第一次真机抓取时 `l` 还是 0.25 m，夹爪在插头上方约 38 mm 处合拢，抓空。它是 `l` / `m` / `r` 三条臂在 `config/ros/realman_coordinates.yaml` 中的 `default_tool`，驱动启动时把它写入并切换到控制器（对应睿尔曼 `rm_set_manual_tool_frame(rm_frame_t)` / `rm_change_tool_frame`；控制器坐标系名最多 9 个可用字符）。负载与质心是夹爪本身的物理量，不随 TCP 改变。
+所有抓取任务默认使用 `tcpgrip`：**法兰（睿尔曼"末端位姿"所指的末端法兰中心）沿 +Z 平移，姿态与法兰相同**（`quaternion_wxyz: [1, 0, 0, 0]`），原点是夹爪指垫中心。2026-12-16 夹爪机构改造后三条臂都是 0.200 m：`r` 由 12-15 的工具标定和实抓调到 0.200（0.210 时下探不够，再减 10 mm），`l`、`m` 换成同款夹爪后跟随 `r`（此前 `l` 为 URDF 指垫中心加安装偏移的 0.212 m，`m` 为 0.25 m；`r` 在 12-10 曾按尺量指尖约 260 mm 设为 0.231 m）。指尖在 TCP 外 `motion_plan.gripper.tip_beyond_tcp_m`（30 mm，AG2F90-C 60 mm 指垫的一半），所以每条臂法兰到指尖的长度 = 它的 TCP z + 30 mm，随工具标定自动变化，见[碰撞检查](#行为树抓取-pose6d-pick-xml)和推拨高度。pose6d 把 TCP 当作指垫中心，2026-12-09 第一次真机抓取时 `l` 还是 0.25 m，夹爪在插头上方约 38 mm 处合拢，抓空。它是 `l` / `m` / `r` 三条臂在 `config/ros/realman_coordinates.yaml` 中的 `default_tool`，驱动启动时把它写入并切换到控制器（对应睿尔曼 `rm_set_manual_tool_frame(rm_frame_t)` / `rm_change_tool_frame`；控制器坐标系名最多 9 个可用字符）。负载与质心是夹爪本身的物理量，不随 TCP 改变。
 
 改动影响：`tcpgrip` 由 0.12 m 改为 0.25 m 后，所有以工具坐标系表达的运动都以新 TCP 为准——Pika 速度遥操作的旋转中心外移 13 cm、`get_current_pose` / 录制导出的末端位姿与此前数据相差 13 cm、BT 中的笛卡尔目标需按新 TCP 理解。
 
@@ -272,7 +272,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 | 法兰面到指尖 | 约 241 mm | 约 260 mm |
 | 指尖到带面 | 约 51 mm | 约 24 mm |
 
-27 mm 的差里 19 mm 是夹爪比模型长，因此 `r` 的 `tcpgrip` 改为 0.231 m，`motion_plan.gripper.length_m` 改为 0.261 m（三条臂共用，对 `l` 偏保守）。剩下约 8 mm 是手眼标定或深度的高度误差，在尺子读数的精度附近，由 `support_clearance_m` 覆盖：先是 15 mm，修正指长后降到 10 mm（留约 2 mm 余量）。在 SJD 一堆 15 个插头的识别记录上离线重放（2026-12-10，`python3 -m pose6d_perception.replay`）：15 mm 和 12 mm 时只有 1 个插头有可用抓取，10 mm 时有 3 个；把 `maximum_down_angle_deg` 从 40° 放宽到 60° 或 70° 不增加任何插头，多出来的斜抓都被带面检查拒掉。`l` 还没量过，量之前不要改它的 TCP。
+27 mm 的差里 19 mm 是夹爪比模型长，因此 `r` 的 `tcpgrip` 改为 0.231 m，`motion_plan.gripper.length_m` 改为 0.261 m（三条臂共用，对 `l` 偏保守；2026-12-16 起改为由各臂 TCP z + `tip_beyond_tcp_m` 推出，见上文 `tcpgrip`）。剩下约 8 mm 是手眼标定或深度的高度误差，在尺子读数的精度附近，由 `support_clearance_m` 覆盖：先是 15 mm，修正指长后降到 10 mm（留约 2 mm 余量）。在 SJD 一堆 15 个插头的识别记录上离线重放（2026-12-10，`python3 -m pose6d_perception.replay`）：15 mm 和 12 mm 时只有 1 个插头有可用抓取，10 mm 时有 3 个；把 `maximum_down_angle_deg` 从 40° 放宽到 60° 或 70° 不增加任何插头，多出来的斜抓都被带面检查拒掉。`l` 还没量过，量之前不要改它的 TCP。
 
 ## 行为树抓取 pose6d_pick.xml
 
@@ -352,7 +352,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 **落点检查**：在起点处，闭合夹爪的落地范围为 指垫宽（`GripperModel.pad_width_m`，23 mm）× 闭合厚度（25 mm）。以下任一情况跳过这个方向（不计入 `max_plans`）：其他检测实例的任一点落在该范围外扩 `start_margin_m` 之内；或任一深度点（近于 `grasp_collision.self_view_max_depth_m` 的像素除外）落在该范围内，且高出带面 `tip_clearance_m` 到 `tip_clearance_m + above_m` 之间（即指尖从上方下降到推拨高度经过的柱体）——没被分割出来的物体也会挡住。在 5 个 SJD 乱堆识别记录（r、l，2026-12-11）上，每个场景仍有 6–13 个方向通过。
 
-**带面平面**：用整帧（去掉所有实例掩码及其邻域、近于 `self_view_max_depth_m` 的像素）拟合一个平面；与竖直方向夹角超过 5° 时不推拨（在离目标约 10 cm 处 5° 约等于 9 mm，与实测高度误差相当；r 的一个记录为 5.2°，该场景不推拨）；对每个目标还要用与管线相同的 `supports()` 检查这个平面确实在目标下方（目标掩码中位高度在平面上方 −10–80 mm），否则换下一个目标。指尖高度取闭合夹爪在推拨起点和终点覆盖范围内带面的最高点。
+**带面平面**：用整帧（去掉所有实例掩码及其邻域、近于 `self_view_max_depth_m` 的像素）拟合一个平面；与竖直方向夹角超过 5° 时不推拨（在离目标约 10 cm 处 5° 约等于 9 mm，与实测高度误差相当；r 的一个记录为 5.2°，该场景不推拨）；对每个目标还要用与管线相同的 `supports()` 检查这个平面确实在目标下方（目标掩码中位高度在平面上方 −10–80 mm），否则换下一个目标。指尖高度取闭合夹爪在推拨起点和终点覆盖范围内带面的最高点，再加 `tip_clearance_m`（15 mm）；TCP 比指尖高 `motion_plan.gripper.tip_beyond_tcp_m`（30 mm）。2026-12-16 之前这个差值取固定的 `gripper.length_m` 0.261 减 TCP z：`r` 的 TCP 从 0.231 调到 0.200 后差值变成 61 mm，推拨整体高了 31 mm，SJD 第 51 次实抓的推拨从料堆上方空推过去。
 
 相关配置键均在 `config/ros/pose6d_perception.yaml` 的 `nudge:` 节：`start_margin_m`、`max_reach_m`、`push_m`、`above_m`、`tip_clearance_m`、`cluster_radius_m`、`margin_m`、`directions`、`min_turn_deg`、`probe_m`、`max_plans`。
 

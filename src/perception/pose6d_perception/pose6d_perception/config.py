@@ -284,8 +284,10 @@ def _profile_settings(root: Path, raw: dict, profile: dict, models: dict, limits
 
     calibration, problem, T_flange_color = _calibration(profile, read_yaml(root / "ros/camera_extrinsics.yaml"))
     T_flange_tcp = from_pose(tool_pose["xyz_m"], tool_pose["quaternion_wxyz"])
-    tip_below_tcp_m = float(raw["motion_plan"]["gripper"]["length_m"]) - float(T_flange_tcp[2, 3]) \
-        if raw.get("motion_plan") else 0.0
+    # The tool TCP is the pad centre; the fingertips are gripper.tip_beyond_tcp_m further out on every arm, so the
+    # flange-to-fingertip length follows the calibrated tool (2026-12-16: a fixed length_m 0.261 left the r nudge
+    # 31 mm high after r's tcpgrip moved from 0.231 to 0.200 m, and the push passed over the pile).
+    tip_below_tcp_m = float(raw["motion_plan"]["gripper"]["tip_beyond_tcp_m"]) if raw.get("motion_plan") else 0.0
     return Settings(raw=raw, profile=profile, calibration=calibration, calibration_problem=problem,
                     T_flange_color=T_flange_color, models=models, default_object_id=raw["default_object_id"],
                     tool_name=tool_name, T_flange_tcp=T_flange_tcp,
@@ -293,13 +295,13 @@ def _profile_settings(root: Path, raw: dict, profile: dict, models: dict, limits
                     gripper=validate_gripper_config(raw.get("gripper")),
                     joint_limits_degrees=(limits[0].tolist(), limits[1].tolist()),
                     grasp_tables=validate_grasp_tables_config(raw.get("grasp_tables")),
-                    motion_plan=_motion_plan(root, raw.get("motion_plan"), profile["arm"]),
+                    motion_plan=_motion_plan(root, raw.get("motion_plan"), profile["arm"], tool_name),
                     screening_profiles=validate_screening_profiles(raw.get("screening_profiles")),
                     nudge=validate_nudge_config(raw.get("nudge"), raw.get("gripper")),
                     tip_below_tcp_m=tip_below_tcp_m)
 
 
-def _motion_plan(root: Path, section, arm: str):
+def _motion_plan(root: Path, section, arm: str, tool_name: str):
     if section is None:
         return None
     value = validate_motion_plan_config(section)
@@ -307,6 +309,15 @@ def _motion_plan(root: Path, section, arm: str):
     if arm not in (layout.get("robots") or {}):
         raise ValueError(f"motion_plan.layout_file {value['layout_file']} has no arm {arm}")
     value["layout"] = layout
+    # Flange to fingertips per arm = that arm's grasp tool TCP z + tip_beyond_tcp_m.
+    robots = read_yaml(root / "ros/realman_coordinates.yaml")["robots"]
+    lengths = {}
+    for name in layout["robots"]:
+        tool = (robots.get(name) or {}).get("tools", {}).get(tool_name)
+        if tool is None:
+            raise ValueError(f"arm {name} in {value['layout_file']} has no tool {tool_name} in realman_coordinates.yaml")
+        lengths[name] = float(tool["pose"]["xyz_m"][2]) + value["gripper"]["tip_beyond_tcp_m"]
+    value["gripper"]["length_by_arm_m"] = lengths
     return value
 
 

@@ -59,8 +59,8 @@ def test_repo_config_has_the_documented_sections():
         assert key in settings, key
     assert settings["grasp_target"]["tool_name"] == "tcpgrip"
     robots = read_yaml(REPO_CONFIG / "ros/realman_coordinates.yaml")["robots"]
-    # l at the URDF pad centre (flange +0.212 m), r at the measured one (+0.231 m, 2026-12-10); m still 0.25 m.
-    tcp_length = {"l": 0.212, "m": 0.25, "r": 0.231}
+    # Pad centre at flange +0.200 m on every arm since the reworked gripper (2026-12-16).
+    tcp_length = {"l": 0.2, "m": 0.2, "r": 0.2}
     for arm, robot in robots.items():
         assert robot["default_tool"] == "tcpgrip", arm
         assert robot["tools"]["tcpgrip"]["pose"]["xyz_m"] == [0.0, 0.0, tcp_length[arm]], arm
@@ -74,14 +74,33 @@ def test_loads_models_profile_and_tool(tmp_path):
     assert settings.models["eu_plug"]["model_sha256"] == digest
     assert settings.models["eu_plug"]["annotation"]["grasps"][0]["grasp_id"] == "top"
     assert settings.tool_name == "tcpgrip"
-    assert np.allclose(settings.T_flange_tcp[:3, 3], [0, 0, .231])   # r tcpgrip (measured 2026-12-10)
+    assert np.allclose(settings.T_flange_tcp[:3, 3], [0, 0, .2])   # r tcpgrip (2026-12-16)
     assert settings.models["eu_plug"]["vertices_obj"].shape == (8, 3)
     assert settings.gripper["closing_axis"] == "y"
     assert np.asarray(settings.profile["workspace_m"]).shape == (2, 3)
     minimum, maximum = settings.joint_limits_degrees
     assert len(minimum) == len(maximum) == 6 and all(a < b for a, b in zip(minimum, maximum))
     tcp_z = settings.T_flange_tcp[2][3]
-    assert settings.nudge["enabled"] is True and abs(settings.tip_below_tcp_m - (0.261 - tcp_z)) < 1e-9
+    assert settings.nudge["enabled"] is True and settings.tip_below_tcp_m == pytest.approx(0.03)
+    # Flange to fingertips follows each arm's tool: TCP z + tip_beyond_tcp_m.
+    assert settings.motion_plan["gripper"]["length_by_arm_m"] == pytest.approx({"l": .23, "m": .23, "r": tcp_z + .03})
+
+
+def test_gripper_length_follows_a_recalibrated_tool(tmp_path):
+    root, models, _ = config_tree(tmp_path)
+    path = root / "ros/realman_coordinates.yaml"
+    coordinates = read_yaml(path)
+    coordinates["robots"]["r"]["tools"]["tcpgrip"]["pose"]["xyz_m"] = [0.0, 0.0, 0.215]
+    path.write_text(yaml.safe_dump(coordinates))
+    settings = load_settings(root, model_root=models)
+    assert settings.motion_plan["gripper"]["length_by_arm_m"]["r"] == pytest.approx(.245)
+    assert settings.tip_below_tcp_m == pytest.approx(.03)
+
+
+def test_a_fixed_gripper_length_is_refused_at_load(tmp_path):
+    root, models, _ = config_tree(tmp_path, mutate=lambda s: s["motion_plan"]["gripper"].update(length_m=0.261))
+    with pytest.raises(ValueError, match="tip_beyond_tcp_m"):
+        load_settings(root, model_root=models)
 
 
 def test_nudge_with_jaws_closing_along_x_is_refused_at_load(tmp_path):

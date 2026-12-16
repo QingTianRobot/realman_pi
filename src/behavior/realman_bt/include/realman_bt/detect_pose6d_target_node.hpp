@@ -6,6 +6,7 @@
 #include <future>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "bt_core/leaf_node.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -19,16 +20,29 @@ std::string formatPose(const std::array<double, 3>& position, const std::array<d
 // "a,b,c,d,e,f" in degrees, the format MoveJ's joint_degrees port parses.
 std::string formatJoints(const std::array<double, 6>& joints);
 
+// "x,y,z;x,y,z" (metres, base frame) -> flat x,y,z list for DetectGraspTarget.avoid_positions_m. Empty -> empty.
+// Throws std::invalid_argument on anything else (a triple without 3 finite numbers).
+std::vector<double> parseAvoidPositions(const std::string& text);
+
 // Runs one 6D pose detection through /pose6d_perception/detect_grasp_target and writes the
 // selected gripper grasp target to the blackboard. Nothing moves.
 //
-// SUCCESS: reason=ok; all pose/joint outputs are written.
+// SUCCESS: reason=ok; all pose/joint outputs are written. The intended motion is MoveJ transit_joint_degrees,
+//   MoveJ prepare_joint_degrees, MoveL grasp_pose: pose6d checked that path against the other arms.
+// FAILURE with reason motion_unchecked: the server returned a target without that check (motion_plan off)
+//   and require_motion_check is true (default); no outputs are written.
 // FAILURE with reason no_object / no_candidate: the scene has nothing to pick (normal end of a loop).
+//   When plan_nudge=true and a checked nudge plan is returned, the nudge_* output ports are written.
 // FAILURE otherwise: server missing/timeout, vision, calibration, tool or IK problems; the reason and
-//   message also go to policy_failure_reason.
-// Outputs are cleared at the start of every run, so a failure never leaves an old target behind.
+//   message also go to policy_failure_reason. The fault output port is set true (never cleared).
+// Outputs are cleared at the start of every run (fault is never cleared).
 // Halt cancels the goal and does not wait for its result.
-// dry_run=true validates the ports, sends nothing and succeeds with empty outputs.
+// dry_run=true validates the ports, sends nothing and succeeds (objects_seen=true, nudge_available=false).
+// avoid_positions ("x,y,z;..." in base) makes pose6d skip objects near those points; object_position is the selected
+// object's origin in base, which RememberAvoidPosition appends to that list after a failed grasp.
+// screening_profiles: comma list of profiles (from pose6d_perception.yaml) tried in order; empty = configured order.
+// last_nudge_direction_: the direction of the last plan the tree executed (nudge_executed=true at the next start,
+// or every returned plan when nudge_executed is not remapped); sent as previous_nudge_direction in each goal.
 class DetectPose6dTargetNode final : public bt_core::ActionNode {
  public:
   using bt_core::ActionNode::ActionNode;
@@ -51,14 +65,23 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
   bt_core::NodeStatus fail(const std::string& reason);
   void writeOutputs(const std::string& prepare_pose, const std::string& prepare_joints,
                     const std::string& grasp_pose, const std::string& grasp_joints,
-                    const std::string& grasp_width);
+                    const std::string& grasp_width, const std::string& transit_pose = "",
+                    const std::string& transit_joints = "", const std::string& arm_clearance = "",
+                    const std::string& required_opening = "");
   void cancelGoal();
   void reset();
 
   rclcpp::Node* ros_node_{nullptr};
   Client::SharedPtr client_;
   Action::Goal goal_;
+  bool require_motion_check_{true};
   double timeout_sec_{0.0};  // timeout_sec port value of the current run
+  // Direction of the last nudge plan the tree executed; sent as previous_nudge_direction in every goal so
+  // the server picks a different direction.
+  std::vector<double> last_nudge_direction_;
+  // Direction of the plan the last run returned; becomes last_nudge_direction_ at the next start only if the
+  // tree reports it executed that plan (nudge_executed).
+  std::vector<double> pending_nudge_direction_;
   bool started_{false};
   bool sent_{false};
   std::shared_future<GoalHandle::SharedPtr> goal_future_;
@@ -81,6 +104,16 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
     std::atomic<bool> cancel_sent{false};
   };
   std::shared_ptr<AbandonedGoalState> cancel_state_{std::make_shared<AbandonedGoalState>()};
+};
+
+// Appends position ("x,y,z") to the "x,y,z;x,y,z" list on the blackboard key behind the list port, so the next
+// DetectPose6dTarget (avoid_positions="{same key}") skips that object. A missing key counts as an empty list.
+// An empty position (dry run: detection wrote none) changes nothing and succeeds; a malformed one fails.
+class RememberAvoidPositionNode final : public bt_core::ActionNode {
+ public:
+  using bt_core::ActionNode::ActionNode;
+  static bt_core::PortsList providedPorts();
+  bt_core::NodeStatus tick() override;
 };
 
 }  // namespace realman_bt

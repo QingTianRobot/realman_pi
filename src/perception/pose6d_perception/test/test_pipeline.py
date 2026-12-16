@@ -69,9 +69,11 @@ class FakeVision:
              "pose_camera_object": object_pose.tolist()}]
         self.fail = fail
         self.deadlines = []
+        self.segment_calls = 0
 
     def detect_and_segment(self, observation_id, rgb, deadline=None):
         self.deadlines.append(deadline)
+        self.segment_calls += 1
         if self.fail == "segment":
             raise VisionError("yolo down")
         return {f"{observation_id}:0": item for item in self.instances.values()}
@@ -96,7 +98,7 @@ def test_ok_returns_base_poses_and_joints():
     # Object surface at camera z 0.5 = base z 0.5; the outward normal points up towards the camera.
     assert np.isclose(outcome.prepare_position_m[2], .5 + .04)   # prepare_distance_m above the surface
     assert np.isclose(outcome.grasp_position_m[2], .5 - .015)    # grasp_depth_m below the surface
-    assert np.isclose(outcome.object_width_m, .02)
+    assert np.isclose(outcome.object_width_m, .02) and np.isclose(outcome.required_opening_m, .03)
     # Jaws close along TCP Y, which must lie along object Y (camera Y = base -Y): the narrow side.
     w, x, y, z = outcome.grasp_quaternion_wxyz
     tcp_y = np.array([2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x)])
@@ -202,27 +204,46 @@ def test_object_wider_than_gripper_is_no_candidate_with_reason():
     assert outcome.reason == "no_candidate" and "最大开口" in outcome.message
 
 
-from pose6d_grasp_tables.fixtures import hand_built_table
+from pose6d_grasp_tables.fixtures import box_obj, hand_built_table
 from pose6d_grasp_tables.table import write_table
+from pose6d_perception.pipeline import select_across_instances
+from pose6d_perception.scene_fixtures import K as SCENE_K, SHAPE, object_box, pose, render
+
+OBJECT_POSE = pose((0, 0, .5))
 
 
-def table_settings(tmp_path, annotation=ANNOTATION, mesh_sha256="p" * 64, grasp_enabled=True):
-    pose = np.eye(4)
-    pose[2, 3] = .01                       # approach along object +z = base down; entry on the z = 0 face
-    grasps, meta = hand_built_table([pose], widths=[.02], scores=[.9], entry_depths=[.01], mesh_sha256=mesh_sha256)
+def table_settings(tmp_path, annotation=ANNOTATION, mesh_sha256="p" * 64, grasp_enabled=True,
+                   poses=None, scores=(.9,), offsets=None):
+    poses = poses or [np.eye(4)]
+    for grasp in poses:
+        grasp[2, 3] = grasp[2, 3] or .01   # approach along object +z = base down; entry on the z = 0 face
+    grasps, meta = hand_built_table(poses, widths=[.02] * len(poses), scores=list(scores),
+                                    entry_depths=[.01] * len(poses), mesh_sha256=mesh_sha256, pad_offsets=offsets)
     write_table(tmp_path / "enabled", grasps, meta)
+    mesh = tmp_path / "plug.obj"
+    mesh.write_text(box_obj(.06, .02, .03, center=(0, 0, .015)))       # VERTICES as a closed mesh
     value = settings(annotation)
-    value.models["plug"].update(table_dir=tmp_path / "enabled", grasp_enabled=grasp_enabled)
+    value.models["plug"].update(table_dir=tmp_path / "enabled", grasp_enabled=grasp_enabled, mesh_path=mesh)
     return value
+
+
+def scene_frame(*extra, floor=.6):
+    """A 200 x 200 scene (1 mm per pixel at 0.5 m) with the plug at OBJECT_POSE and its SAM mask."""
+    depth, labels = render([object_box(OBJECT_POSE, (.06, .02, .03)), *extra], floor_m=floor)
+    value = {"rgb": np.zeros((*SHAPE, 3), np.uint8), "depth_m": depth, "K": SCENE_K.copy(), "timestamp_ns": 1,
+             "camera_frame": "cam", "T_base_camera": BASE_CAMERA.copy(), "calibration_detail": "available",
+             "joint_positions_rad": (0.0,) * 6}
+    return value, FakeVision(instances={"o:0": {"status": "ok", "mask": (labels == 0).astype(np.uint8)}})
 
 
 def test_enabled_table_is_used_before_contact_discs(tmp_path):
     trace = {}
-    outcome = detect(frame(), "plug", table_settings(tmp_path), FakeVision(), ik(), trace=trace)
+    frame_, vision = scene_frame()
+    outcome = detect(frame_, "plug", table_settings(tmp_path), vision, ik(), trace=trace)
     assert outcome.reason == "ok" and outcome.grasp_id == "t0"
     stats = next(iter(trace["table"].values()))
     assert stats["grasps_total"] == 1 and stats["checked"][0]["status"] == "candidate"
-    assert np.isclose(outcome.object_width_m, .02)
+    assert np.isclose(outcome.object_width_m, .02) and np.isclose(outcome.required_opening_m, .03)
 
 
 def test_table_for_another_mesh_falls_back_to_discs(tmp_path):
@@ -243,9 +264,74 @@ def test_grasp_disabled_blocks_the_table_too(tmp_path):
 
 
 def test_table_without_a_reachable_grasp_explains_the_filters(tmp_path):
-    outcome = detect(frame(), "plug", table_settings(tmp_path, annotation=None), FakeVision(),
+    frame_, vision = scene_frame()
+    outcome = detect(frame_, "plug", table_settings(tmp_path, annotation=None), vision,
                      ik((False, 1, [], "no solution")))
     assert outcome.reason == "no_candidate" and "抓取表" in outcome.message and "IK 无解" in outcome.message
+
+
+def test_profiles_are_tried_in_order_on_one_observation(tmp_path, monkeypatch):
+    import pose6d_perception.pipeline as pl
+
+    s = table_settings(tmp_path)
+    s.screening_profiles = {"order": ["strict", "relaxed"], "profiles": {
+        "strict": {}, "relaxed": {"grasp_collision": {"minimum_cluster_pixels": 15}}}}
+    seen = []
+    real = pl._screen_table_instance
+
+    def spy(item, obs, table, settings, ik_port, model, planner=None):
+        seen.append(settings.raw["grasp_collision"]["minimum_cluster_pixels"])
+        if settings.raw["grasp_collision"]["minimum_cluster_pixels"] < 15:
+            return [], [{"grasp_id": "*", "reason": "GRASP_PATH_COLLISION"}], {}
+        return real(item, obs, table, settings, ik_port, model, planner)
+
+    monkeypatch.setattr(pl, "_screen_table_instance", spy)
+    frame_, vision = scene_frame()
+    trace = {}
+    out = detect(frame_, "", s, vision, ik(), trace=trace)
+    assert out.reason == "ok" and out.screening_profile == "relaxed"
+    assert seen[0] == 3 and seen[-1] == 15
+    assert [row["profile"] for row in trace["screening"]] == ["strict", "relaxed"]
+    assert vision.segment_calls == 1          # one capture, one segmentation for both profiles
+
+
+def test_unknown_profile_is_invalid_goal(tmp_path):
+    out = detect(scene_frame()[0], "", table_settings(tmp_path), FakeVision(), ik(), screening_profiles=["nope"])
+    assert out.reason == "invalid_goal" and "nope" in out.message
+
+
+def test_no_candidate_with_plan_nudge_returns_the_plan(tmp_path, monkeypatch):
+    import pose6d_perception.pipeline as pl
+
+    plan = {"reason": "densest_cluster", "instance_id": "0", "target_m": [0.1, 0.0, -0.1],
+            "direction": [0.0, 1.0, 0.0], "quaternion_wxyz": [0, 1, 0, 0], "transit_joint_degrees": [1] * 6,
+            "above_joint_degrees": [2] * 6, "down_position_m": [0.1, -0.03, -0.075],
+            "end_position_m": [0.1, 0.03, -0.075], "up_position_m": [0.1, 0.03, 0.075]}
+    calls = []
+    monkeypatch.setattr(pl, "_plan_nudge_path", lambda *a, **k: calls.append(a) or plan)
+    s = table_settings(tmp_path, annotation=None)
+    s.nudge = {"enabled": True}
+    frame_, vision = scene_frame()
+    blocked = frame_
+    out = detect(blocked, "", s, vision, ik((False, 1, [], "no solution")), plan_nudge=True,
+                 previous_nudge_direction=[1.0, 0.0, 0.0])
+    assert out.reason == "no_candidate" and out.nudge_available
+    assert out.nudge_reason == "densest_cluster" and out.nudge_up_position_m == [0.1, 0.03, 0.075]
+    assert list(calls[0][6]) == [1.0, 0.0, 0.0]   # previous direction reaches the planner
+
+
+def test_no_nudge_unless_asked_or_planned(tmp_path, monkeypatch):
+    import pose6d_perception.pipeline as pl
+
+    monkeypatch.setattr(pl, "_plan_nudge_path", lambda *a, **k: None)
+    s = table_settings(tmp_path, annotation=None)
+    s.nudge = {"enabled": True}
+    frame_, vision = scene_frame()
+    blocked = frame_
+    out = detect(blocked, "", s, vision, ik((False, 1, [], "no solution")), plan_nudge=True)
+    assert out.reason == "no_candidate" and not out.nudge_available
+    monkeypatch.setattr(pl, "_plan_nudge_path", lambda *a, **k: pytest.fail("planned without plan_nudge"))
+    assert not detect(blocked, "", s, vision, ik((False, 1, [], "no solution"))).nudge_available
 
 
 def test_nan_contact_width_counts_as_WIDTH_EXCEEDS_GRIPPER(tmp_path):
@@ -298,6 +384,107 @@ def test_table_screening_error_without_annotation_becomes_unavailable(tmp_path, 
     assert outcome.reason == "no_candidate" and "抓取表不可用" in outcome.message
 
 
+BIN = {"pose_base": {"x": 0, "y": 0, "z": .3, "yaw_deg": 0}, "inner_size_m": [.3, .2, .15],
+       "wall_thickness_m": .01, "margin_m": .01}
+
+
+def test_table_screening_error_records_the_problem_per_instance(tmp_path, monkeypatch):
+    """Without a bin the disc fallback stays, and the instance keeps its own table failure."""
+    import pose6d_perception.pipeline as pl
+
+    def raise_error(item, *a, **kw):
+        raise RuntimeError(f"forced screening error {item['instance_id']}")
+
+    monkeypatch.setattr(pl, "_screen_table_instance", raise_error)
+    s = table_settings(tmp_path, annotation=ANNOTATION)
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "ok" and outcome.grasp_id == "top"
+    row = trace["rows"][0]
+    instance_id = str(row["instance_id"])
+    assert trace["table_problems"] == {instance_id: f"RuntimeError: forced screening error {instance_id}"}
+    assert row["table_problem"] == trace["table_problems"][instance_id]
+    assert trace["table_problem"] == f"{instance_id}: RuntimeError: forced screening error {instance_id}"
+    assert row["selection_status"] == "eligible"
+
+
+def test_table_screening_errors_of_two_instances_are_both_kept(tmp_path, monkeypatch):
+    import pose6d_perception.pipeline as pl
+
+    def raise_error(item, *a, **kw):
+        raise RuntimeError(f"forced screening error {item['instance_id']}")
+
+    monkeypatch.setattr(pl, "_screen_table_instance", raise_error)
+    object_pose = np.eye(4)
+    object_pose[:3, 3] = [0, 0, .5]
+    results = [{"instance_id": iid, "status": "ok", "within_group": 12.0, "score": 4.0,
+                "pose_camera_object": object_pose.tolist()} for iid in ("a:0", "a:1")]
+    s = table_settings(tmp_path, annotation=None)
+    s.profile["bin"] = dict(BIN)
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(results=results), ik(), trace=trace)
+    assert outcome.reason == "no_candidate"
+    assert set(trace["table_problems"]) == {"a:0", "a:1"}
+    assert "a:0" in trace["table_problem"] and "a:1" in trace["table_problem"]
+    assert [row["table_problem"] for row in trace["rows"]] == [
+        "RuntimeError: forced screening error a:0", "RuntimeError: forced screening error a:1"]
+
+
+@pytest.mark.parametrize("annotation", [ANNOTATION, None])
+def test_table_screening_error_in_a_bin_does_not_fall_back_to_discs(tmp_path, monkeypatch, annotation):
+    """Contact discs ignore the bin walls, so with a bin configured a table failure leaves no candidate."""
+    import pose6d_perception.pipeline as pl
+
+    def raise_error(*a, **kw):
+        raise RuntimeError("forced screening error")
+
+    monkeypatch.setattr(pl, "_screen_table_instance", raise_error)
+    s = table_settings(tmp_path, annotation=annotation)
+    s.profile["bin"] = dict(BIN)
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "no_candidate"
+    assert "不回退到接触圆盘" in outcome.message and "料箱" in outcome.message
+    assert "forced screening error" in outcome.message
+    assert "candidates" not in trace
+    row = trace["rows"][0]
+    assert row["selection_status"] == "unavailable" and row["selection_reason"] == "GRASP_TABLE_FAILED"
+    assert "forced screening error" in row["table_problem"]
+
+
+@pytest.mark.parametrize("annotation", [ANNOTATION, None])
+def test_unloadable_table_in_a_bin_does_not_fall_back_to_discs(tmp_path, annotation):
+    """A table-enabled object whose table cannot be loaded gets no disc candidate inside a bin."""
+    s = table_settings(tmp_path, annotation=annotation, mesh_sha256="q" * 64)     # table for another mesh
+    s.profile["bin"] = dict(BIN)
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "no_candidate"
+    assert "不回退到接触圆盘" in outcome.message and "网格" in outcome.message
+    assert "candidates" not in trace
+    row = trace["rows"][0]
+    instance_id = str(row["instance_id"])
+    assert row["selection_status"] == "unavailable" and row["selection_reason"] == "GRASP_TABLE_FAILED"
+    assert "网格" in row["table_problem"] and trace["table_problems"] == {instance_id: row["table_problem"]}
+    assert "网格" in trace["table_problem"]
+
+
+def test_unloadable_table_without_a_bin_still_falls_back_to_discs(tmp_path):
+    trace = {}
+    outcome = detect(frame(), "plug", table_settings(tmp_path, mesh_sha256="q" * 64), FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "ok" and outcome.grasp_id == "top"
+    assert "网格" in trace["table_problem"] and "table_problems" not in trace
+
+
+def test_disc_only_object_in_a_bin_keeps_the_disc_path():
+    s = settings(ANNOTATION)
+    s.profile["bin"] = dict(BIN)
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "ok" and outcome.grasp_id == "top"
+    assert trace["table_problem"] is None and "table_problems" not in trace
+
+
 def test_table_scale_mismatch_falls_back_to_discs(tmp_path):
     """An enabled table whose meta.mesh_scale_to_m differs from the model's configured scale is rejected."""
     pose = np.eye(4)
@@ -313,3 +500,133 @@ def test_table_scale_mismatch_falls_back_to_discs(tmp_path):
     # Must fall back to contact disc, not use the table
     assert outcome.reason == "ok" and outcome.grasp_id == "top"
     assert "网格单位" in trace["table_problem"]
+
+
+def test_covered_object_is_rejected_before_any_grasp(tmp_path):
+    bar = object_box(pose((0, 0, .49)), (.01, .06, .01))                # lying across the plug's top face
+    frame_, vision = scene_frame(bar)
+    trace = {}
+    outcome = detect(frame_, "plug", table_settings(tmp_path, annotation=None), vision, ik(), trace=trace)
+    assert outcome.reason == "no_candidate" and "物体被压住" in outcome.message
+    stats = next(iter(trace["table"].values()))
+    assert stats["covered"]["rejected"] and stats["checked"] == []
+
+
+def test_fingertips_on_the_floor_take_the_offset_row(tmp_path):
+    frame_, vision = scene_frame(floor=.53)                             # the plug rests on the floor
+    s = table_settings(tmp_path, annotation=None, poses=[np.eye(4), np.eye(4)], scores=(.9, .84), offsets=[0, .02])
+    outcome = detect(frame_, "plug", s, vision, ik())
+    assert outcome.reason == "ok" and outcome.grasp_id == "t1"
+
+
+def test_fingertips_below_the_fitted_belt_are_a_support_collision(tmp_path):
+    frame_, vision = scene_frame(floor=.53)                             # the plug rests on the belt
+    s = table_settings(tmp_path, annotation=None)                       # offset 0 only: tips 10 mm into it
+    s.raw["grasp_collision"].update(support_clearance_m=.003, observed_tip_length_m=.03)
+    trace = {}
+    outcome = detect(frame_, "plug", s, vision, ik(), trace=trace)
+    assert outcome.reason == "no_candidate" and "带面" in outcome.message
+    stats = next(iter(trace["table"].values()))
+    assert stats["rejected_by"] == {"GRASP_PATH_COLLISION:support": 1}
+    assert stats["checked"] == []                       # rejected before the per-pixel budget
+    assert abs(stats["support_plane"]["offset"] - .53) < .002
+
+
+def test_grasps_into_the_belt_do_not_use_up_the_check_budget(tmp_path):
+    frame_, vision = scene_frame(floor=.53)
+    s = table_settings(tmp_path, annotation=None, poses=[np.eye(4), np.eye(4)], scores=(.9, .84), offsets=[0, .02])
+    s.raw["grasp_collision"].update(support_clearance_m=.003, observed_tip_length_m=.03)
+    s.grasp_tables["table_check_limit"] = 1             # t0 (tips into the belt) ranks first
+    outcome = detect(frame_, "plug", s, vision, ik())
+    assert outcome.reason == "ok" and outcome.grasp_id == "t1"
+
+
+def test_neighbour_in_the_finger_path_explains_the_part(tmp_path):
+    neighbour = object_box(pose((0, .03, .49)), (.06, .02, .04))
+    frame_, vision = scene_frame(neighbour)
+    outcome = detect(frame_, "plug", table_settings(tmp_path, annotation=None), vision, ik())
+    assert outcome.reason == "no_candidate" and "手指" in outcome.message
+
+
+def test_table_without_mesh_path_falls_back_to_discs(tmp_path):
+    s = table_settings(tmp_path)
+    del s.models["plug"]["mesh_path"]
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "ok" and outcome.grasp_id == "top" and "mesh_path" in trace["table_problem"]
+
+
+def test_highest_object_wins_then_travel():
+    low = ({"instance_id": "a"}, {"object_top_z_base_m": .40, "contact_z_base_m": .9, "joint_travel_score_deg": 1.0})
+    high = ({"instance_id": "b"}, {"object_top_z_base_m": .45, "contact_z_base_m": .1, "joint_travel_score_deg": 50.0})
+    disc = ({"instance_id": "c"}, {"contact_z_base_m": .44, "joint_travel_score_deg": 0.0})
+    assert select_across_instances([low, high, disc])[0]["instance_id"] == "b"
+
+
+def motion_settings(value=None, **overrides):
+    from test_arm_clearance import LAYOUT, config as motion_config
+    value = value or settings()
+    value.motion_plan = {**motion_config(**overrides), "layout": LAYOUT}
+    value.profile["arm"] = "l"
+    return value
+
+
+def motion_frame():
+    from test_arm_clearance import R_PARKED
+    value = frame()
+    value["arm_states"] = {"r": {"joint_degrees": R_PARKED, "age_sec": .1}}
+    return value
+
+
+def test_detect_returns_the_checked_transit_pose_and_clearance():
+    outcome = detect(motion_frame(), "plug", motion_settings(), FakeVision(), ik())
+    assert outcome.reason == "ok", outcome.message
+    assert outcome.motion_checked is True and outcome.arm_clearance_m > .02
+    assert np.isclose(outcome.transit_position_m[2], outcome.prepare_position_m[2] + .15)
+    assert outcome.transit_joint_degrees == [1, 2, 3, 4, 5, 6] and "via transit" in outcome.message
+
+
+def test_a_path_too_close_to_another_arm_rejects_the_candidate():
+    outcome = detect(motion_frame(), "plug", motion_settings(minimum_clearance_m=5.0), FakeVision(), ik())
+    assert outcome.reason == "no_candidate"
+    assert "路径上" in outcome.message and "碰到" in outcome.message
+
+
+def test_a_frame_without_arm_states_is_not_checked_and_says_so():
+    outcome = detect(frame(), "plug", motion_settings(), FakeVision(), ik())
+    assert outcome.reason == "ok" and outcome.motion_checked is False
+    assert outcome.transit_joint_degrees == [0.0] * 6 and "NOT checked" in outcome.message
+
+
+def test_table_screening_moves_past_a_grasp_whose_arm_path_collides(tmp_path):
+    trace = {}
+    frame_, vision = scene_frame()
+    frame_["arm_states"] = {}
+    value = motion_settings(table_settings(tmp_path), minimum_clearance_m=5.0)
+    outcome = detect(frame_, "plug", value, vision, ik(), trace=trace)
+    assert outcome.reason == "no_candidate"
+    stats = next(iter(trace["table"].values()))
+    assert any(key.startswith("ARM_PATH_COLLISION:") for key in stats["rejected_by"])
+    assert "碰到" in outcome.message
+
+
+# 2026-12-10 SJD r: two grasps in a row failed on the same plug; the pick tree now passes the failed objects'
+# base positions so the next detection picks another one. FakeVision's object sits at base (0, 0, 0.5).
+def test_an_object_near_an_avoid_point_is_skipped():
+    outcome = detect(frame(), "plug", settings(), FakeVision(), ik(), avoid_positions_m=[[0.01, 0.0, 0.5]])
+    assert outcome.reason == "no_candidate"
+    assert "跳过" in outcome.message and "之前抓取失败" in outcome.message
+
+
+def test_an_avoid_point_outside_the_radius_changes_nothing():
+    trace = {}
+    outcome = detect(frame(), "plug", settings(), FakeVision(), ik(), trace=trace,
+                     avoid_positions_m=[[0.03, 0.0, 0.5]], avoid_radius_m=0.025)
+    assert outcome.reason == "ok", outcome.message
+    assert trace["rows"][0]["selection_status"] == "eligible"
+
+
+def test_the_avoid_radius_is_inclusive_and_configurable():
+    near = detect(frame(), "plug", settings(), FakeVision(), ik(), avoid_positions_m=[[0.05, 0.0, 0.5]],
+                  avoid_radius_m=0.05)
+    assert near.reason == "no_candidate"

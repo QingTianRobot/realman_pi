@@ -2,6 +2,7 @@
 
 from collections import deque
 import json
+import math
 import os
 from pathlib import Path
 import threading
@@ -28,7 +29,7 @@ from .debug_bundle import new_run_id, write_bundle
 from .config import default_config_root, load_served_settings
 from .frames import from_pose
 from .ik import DriverIkPort
-from .pipeline import Canceled, DetectionOutcome, detect
+from .pipeline import DEFAULT_AVOID_RADIUS_M, Canceled, DetectionOutcome, detect
 from .vision import VisionClient
 
 ACTION_NAME = "~/detect_grasp_target"
@@ -76,6 +77,14 @@ class Pose6dPerceptionNode(Node):
                                      lambda message, channel=channel: self._coordinates(channel, message), latched,
                                      callback_group=sensors)
             channel.ik_client = self.create_client(SolveIk, f"/{channel.arm}/solve_ik", callback_group=self.service_group)
+        # Every layout arm's joints, for the motion_plan clearance check against the other arms.
+        self.arm_joints = {}               # arm -> (JointState, time.monotonic() at receipt)
+        self.arm_joints_lock = threading.Lock()
+        plan = self.settings.motion_plan
+        for arm in sorted((plan or {}).get("layout", {}).get("robots", {})) if plan and plan["enabled"] else ():
+            self.create_subscription(JointState, f"/{arm}/joint_states",
+                                     lambda message, arm=arm: self._arm_joints(arm, message),
+                                     qos_profile_sensor_data, callback_group=sensors)
         self._goal_channel = None         # the ArmChannel of the executing goal
         # Per-goal state: set in _run, cleared in _run's finally, used by _solve.
         # Only valid while a goal is executing (self.busy is held).
@@ -105,6 +114,23 @@ class Pose6dPerceptionNode(Node):
     def _receive(self, channel, name, message):
         with channel.inputs_lock:
             channel.inputs[name].append(message)
+
+    def _arm_joints(self, arm, message):
+        with self.arm_joints_lock:
+            self.arm_joints[arm] = (message, time.monotonic())
+
+    def _arm_states(self, own_arm):
+        """{arm: {"joint_degrees", "age_sec"}} of the other arms; an arm never heard from is left out."""
+        now = time.monotonic()
+        with self.arm_joints_lock:
+            latest = dict(self.arm_joints)
+        states = {}
+        for arm, (message, received) in latest.items():
+            positions = list(message.position)[:6]
+            if arm == own_arm or len(positions) != 6 or not all(math.isfinite(v) for v in positions):
+                continue
+            states[arm] = {"joint_degrees": [math.degrees(v) for v in positions], "age_sec": now - received}
+        return states
 
     def _coordinates(self, channel, message):
         try:
@@ -205,6 +231,7 @@ class Pose6dPerceptionNode(Node):
         trace = {}
         stages = []
         run = {"arm_id": goal.arm_id, "object_id": goal.object_id, "timeout_sec": goal.timeout_sec,
+               "avoid_positions_m": [float(v) for v in goal.avoid_positions_m], "avoid_radius_m": goal.avoid_radius_m,
                "started_at": time.time(), "stages": stages}
         self._run_context = (run_id, run, stages, started)
         self._emit({"type": "pose6d_stage", "run_id": run_id, "stage": "start", "arm_id": goal.arm_id,
@@ -237,9 +264,17 @@ class Pose6dPerceptionNode(Node):
             goal_handle.canceled()
         else:
             goal_handle.succeed()
-        level = self.get_logger().info if outcome.reason in ("ok", "no_object", "no_candidate") else self.get_logger().warning
-        level(f"detection {outcome.reason}: {outcome.message}")
+        self._log_outcome(outcome)
         return result
+
+    def _log_outcome(self, outcome):
+        # Two call sites: rclpy refuses one call site logging at different severities
+        # ("Logger severity cannot be changed between calls"), which failed every goal after the first warning.
+        text = f"detection {outcome.reason}: {outcome.message}"
+        if outcome.reason in ("ok", "no_object", "no_candidate"):
+            self.get_logger().info(text)
+        else:
+            self.get_logger().warning(text)
 
     def _run(self, goal_handle, trace=None):
         goal = goal_handle.request
@@ -251,6 +286,15 @@ class Pose6dPerceptionNode(Node):
             return DetectionOutcome("invalid_goal", "timeout_sec must be positive and finite")
         if goal.object_id and goal.object_id not in self.settings.models:
             return DetectionOutcome("invalid_goal", f"unknown object_id {goal.object_id}")
+        avoid = np.asarray(goal.avoid_positions_m, dtype=np.float64)
+        if avoid.size % 3 or not np.all(np.isfinite(avoid)):
+            return DetectionOutcome("invalid_goal", "avoid_positions_m must be finite x,y,z triples")
+        if not (np.isfinite(goal.avoid_radius_m) and goal.avoid_radius_m >= 0):
+            return DetectionOutcome("invalid_goal", "avoid_radius_m must be >= 0 and finite")
+        previous = [float(v) for v in goal.previous_nudge_direction]
+        if previous and (len(previous) != 3 or not np.all(np.isfinite(previous))):
+            return DetectionOutcome("invalid_goal", "previous_nudge_direction must be empty or x,y,z")
+        avoid_radius = goal.avoid_radius_m or DEFAULT_AVOID_RADIUS_M
         deadline = time.monotonic() + goal.timeout_sec
 
         def check_cancel():
@@ -286,9 +330,16 @@ class Pose6dPerceptionNode(Node):
                                           check_cancel)
                 except TimeoutError as error:
                     return DetectionOutcome("capture_failed", f"capture failed: {error}")
+                plan = channel.settings.motion_plan
+                if plan is not None and plan["enabled"]:
+                    frame["arm_states"] = self._arm_states(channel.arm)
                 return detect(frame, goal.object_id, channel.settings, self.vision, DriverIkPort(self._solve),
                               on_stage=stage, check_cancel=check_cancel, deadline=deadline, trace=trace,
-                              tool_problem=self._tool_problem)
+                              tool_problem=self._tool_problem, avoid_positions_m=avoid.reshape(-1, 3),
+                              avoid_radius_m=avoid_radius,
+                              screening_profiles=list(goal.screening_profiles),
+                              plan_nudge=bool(goal.plan_nudge),
+                              previous_nudge_direction=previous or None)
             except Canceled:
                 return DetectionOutcome("canceled", "detection canceled")
             except TimeoutError as error:

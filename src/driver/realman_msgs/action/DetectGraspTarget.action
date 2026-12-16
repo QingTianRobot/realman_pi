@@ -1,11 +1,21 @@
 # One 6D pose detection for a parallel gripper: capture one wrist RGB-D frame, segment, estimate object
 # poses, turn the annotated contact regions into gripper grasps (jaws across the object's narrowest side
 # near the contact) and pick the highest reachable one. Nothing moves.
-# Poses are the gripper TCP (tool tcpgrip, flange +Z 0.25 m) in <arm>/base_link, metres, quaternion
-# order w,x,y,z (same as ExecuteMotion).
+# Poses are the gripper TCP (tool tcpgrip: the pad centre, flange +Z 0.212 m on l, 0.231 m on r, 0.25 m on m) in
+# <arm>/base_link, metres, quaternion order w,x,y,z (same as ExecuteMotion).
+# When motion_checked is true the result is a checked path: MoveJ capture pose -> transit_joint_degrees ->
+# prepare_joint_degrees, then MoveL to the grasp pose (grasp_joint_degrees is the end of a seeded IK chain along
+# that line). Every pose on it keeps arm_clearance_m from the other arms (pose6d_perception.yaml motion_plan).
 string arm_id            # l, m or r; must match the configured camera profile's arm
 string object_id         # empty = default_object_id in config/ros/pose6d_perception.yaml
 float64 timeout_sec      # whole detection budget, > 0
+float64[] avoid_positions_m  # x,y,z triples in <arm>/base_link (m): skip every instance whose object origin lies within
+                             # avoid_radius_m of one, e.g. objects a grasp already failed on; empty = skip none
+float64 avoid_radius_m       # 0 = 0.025 m; must be >= 0
+string[] screening_profiles  # screening profiles tried in order on one observation (pose6d_perception.yaml
+                             # screening_profiles); empty = the configured order (strict, then relaxed)
+bool plan_nudge              # on no_candidate with objects detected, also plan a nudge of the pile (nudge_* fields)
+float64[] previous_nudge_direction  # empty, or x,y,z (base) of the last nudge: the next one pushes another way
 ---
 # ok | no_object | no_candidate | vision_failed | calibration_unavailable | capture_failed |
 # tool_mismatch | ik_unavailable | invalid_goal | canceled
@@ -21,9 +31,32 @@ float64[4] prepare_quaternion_wxyz
 float64[6] prepare_joint_degrees     # /solve_ik solution seeded from the capture-time joints
 float64[3] grasp_position_m          # gripper TCP at the grasp, grasp_depth_m below the contact surface
 float64[4] grasp_quaternion_wxyz
-float64[6] grasp_joint_degrees
+float64[6] grasp_joint_degrees       # same IK branch as prepare when motion_checked (approach is a MoveL)
 float64 object_width_m               # mesh width between the jaws within finger depth (opening needed)
+float64 required_opening_m           # open the jaws to this gap (object width + 2 x gripper.clearance_m) BEFORE
+                                     # the descent, not fully: the AG2F90-C pads ride a four-bar arc and drop
+                                     # ~20 mm while closing from fully open; screening checked this opening only
 int32 candidate_count                # instances with a screened, reachable grasp candidate
 int32 instance_count                 # segmented instances with enough valid depth
+bool motion_checked                  # transit + approach + arm clearance were checked (false: do not move)
+float64[3] transit_position_m        # prepare TCP raised transit_lift_m along base +z
+float64[4] transit_quaternion_wxyz
+float64[6] transit_joint_degrees     # /solve_ik seeded from the prepare solution
+float64 arm_clearance_m              # smallest body-capsule gap to the other arms along the whole path
+string screening_profile             # profile that produced the candidate (or the last one tried)
+# Nudge plan, filled only for no_candidate when plan_nudge was set and a checked push exists. Execution:
+# close the gripper, MoveJ capture pose -> nudge_transit_joint_degrees -> nudge_above_joint_degrees, MoveL down,
+# MoveL push to the end, MoveL up, MoveJ transit. All TCP poses share nudge_quaternion_wxyz (tool tcpgrip, base).
+bool nudge_available
+string nudge_reason                  # failed_object | covered_object | densest_cluster
+string nudge_instance_id
+float64[3] nudge_target_m            # pushed object's centre in base (m)
+float64[3] nudge_direction           # unit push direction in base (z = 0)
+float64[4] nudge_quaternion_wxyz
+float64[6] nudge_transit_joint_degrees
+float64[6] nudge_above_joint_degrees # TCP above_m over the push start
+float64[3] nudge_down_position_m     # push start, fingertips tip_clearance_m above the belt plane
+float64[3] nudge_end_position_m      # push end, push_m along nudge_direction
+float64[3] nudge_up_position_m       # above_m over the push end
 ---
 string stage             # capture | segment | pose | screen | select

@@ -31,7 +31,7 @@ def model(tmp_path, size_mm, object_id="box"):
 
 def test_repo_config_has_grasp_tables():
     section = yaml.safe_load(REPO_YAML.read_text(encoding="utf-8"))["grasp_tables"]
-    assert section["table_check_limit"] == 20 and section["friction_mu"] == 0.5
+    assert section["table_check_limit"] == 60 and section["friction_mu"] == 0.5
 
 
 def test_job_writes_a_draft_and_finishes_done(tmp_path):
@@ -41,7 +41,8 @@ def test_job_writes_a_draft_and_finishes_done(tmp_path):
     assert record["counts"]["passing"] > 0
     table = read_table(directory / "draft")
     assert table.meta["object_id"] == "box" and table.meta["mesh_sha256"] == mesh_sha256(directory / "mesh.obj")
-    assert np.allclose(table.grasps["contact_width_m"][table.grasps["closure_ok"]], .04, atol=1e-6)
+    normal_rays = table.grasps["closure_ok"] & (table.grasps["stage"] == "antipodal")   # support grasps: edges too
+    assert normal_rays.any() and np.allclose(table.grasps["contact_width_m"][normal_rays], .04, atol=1e-6)
     assert not (directory / "enabled").exists()
     assert read_job(directory)["finished_at"]
 

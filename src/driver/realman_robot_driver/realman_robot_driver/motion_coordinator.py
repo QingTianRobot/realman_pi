@@ -101,6 +101,11 @@ class MotionCoordinator:
         joint_goal_tolerance_deg: float = 0.25,
         logger: Any | None = None,
         before_motion: Callable[[], None] | None = None,
+        current_pose: Callable[
+            [ReferenceType, str], tuple[Sequence[float], Sequence[float]] | None
+        ] | None = None,
+        pose_goal_tolerance_m: float = 0.001,
+        pose_goal_tolerance_deg: float = 0.5,
     ) -> None:
         if arm_id not in {"l", "m", "r"}:
             raise ValueError("arm_id must be one of l, m, or r")
@@ -150,6 +155,12 @@ class MotionCoordinator:
         self._poll_period_sec = poll_period_sec
         self._stop_timeout_sec = stop_timeout_sec
         self._joint_goal_tolerance_deg = joint_goal_tolerance_deg
+        # Reads the TCP pose (position m, quaternion wxyz) in a goal's reference frame, e.g. forward kinematics of the
+        # current joints. Only used to answer a MOVEL that is already at its target: the controller sends no
+        # completion event for a zero-length MOVEL, so such a goal would otherwise run into its timeout.
+        self._current_pose = current_pose
+        self._pose_goal_tolerance_m = pose_goal_tolerance_m
+        self._pose_goal_tolerance_deg = pose_goal_tolerance_deg
         self._logger = logger
 
         self._lock = threading.RLock()
@@ -413,6 +424,15 @@ class MotionCoordinator:
                         observed_joints,
                         "motion already at target",
                     )
+            elif goal.command == CommandType.MOVEL and self._movel_already_at_target(goal):
+                return self._finish(
+                    goal_handle,
+                    generation,
+                    TerminalState.SUCCEEDED,
+                    0,
+                    current_joints,
+                    "motion already at target",
+                )
             self._run_before_motion()
             self._publish_feedback(
                 goal_handle,
@@ -2003,6 +2023,35 @@ class MotionCoordinator:
             abs(actual - expected) <= self._joint_goal_tolerance_deg
             for actual, expected in zip(observed, target)
         )
+
+    def _movel_already_at_target(self, goal: ValidatedGoal) -> bool:
+        """True when the TCP is within the pose tolerance of a MOVEL target; any doubt submits the move."""
+        if self._current_pose is None:
+            return False
+        try:
+            current = self._current_pose(goal.reference_type, goal.reference_name)
+        except Exception as error:
+            self._log("warning", f"current pose for the MOVEL precheck is unavailable: {error}")
+            return False
+        if current is None:
+            return False
+        try:
+            position = _finite_vector(tuple(current[0]), 3)
+            quaternion = _finite_vector(tuple(current[1]), 4)
+        except (TypeError, IndexError):
+            return False
+        target_position = _finite_vector(goal.pose_position_m, 3)
+        target_quaternion = _finite_vector(goal.pose_quaternion_wxyz, 4)
+        if not (position and quaternion and target_position and target_quaternion):
+            return False
+        if math.dist(position, target_position) > self._pose_goal_tolerance_m:
+            return False
+        norms = math.hypot(*quaternion) * math.hypot(*target_quaternion)
+        if norms <= 0.0:
+            return False
+        dot = abs(sum(a * b for a, b in zip(quaternion, target_quaternion))) / norms
+        angle_deg = math.degrees(2.0 * math.acos(min(1.0, dot)))
+        return angle_deg <= self._pose_goal_tolerance_deg
 
     def _waypoint_has_converged(
         self, waypoint: Any, current_joints: Sequence[float]

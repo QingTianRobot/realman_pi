@@ -1,5 +1,6 @@
 """Load config/ros/pose6d_perception.yaml and everything it points at, and fail fast on bad values."""
 
+import dataclasses
 from dataclasses import dataclass
 import hashlib
 import json
@@ -11,8 +12,13 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from .bin_check import validate_bin_config
 from .frames import from_pose, transform
 from .grasp_screening import validate_gripper_config, validate_grasp_selection_config
+from .arm_clearance import validate_motion_plan_config
+from .nudge import validate_nudge_config
+from .object_render import validate_clutter_config
+from .profiles import validate_screening_profiles
 from pose6d_grasp_tables.generator import GeneratorParams
 from pose6d_grasp_tables.table import read_model
 
@@ -65,6 +71,15 @@ class Settings:
     gripper: dict
     joint_limits_degrees: tuple
     grasp_tables: dict
+    # Validated ``motion_plan`` section plus its parsed ``layout`` (three_robots.yaml); None when not configured.
+    motion_plan: dict | None = None
+    # Validated screening_profiles section: {"order": [str, ...], "profiles": {name: overrides}}.
+    screening_profiles: dict = dataclasses.field(
+        default_factory=lambda: {"order": ["strict"], "profiles": {"strict": {}}})
+    # Validated nudge section; {"enabled": False} when the section is absent.
+    nudge: dict = dataclasses.field(default_factory=lambda: {"enabled": False})
+    # Flange-to-fingertip length minus flange-to-TCP length: gap between the TCP origin and the fingertips.
+    tip_below_tcp_m: float = 0.0
 
 
 def _positive(section: dict, key: str, name: str) -> float:
@@ -117,8 +132,9 @@ def validate_grasp_tables_config(section) -> dict:
     limit = section.get("table_check_limit", 20)
     if type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError("grasp_tables.table_check_limit must be an integer from 1 through 200")
-    GeneratorParams.from_config(section)      # raises "grasp_tables.<key> ..." for bad generator keys
-    return {"table_check_limit": limit}
+    params = GeneratorParams.from_config(section)      # raises "grasp_tables.<key> ..." for bad generator keys
+    # min_width_m also filters at detection, so tables generated with a smaller minimum obey a raised one.
+    return {"table_check_limit": limit, "min_width_m": params.min_width_m}
 
 
 def _uploaded_models(model_root: Path, configured_ids) -> dict:
@@ -172,6 +188,7 @@ def _load_one_model(object_id: str, spec: dict, model_root: Path) -> dict:
             "grasp_enabled": spec.get("grasp_enabled", True) is True,
             "model_sha256": hashlib.sha256(mesh_path.read_bytes()).hexdigest(),
             "mesh_scale_to_m": float(scale),
+            "mesh_path": mesh_path,
             "table_dir": mesh_dir / "enabled"}
 
 
@@ -211,6 +228,8 @@ def _profile(raw: dict, name) -> dict:
         raise ValueError(f"profile {name} workspace_m must be [[xmin, ymin, zmin], [xmax, ymax, zmax]] "
                          f"in {profile['base_frame']} with min < max")
     profile["workspace_m"] = bounds.tolist()
+    if profile.get("bin") is not None:
+        profile["bin"] = validate_bin_config(profile["bin"], name)
     profile["name"] = name
     return profile
 
@@ -233,6 +252,7 @@ def served_profile_names(raw: dict) -> list:
 
 
 def _validate_common(raw: dict) -> np.ndarray:
+    raw["grasp_collision"] = validate_clutter_config(raw.get("grasp_collision"))
     for key in ("capture_timeout_sec", "maximum_pair_skew_sec", "maximum_capture_age_sec", "settle_sec",
                 "maximum_joint_velocity_rad_sec", "maximum_joint_state_age_sec"):
         _positive(raw.get("capture", {}), key, "capture")
@@ -263,13 +283,31 @@ def _profile_settings(root: Path, raw: dict, profile: dict, models: dict, limits
     tool_pose = coordinates["tools"][tool_name]["pose"]
 
     calibration, problem, T_flange_color = _calibration(profile, read_yaml(root / "ros/camera_extrinsics.yaml"))
+    T_flange_tcp = from_pose(tool_pose["xyz_m"], tool_pose["quaternion_wxyz"])
+    tip_below_tcp_m = float(raw["motion_plan"]["gripper"]["length_m"]) - float(T_flange_tcp[2, 3]) \
+        if raw.get("motion_plan") else 0.0
     return Settings(raw=raw, profile=profile, calibration=calibration, calibration_problem=problem,
                     T_flange_color=T_flange_color, models=models, default_object_id=raw["default_object_id"],
-                    tool_name=tool_name, T_flange_tcp=from_pose(tool_pose["xyz_m"], tool_pose["quaternion_wxyz"]),
+                    tool_name=tool_name, T_flange_tcp=T_flange_tcp,
                     selection=validate_grasp_selection_config(raw.get("grasp_selection", {})),
                     gripper=validate_gripper_config(raw.get("gripper")),
                     joint_limits_degrees=(limits[0].tolist(), limits[1].tolist()),
-                    grasp_tables=validate_grasp_tables_config(raw.get("grasp_tables")))
+                    grasp_tables=validate_grasp_tables_config(raw.get("grasp_tables")),
+                    motion_plan=_motion_plan(root, raw.get("motion_plan"), profile["arm"]),
+                    screening_profiles=validate_screening_profiles(raw.get("screening_profiles")),
+                    nudge=validate_nudge_config(raw.get("nudge"), raw.get("gripper")),
+                    tip_below_tcp_m=tip_below_tcp_m)
+
+
+def _motion_plan(root: Path, section, arm: str):
+    if section is None:
+        return None
+    value = validate_motion_plan_config(section)
+    layout = read_yaml(root / value["layout_file"])
+    if arm not in (layout.get("robots") or {}):
+        raise ValueError(f"motion_plan.layout_file {value['layout_file']} has no arm {arm}")
+    value["layout"] = layout
+    return value
 
 
 def _load(root: Path, model_root: Path | None, names) -> dict:

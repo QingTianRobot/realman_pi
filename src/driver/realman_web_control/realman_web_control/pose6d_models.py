@@ -390,7 +390,8 @@ class ModelStore:
                 "rejected_by": (table.meta.get("counts") or {}).get("rejected_by", {}),
                 "grasps": [{"index": int(i), "T_O_G": grasps["T_O_G"][i].tolist(),
                             "width_m": float(grasps["contact_width_m"][i]), "score": float(grasps["score"][i]),
-                            "entry_depth_m": float(grasps["entry_depth_m"][i])} for i in order]}
+                            "entry_depth_m": float(grasps["entry_depth_m"][i]),
+                            "pad_offset_m": float(grasps["pad_offset_m"][i])} for i in order]}
 
     def mesh_path(self, object_id) -> Path:
         record = self._record(self._check_id(object_id))

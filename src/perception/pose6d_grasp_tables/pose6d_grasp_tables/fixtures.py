@@ -15,9 +15,11 @@ def _obj(vertices, faces) -> str:
     return "\n".join(lines) + "\n"
 
 
-def box_obj(sx: float, sy: float, sz: float) -> str:
-    """Closed axis-aligned box centred on the origin, outward-facing quads (OBJ text)."""
-    vertices = [(x, y, z) for x in (-sx / 2, sx / 2) for y in (-sy / 2, sy / 2) for z in (-sz / 2, sz / 2)]
+def box_obj(sx: float, sy: float, sz: float, center=(0.0, 0.0, 0.0)) -> str:
+    """Closed axis-aligned box centred on *center*, outward-facing quads (OBJ text)."""
+    cx, cy, cz = center
+    vertices = [(cx + x, cy + y, cz + z)
+                for x in (-sx / 2, sx / 2) for y in (-sy / 2, sy / 2) for z in (-sz / 2, sz / 2)]
     quads = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
     return _obj(vertices, quads)
 
@@ -37,7 +39,7 @@ def cylinder_obj(radius: float, length: float, segments: int = 48) -> str:
     return _obj(vertices, faces)
 
 
-def hand_built_table(poses, *, widths, scores, entry_depths=None, closure_ok=None, mesh_sha256="0" * 64):
+def hand_built_table(poses, *, widths, scores, entry_depths=None, closure_ok=None, mesh_sha256="0" * 64, pad_offsets=None):
     """(grasps, meta) for a table whose grasps are given as T_O_G poses; contacts at ±width/2 along +y."""
     T = np.asarray(poses, dtype=np.float64).reshape(-1, 4, 4)
     n = len(T)
@@ -52,7 +54,7 @@ def hand_built_table(poses, *, widths, scores, entry_depths=None, closure_ok=Non
         "approach_O": T[:, :3, 2].copy(),
         "contact_width_m": widths,
         "pregrasp_opening_m": widths + 0.01,
-        "pad_offset_m": np.zeros(n),
+        "pad_offset_m": np.zeros(n) if pad_offsets is None else np.asarray(pad_offsets, dtype=np.float64).reshape(n),
         "approach_angle_from_down_deg": np.degrees(np.arccos(np.clip(-T[:, 2, 2], -1, 1))),
         "antipodal_margin": np.ones(n),
         "pad_edge_margin_m": np.full(n, 0.0115),

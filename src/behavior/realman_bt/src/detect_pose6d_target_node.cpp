@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <sstream>
+#include <optional>
+#include <stdexcept>
 
 #include "realman_bt/policy_task_blackboard.hpp"
 
@@ -30,6 +32,39 @@ std::string actionResultCode(rclcpp_action::ResultCode code) {
 }
 }  // namespace
 
+std::vector<double> parseAvoidPositions(const std::string& text) {
+  std::vector<double> values;
+  if (text.find_first_not_of(" \t") == std::string::npos) return values;
+  // getline drops a trailing empty field, so "1,2,3;" and "1,2," would otherwise pass.
+  const auto last = text.find_last_not_of(" \t");
+  if (text[last] == ';' || text[last] == ',') {
+    throw std::invalid_argument("avoid_positions: '" + text + "' ends with a separator");
+  }
+  std::stringstream triples(text);
+  std::string triple;
+  while (std::getline(triples, triple, ';')) {
+    std::stringstream numbers(triple);
+    std::string number;
+    int count = 0;
+    while (std::getline(numbers, number, ',')) {
+      std::size_t used = 0;
+      double value = 0.0;
+      try {
+        value = std::stod(number, &used);
+      } catch (const std::exception&) {
+        throw std::invalid_argument("avoid_positions: '" + triple + "' is not x,y,z");
+      }
+      if (number.find_first_not_of(" \t", used) != std::string::npos || !std::isfinite(value)) {
+        throw std::invalid_argument("avoid_positions: '" + triple + "' is not x,y,z");
+      }
+      values.push_back(value);
+      ++count;
+    }
+    if (count != 3) throw std::invalid_argument("avoid_positions: '" + triple + "' is not x,y,z");
+  }
+  return values;
+}
+
 std::string formatPose(const std::array<double, 3>& position, const std::array<double, 4>& quaternion_wxyz) {
   return join(position) + "," + join(quaternion_wxyz);
 }
@@ -42,26 +77,59 @@ bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
       bt_core::InputPort<std::string>("object_id", "", "Model id; empty uses default_object_id"),
       bt_core::InputPort<bool>("dry_run", "true", "Validate ports only; send no goal"),
       bt_core::InputPort<double>("timeout_sec", "60", "Whole detection budget in seconds"),
+      bt_core::InputPort<bool>("require_motion_check", "true",
+                               "Fail (motion_unchecked) unless pose6d checked transit, approach and arm clearance"),
+      bt_core::InputPort<std::string>("avoid_positions", "",
+                                      "x,y,z;x,y,z in base (m): skip objects whose origin is near one (failed grasps)"),
+      bt_core::InputPort<double>("avoid_radius_m", "0", "Skip radius around each avoid position (m); 0 = pose6d default 0.025"),
+      bt_core::InputPort<std::string>("screening_profiles", "",
+                                      "Screening profiles to try in order, comma list; empty = pose6d's configured order"),
+      bt_core::InputPort<bool>("plan_nudge", "false", "On no_candidate also plan a nudge of the pile (default viewpoint only)"),
+      bt_core::BidirectionalPort<bool>("nudge_executed",
+                                       "Set true by the tree after it pushed along the last nudge plan; read and reset "
+                                       "to false at the next start. Unremapped: every returned plan counts as executed"),
+      bt_core::OutputPort<std::string>("object_position", "Selected object's origin x,y,z in base (m)"),
+      bt_core::OutputPort<std::string>("transit_pose", "Transit TCP pose above the prepare pose, x,y,z,qw,qx,qy,qz in base (m)"),
+      bt_core::OutputPort<std::string>("transit_joint_degrees", "Transit joints a,b,c,d,e,f (deg): MoveJ here first"),
+      bt_core::OutputPort<std::string>("arm_clearance_m", "Smallest gap to the other arms along the checked path (m)"),
       bt_core::OutputPort<std::string>("prepare_pose", "Prepare TCP pose x,y,z,qw,qx,qy,qz in base (m)"),
       bt_core::OutputPort<std::string>("prepare_joint_degrees", "Prepare joints a,b,c,d,e,f (deg), MoveJ format"),
       bt_core::OutputPort<std::string>("grasp_pose", "Grasp TCP pose x,y,z,qw,qx,qy,qz in base (m), tool tcpgrip"),
       bt_core::OutputPort<std::string>("grasp_joint_degrees", "Grasp joints a,b,c,d,e,f (deg), MoveJ format"),
       bt_core::OutputPort<std::string>("grasp_width_m", "Object width between the jaws (m); open the gripper wider than this"),
-      bt_core::OutputPort<std::string>("reason", "Action result reason; vision_failed when the server is missing, times out or does not succeed"));
+      bt_core::OutputPort<std::string>("required_opening_m",
+                                       "Jaw gap to open to before the descent (m); the pads drop ~20 mm closing from fully open"),
+      bt_core::OutputPort<std::string>("reason", "Action result reason; vision_failed when the server is missing, times out or does not succeed"),
+      bt_core::OutputPort<std::string>("screening_profile", "Profile that produced the result"),
+      bt_core::OutputPort<bool>("objects_seen", "True when pose6d segmented at least one object with depth"),
+      bt_core::OutputPort<bool>("fault", "Set true on any failure other than no_object/no_candidate; never written false"),
+      bt_core::OutputPort<bool>("nudge_available", "A checked nudge plan was returned"),
+      bt_core::OutputPort<std::string>("nudge_transit_joint_degrees", "Nudge transit joints, MoveJ format"),
+      bt_core::OutputPort<std::string>("nudge_above_joint_degrees", "Joints above the push start, MoveJ format"),
+      bt_core::OutputPort<std::string>("nudge_down_pose", "Push start pose, MoveL format"),
+      bt_core::OutputPort<std::string>("nudge_end_pose", "Push end pose, MoveL format"),
+      bt_core::OutputPort<std::string>("nudge_up_pose", "Pose above the push end, MoveL format"));
 }
 
 void DetectPose6dTargetNode::writeOutputs(const std::string& prepare_pose, const std::string& prepare_joints,
                                           const std::string& grasp_pose, const std::string& grasp_joints,
-                                          const std::string& grasp_width) {
+                                          const std::string& grasp_width, const std::string& transit_pose,
+                                          const std::string& transit_joints, const std::string& arm_clearance,
+                                          const std::string& required_opening) {
+  setOutput<std::string>("transit_pose", transit_pose);
+  setOutput<std::string>("transit_joint_degrees", transit_joints);
+  setOutput<std::string>("arm_clearance_m", arm_clearance);
   setOutput<std::string>("prepare_pose", prepare_pose);
   setOutput<std::string>("prepare_joint_degrees", prepare_joints);
   setOutput<std::string>("grasp_pose", grasp_pose);
   setOutput<std::string>("grasp_joint_degrees", grasp_joints);
   setOutput<std::string>("grasp_width_m", grasp_width);
+  setOutput<std::string>("required_opening_m", required_opening);
 }
 
 bt_core::NodeStatus DetectPose6dTargetNode::fail(const std::string& reason) {
   setFailureReason(reason);
+  setOutput<bool>("fault", true);
   recordPolicyFailureReason(blackboard(), reason);
   recordPolicyEvent(blackboard(), "ERROR", name(), "detect", reason);
   if (ros_node_) RCLCPP_ERROR(ros_node_->get_logger(), "[%s] %s", name().c_str(), reason.c_str());
@@ -71,33 +139,96 @@ bt_core::NodeStatus DetectPose6dTargetNode::fail(const std::string& reason) {
 
 bt_core::NodeStatus DetectPose6dTargetNode::start() {
   // Fix 5: clear outputs and reason before requireRosNode so a failure there never
-  // leaves stale values from a previous run.
+  // leaves stale values from a previous run. fault is never cleared (true-only flag).
   writeOutputs("", "", "", "", "");
+  setOutput<std::string>("object_position", "");
   setOutput<std::string>("reason", "");
+  setOutput<std::string>("screening_profile", "");
+  setOutput<bool>("objects_seen", false);
+  // Only clear the nudge plan outputs when this node is a plan_nudge=true node: detect_left and
+  // detect_right have plan_nudge=false and no nudge port remaps, so their unremapped setOutput
+  // calls would resolve to the shared blackboard keys and silently overwrite the plan written by
+  // detect_default.  Nodes with plan_nudge=false must never touch those keys.
+  if (getInput<bool>("plan_nudge").value_or(false)) {
+    setOutput<bool>("nudge_available", false);
+    setOutput<std::string>("nudge_transit_joint_degrees", "");
+    setOutput<std::string>("nudge_above_joint_degrees", "");
+    setOutput<std::string>("nudge_down_pose", "");
+    setOutput<std::string>("nudge_end_pose", "");
+    setOutput<std::string>("nudge_up_pose", "");
+    // The previous nudge direction is the one the tree actually pushed along. A returned plan is only
+    // pending: the tree may never execute it (a later viewpoint found a target, or it was the last round).
+    // The tree reports execution through nudge_executed (NudgePile sets it true); the node reads and resets
+    // it here. Unremapped (older trees): every returned plan counts as executed.
+    if (!pending_nudge_direction_.empty()) {
+      const bool reported = config().port_remap.count("nudge_executed") != 0;
+      if (!reported || getInput<bool>("nudge_executed").value_or(false)) {
+        last_nudge_direction_ = pending_nudge_direction_;
+      }
+      pending_nudge_direction_.clear();
+    }
+    if (config().port_remap.count("nudge_executed")) setOutput<bool>("nudge_executed", false);
+  }
   try {
     ros_node_ = &requireRosNode(blackboard());
   } catch (const std::exception& error) {
-    setFailureReason(error.what());
-    return bt_core::NodeStatus::FAILURE;
+    // ros_node_ is still null; fail() guards RCLCPP_ERROR with if (ros_node_).
+    return fail(error.what());
   }
   const auto dry_literal = config().port_values.find("dry_run");
   if (dry_literal != config().port_values.end() && !isBoolLiteral(dry_literal->second)) {
     return fail("dry_run must be true or false");
   }
+  const auto check_literal = config().port_values.find("require_motion_check");
+  if (check_literal != config().port_values.end() && !isBoolLiteral(check_literal->second)) {
+    return fail("require_motion_check must be true or false");
+  }
+  require_motion_check_ = getInput<bool>("require_motion_check").value_or(true);
   const auto arm = getInput<std::string>("arm_id").value_or("r");
   if (arm != "l" && arm != "m" && arm != "r") return fail("arm_id must be l, m or r");
   const auto timeout = getInput<double>("timeout_sec");
   if (!timeout.has_value() || !std::isfinite(timeout.value()) || timeout.value() <= 0) {
     return fail("timeout_sec must be a positive finite number");
   }
+  std::vector<double> avoid;
+  try {
+    avoid = parseAvoidPositions(getInput<std::string>("avoid_positions").value_or(""));
+  } catch (const std::exception& error) {
+    return fail(error.what());
+  }
+  const auto avoid_radius = config().port_values.count("avoid_radius_m") || config().port_remap.count("avoid_radius_m")
+                                ? getInput<double>("avoid_radius_m")
+                                : std::optional<double>(0.0);
+  if (!avoid_radius.has_value() || !std::isfinite(avoid_radius.value()) || avoid_radius.value() < 0) {
+    return fail("avoid_radius_m must be a finite number >= 0");
+  }
   if (getInput<bool>("dry_run").value_or(true)) {
+    setOutput<bool>("objects_seen", true);
     recordPolicyEvent(blackboard(), "INFO", name(), "detect", "dry-run: no detection goal sent");
     return bt_core::NodeStatus::SUCCESS;
   }
+  // Split screening_profiles on comma, trim whitespace, drop empties.
+  const auto profiles_str = getInput<std::string>("screening_profiles").value_or("");
+  std::vector<std::string> profiles;
+  {
+    std::istringstream profiles_stream(profiles_str);
+    std::string token;
+    while (std::getline(profiles_stream, token, ',')) {
+      const auto s = token.find_first_not_of(" \t");
+      const auto e = token.find_last_not_of(" \t");
+      if (s != std::string::npos) profiles.push_back(token.substr(s, e - s + 1));
+    }
+  }
+
   goal_ = Action::Goal();
   goal_.arm_id = arm;
   goal_.object_id = getInput<std::string>("object_id").value_or("");
   goal_.timeout_sec = timeout.value();
+  goal_.avoid_positions_m = avoid;
+  goal_.avoid_radius_m = avoid_radius.value();
+  goal_.screening_profiles = profiles;
+  goal_.plan_nudge = getInput<bool>("plan_nudge").value_or(false);
+  goal_.previous_nudge_direction = last_nudge_direction_;
   timeout_sec_ = timeout.value();
   if (!client_) {
     client_ = rclcpp_action::create_client<Action>(
@@ -125,13 +256,31 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
       return fail("pose6d detection returned no result");
     }
     const auto& result = *wrapped.result;
+    // Set on every result path so callers always see the latest profile and object count.
+    setOutput<std::string>("screening_profile", result.screening_profile);
+    setOutput<bool>("objects_seen", result.instance_count > 0);
     if (wrapped.code == rclcpp_action::ResultCode::SUCCEEDED && result.reason == "ok") {
+      if (!result.motion_checked && require_motion_check_) {
+        setOutput<std::string>("reason", "motion_unchecked");
+        return fail("motion_unchecked: pose6d returned " + result.instance_id + " / " + result.grasp_id +
+                    " without the transit/arm-clearance check (motion_plan disabled?)");
+      }
       setOutput<std::string>("reason", result.reason);
       writeOutputs(formatPose(result.prepare_position_m, result.prepare_quaternion_wxyz),
                    formatJoints(result.prepare_joint_degrees),
                    formatPose(result.grasp_position_m, result.grasp_quaternion_wxyz),
-                   formatJoints(result.grasp_joint_degrees), join(std::array<double, 1>{result.object_width_m}));
-      const std::string detail = "target " + result.instance_id + " / " + result.grasp_id + ": " + result.message;
+                   formatJoints(result.grasp_joint_degrees), join(std::array<double, 1>{result.object_width_m}),
+                   result.motion_checked ? formatPose(result.transit_position_m, result.transit_quaternion_wxyz) : "",
+                   result.motion_checked ? formatJoints(result.transit_joint_degrees) : "",
+                   result.motion_checked ? join(std::array<double, 1>{result.arm_clearance_m}) : "",
+                   join(std::array<double, 1>{result.required_opening_m}));
+      setOutput<std::string>("object_position",
+                             join(std::array<double, 3>{result.t_base_object[3], result.t_base_object[7],
+                                                        result.t_base_object[11]}));
+      const std::string detail = "target " + result.instance_id + " / " + result.grasp_id + ": " + result.message +
+                                 (goal_.avoid_positions_m.empty()
+                                      ? ""
+                                      : " (avoided " + std::to_string(goal_.avoid_positions_m.size() / 3) + " position(s))");
       recordPolicyEvent(blackboard(), "INFO", name(), "detect", detail);
       RCLCPP_INFO(ros_node_->get_logger(), "[%s] %s", name().c_str(), detail.c_str());
       reset();
@@ -147,6 +296,15 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
       const std::string detail = result.reason + ": " + result.message;
       setOutput<std::string>("reason", result.reason);
       setFailureReason(detail);
+      if (result.nudge_available && goal_.plan_nudge) {
+        setOutput<bool>("nudge_available", true);
+        setOutput<std::string>("nudge_transit_joint_degrees", formatJoints(result.nudge_transit_joint_degrees));
+        setOutput<std::string>("nudge_above_joint_degrees", formatJoints(result.nudge_above_joint_degrees));
+        setOutput<std::string>("nudge_down_pose", formatPose(result.nudge_down_position_m, result.nudge_quaternion_wxyz));
+        setOutput<std::string>("nudge_end_pose", formatPose(result.nudge_end_position_m, result.nudge_quaternion_wxyz));
+        setOutput<std::string>("nudge_up_pose", formatPose(result.nudge_up_position_m, result.nudge_quaternion_wxyz));
+        pending_nudge_direction_.assign(result.nudge_direction.begin(), result.nudge_direction.end());
+      }
       recordPolicyEvent(blackboard(), "INFO", name(), "detect", detail);
       RCLCPP_INFO(ros_node_->get_logger(), "[%s] %s", name().c_str(), detail.c_str());
       reset();
@@ -286,6 +444,33 @@ void DetectPose6dTargetNode::reset() {
   // Create a fresh cancel_state so any in-flight goal_response_callback keeps its
   // own (now-stale) instance while the next send starts with a clean state.
   cancel_state_ = std::make_shared<AbandonedGoalState>();
+}
+
+bt_core::PortsList RememberAvoidPositionNode::providedPorts() {
+  return bt_core::makePorts(
+      bt_core::InputPort<std::string>("position", "", "x,y,z to append (DetectPose6dTarget object_position)"),
+      bt_core::BidirectionalPort<std::string>("list", "x,y,z;x,y,z list to append to (DetectPose6dTarget avoid_positions)"));
+}
+
+bt_core::NodeStatus RememberAvoidPositionNode::tick() {
+  const auto position = getInput<std::string>("position").value_or("");
+  if (position.empty()) {
+    recordPolicyEvent(blackboard(), "INFO", name(), "avoid", "no object position (dry run?): list unchanged");
+    return bt_core::NodeStatus::SUCCESS;
+  }
+  try {
+    if (parseAvoidPositions(position).size() != 3) throw std::invalid_argument("position must be one x,y,z");
+    const auto list = getInput<std::string>("list").value_or("");
+    parseAvoidPositions(list);
+    const std::string updated = list.empty() ? position : list + ";" + position;
+    setOutput<std::string>("list", updated);
+    recordPolicyEvent(blackboard(), "INFO", name(), "avoid", "avoid next time: " + updated);
+    return bt_core::NodeStatus::SUCCESS;
+  } catch (const std::exception& error) {
+    setFailureReason(error.what());
+    recordPolicyEvent(blackboard(), "ERROR", name(), "avoid", error.what());
+    return bt_core::NodeStatus::FAILURE;
+  }
 }
 
 }  // namespace realman_bt

@@ -3,8 +3,10 @@ import pytest
 
 from pose6d_grasp_tables.fixtures import hand_built_table
 from pose6d_grasp_tables.table import read_table, write_table
+from pose6d_perception.bin_check import validate_bin_config
 from pose6d_perception.grasp_screening import validate_gripper_config, validate_grasp_selection_config
 from pose6d_perception.ik import DriverIkPort
+from pose6d_perception.scene_fixtures import BASE_CAMERA, K, object_box, pose, render
 from pose6d_perception.table_screening import screen_table_grasps, select_table_candidate
 
 GRIPPER = validate_gripper_config({"max_opening_m": .09, "finger_depth_m": .04, "finger_thickness_m": .012,
@@ -13,35 +15,45 @@ MOTION = {"tool_name": "tcpgrip", "T_grasp_tcp": {"xyz_m": [0, 0, 0], "rpy_rad":
           "prepare_distance_m": .04, "workspace_m": [[-2, -2, -2], [2, 2, 2]], "collision_margin_m": .001}
 COLLISION = {"start_distance_m": .01, "end_distance_m": .1, "depth_tolerance_m": .002, "minimum_cluster_pixels": 3,
              "minimum_observed_fraction": .8, "maximum_roi_pixels": 100000}
-# Camera 1 m above the base looking down (camera +Z = base -Z); the object sits 0.5 m in front of the camera
-# with its frame aligned to the camera, so object +z is base down.
-BASE_CAMERA = np.array([[1., 0, 0, 0], [0, -1., 0, 0], [0, 0, -1., 1.], [0, 0, 0, 1.]])
-CAMERA_OBJECT = np.eye(4)
-CAMERA_OBJECT[2, 3] = .5
+# The camera hangs 1 m above the base looking down (camera +Z = base -Z). The target's camera-facing face is
+# 0.5 m in front of the camera with its frame aligned to the camera, so object +z is base down; it is 40 mm
+# along x, 20 mm along y (the closing width) and 30 mm deep. The floor is far behind it unless a test moves it.
+CAMERA_OBJECT = pose((0, 0, .5))
+TARGET = (.04, .02, .03)
+
+
+def scene(*extra, floor=.6):
+    depth, labels = render([object_box(CAMERA_OBJECT, TARGET), *extra], floor_m=floor)
+    return {"depth_m": depth, "K": K.copy(), "T_base_camera": BASE_CAMERA.copy()}, labels == 0
 
 
 def obs():
-    return {"depth_m": np.full((40, 40), .5, np.float32), "K": np.array([[50., 0, 20], [0, 50., 20], [0, 0, 1]]),
-            "T_base_camera": BASE_CAMERA.copy()}
+    return scene()[0]
 
 
 def top(z=.01):
     """Approach along object +z (base down), closing along object y, centre z below the camera-facing face."""
-    pose = np.eye(4)
-    pose[2, 3] = z
-    return pose
+    grasp = np.eye(4)
+    grasp[2, 3] = z
+    return grasp
 
 
 def side():
     """Approach along object +x: 90 deg from base down."""
-    pose = np.eye(4)
-    pose[:3, :3] = np.array([[0, 0, 1], [0, 1, 0], [-1, 0, 0]], dtype=float)
-    pose[:3, 3] = [-.02, 0, .01]
-    return pose
+    grasp = np.eye(4)
+    grasp[:3, :3] = np.array([[0, 0, 1], [0, 1, 0], [-1, 0, 0]], dtype=float)
+    grasp[:3, 3] = [-.02, 0, .01]
+    return grasp
 
 
-def table(tmp_path, poses, widths, scores, entry):
-    grasps, meta = hand_built_table(poses, widths=widths, scores=scores, entry_depths=entry)
+def tilted(degrees, z=.01):
+    """Approach tilted about the closing axis (object y) by *degrees* from base down."""
+    grasp = pose((0, 0, z), pitch_deg=degrees)
+    return grasp
+
+
+def table(tmp_path, poses, widths, scores, entry, offsets=None):
+    grasps, meta = hand_built_table(poses, widths=widths, scores=scores, entry_depths=entry, pad_offsets=offsets)
     write_table(tmp_path / "t", grasps, meta)
     return read_table(tmp_path / "t")
 
@@ -57,12 +69,13 @@ class CountingIk:
         return self.answer
 
 
-def screen(grasp_table, ik, check_limit=20):
+def screen(grasp_table, ik, check_limit=20, scene_=None, bin_config=None, min_width=0.0):
+    observation, own = scene_ or scene()
     return screen_table_grasps(
-        obs(), CAMERA_OBJECT, grasp_table, motion_config=MOTION, gripper=GRIPPER, collision_config=COLLISION,
+        observation, CAMERA_OBJECT, grasp_table, motion_config=MOTION, gripper=GRIPPER, collision_config=COLLISION,
         ik_port=ik.port, T_flange_tcp=np.eye(4), joint_reference_degrees=[0] * 6,
         joint_limits_degrees=([-178.] * 6, [178.] * 6), selection_config=validate_grasp_selection_config({}),
-        check_limit=check_limit, base_frame="r/base_link")
+        check_limit=check_limit, base_frame="r/base_link", self_mask=own, bin_config=bin_config, min_width=min_width)
 
 
 def test_cheap_filters_count_their_reasons_and_the_good_grasp_passes(tmp_path):
@@ -73,6 +86,13 @@ def test_cheap_filters_count_their_reasons_and_the_good_grasp_passes(tmp_path):
     assert stats["rejected_by"] == {"WIDTH_EXCEEDS_GRIPPER": 1, "DOWN_ANGLE_EXCEEDED": 1}
     assert [c["grasp_id"] for c in candidates] == ["t2"] and rejected == []
     assert stats["checked"][0]["status"] == "candidate"
+
+
+def test_grasps_narrower_than_the_minimum_width_are_dropped(tmp_path):
+    grasp_table = table(tmp_path, [top(), top()], widths=[.004, .02], scores=[.9, .8], entry=[.01, .01])
+    candidates, _, stats = screen(grasp_table, CountingIk(), min_width=.008)
+    assert stats["rejected_by"] == {"WIDTH_BELOW_MINIMUM": 1}
+    assert [c["grasp_id"] for c in candidates] == ["t1"]
 
 
 def test_frames_follow_the_table_pose_and_entry_depth(tmp_path):
@@ -97,19 +117,18 @@ def test_checking_stops_after_the_first_pass_when_scores_drop(tmp_path):
     assert [c["grasp_id"] for c in candidates] == ["t0"] and ik.calls == 2 and len(stats["checked"]) == 1
 
 
-def test_equal_scores_are_all_checked_and_travel_breaks_the_tie(tmp_path):
+def test_first_passing_grasp_wins_even_on_equal_scores(tmp_path):
     grasp_table = table(tmp_path, [top()] * 2, widths=[.02] * 2, scores=[.9, .9], entry=[.01] * 2)
-    candidates, _, _ = screen(grasp_table, CountingIk())
-    assert len(candidates) == 2
-    candidates[1]["joint_travel_score_deg"] = -1.0
-    assert select_table_candidate(candidates)["grasp_id"] == "t1"
+    candidates, _, stats = screen(grasp_table, CountingIk())
+    assert [c["grasp_id"] for c in candidates] == ["t0"] and len(stats["checked"]) == 1
+    assert select_table_candidate(candidates)["grasp_id"] == "t0"
 
 
 def test_check_limit_bounds_the_ik_calls_and_a_summary_row_explains(tmp_path):
     grasp_table = table(tmp_path, [top()] * 5, widths=[.02] * 5, scores=[.9, .8, .7, .6, .5], entry=[.01] * 5)
     ik = CountingIk((False, 1, [], "no solution"))
     candidates, rejected, stats = screen(grasp_table, ik, check_limit=2)
-    assert candidates == [] and ik.calls == 2
+    assert candidates == [] and ik.calls == 2 * 5     # per grasp: the capture seed + 4 fallback seeds
     assert [r["reason"] for r in rejected] == ["GRASP_IK_UNREACHABLE", "GRASP_IK_UNREACHABLE", "TABLE_FILTERED"]
     assert rejected[-1]["grasps_total"] == 5 and rejected[-1]["checked"] == 2
 
@@ -122,18 +141,14 @@ def test_ik_service_down_is_check_unavailable(tmp_path):
     assert rejected[0]["check_failures"][0]["stage"] == "grasp_ik"
 
 
-def test_blocked_corridor_rejects_before_ik(tmp_path):
+def test_neighbour_in_the_finger_path_rejects_before_ik(tmp_path):
     grasp_table = table(tmp_path, [top()], widths=[.02], scores=[.9], entry=[.01])
-    observation = obs()
-    observation["depth_m"][:] = .45                                     # something 5 cm above the face
+    neighbour = object_box(pose((0, .03, .49)), (.06, .02, .04))
     ik = CountingIk()
-    _, rejected, stats = screen_table_grasps(
-        observation, CAMERA_OBJECT, grasp_table, motion_config=MOTION, gripper=GRIPPER, collision_config=COLLISION,
-        ik_port=ik.port, T_flange_tcp=np.eye(4), joint_reference_degrees=[0] * 6,
-        joint_limits_degrees=([-178.] * 6, [178.] * 6), selection_config=validate_grasp_selection_config({}),
-        check_limit=20)
-    assert rejected[0]["reason"] == "GRASP_PATH_COLLISION" and ik.calls == 0
-    assert stats["checked"][0]["reason"] == "GRASP_PATH_COLLISION"
+    _, rejected, stats = screen(grasp_table, ik, scene_=scene(neighbour))
+    assert rejected[0]["reason"] == "GRASP_PATH_COLLISION" and rejected[0]["part"] == "finger" and ik.calls == 0
+    assert stats["checked"][0]["reason"] == "GRASP_PATH_COLLISION" and stats["checked"][0]["part"] == "finger"
+    assert stats["rejected_by"]["GRASP_PATH_COLLISION:finger"] == 1
 
 
 def test_missing_base_transform(tmp_path):
@@ -161,3 +176,40 @@ def test_closing_axis_x_raises_value_error(tmp_path):
             collision_config=COLLISION, ik_port=CountingIk().port, T_flange_tcp=np.eye(4),
             joint_reference_degrees=[0] * 6, joint_limits_degrees=([-178.] * 6, [178.] * 6),
             selection_config=validate_grasp_selection_config({}), check_limit=20)
+
+
+def test_fingertips_on_the_floor_fall_back_to_the_offset_row(tmp_path):
+    grasp_table = table(tmp_path, [top()] * 2, widths=[.02] * 2, scores=[.9, .84], entry=[.01] * 2, offsets=[0, .02])
+    (best,), rejected, stats = screen(grasp_table, CountingIk(), scene_=scene(floor=.53))
+    assert rejected[0]["reason"] == "GRASP_PATH_COLLISION" and best["grasp_id"] == "t1" and best["pad_offset_m"] == .02
+    assert np.isclose(np.asarray(best["T_camera_grasp_tcp"])[2, 3], .49)       # G .51 moved back 20 mm
+    assert np.isclose(np.asarray(best["T_camera_prepare_tcp"])[2, 3], .44)
+    assert np.allclose(best["T_camera_grasp"], CAMERA_OBJECT @ top())
+
+
+def test_near_vertical_grasps_are_checked_before_higher_scoring_tilted_ones(tmp_path):
+    grasp_table = table(tmp_path, [tilted(25), tilted(5)], widths=[.02] * 2, scores=[.9, .8], entry=[.01] * 2)
+    (best,), _, stats = screen(grasp_table, CountingIk())
+    assert best["grasp_id"] == "t1" and stats["checked"][0]["grasp_id"] == "t1"
+
+
+def test_missing_depth_is_unobserved(tmp_path):
+    grasp_table = table(tmp_path, [top()], widths=[.02], scores=[.9], entry=[.01])
+    observation, own = scene()
+    observation["depth_m"][~own] = 0
+    _, rejected, stats = screen(grasp_table, CountingIk(), scene_=(observation, own))
+    assert rejected[0]["reason"] == "DEPTH_MISSING_OR_OCCLUDED"
+    assert stats["rejected_by"]["DEPTH_MISSING_OR_OCCLUDED"] == 1
+
+
+def test_bin_wall_beside_the_jaws_rejects(tmp_path):
+    grasp_table = table(tmp_path, [top()], widths=[.02], scores=[.9], entry=[.01], offsets=[.02])
+    # base frame: the target's face is at base z .5, its body down to .47; the bin floor sits lower at .44
+    near_wall = validate_bin_config({"pose_base": {"x": -.13, "y": 0, "z": .44, "yaw_deg": 0},
+                                     "inner_size_m": [.30, .20, .05], "wall_thickness_m": .01}, "t")
+    _, rejected, stats = screen(grasp_table, CountingIk(), bin_config=near_wall)
+    assert rejected[0]["reason"] == "BIN_COLLISION" and rejected[0]["wall"] == "wall_x_pos"
+    assert stats["rejected_by"]["BIN_COLLISION:wall_x_pos"] == 1
+    centred = {**near_wall, "pose_base": {**near_wall["pose_base"], "x": 0.0}}
+    (best,), _, _ = screen(grasp_table, CountingIk(), bin_config=centred)
+    assert best["bin"]["status"] == "clear"

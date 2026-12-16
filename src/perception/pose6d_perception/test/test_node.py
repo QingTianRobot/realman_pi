@@ -15,7 +15,7 @@ from realman_msgs.action import DetectGraspTarget  # noqa: E402
 from realman_msgs.srv import SolveIk  # noqa: E402
 
 from pose6d_perception.node import Pose6dPerceptionNode  # noqa: E402
-from pose6d_perception.pipeline import Canceled  # noqa: E402
+from pose6d_perception.pipeline import Canceled, DetectionOutcome  # noqa: E402
 from test_config import config_tree  # noqa: E402  (reuses the Task 3 fixture builder)
 
 
@@ -100,9 +100,26 @@ def test_left_arm_goal_uses_the_left_channel(graph):
     del keep
 
 
+def test_outcomes_of_both_severities_can_be_logged_in_turn(graph):
+    # 2026-12-09 SJD: a warning outcome followed by an info one raised inside the action callback.
+    node, _ = graph
+    for reason in ("invalid_goal", "ok", "capture_failed", "no_candidate"):
+        node._log_outcome(DetectionOutcome(reason, "test"))
+
+
 def test_bad_timeout_is_invalid_goal(graph):
     _, helper = graph
     _, handle = send(helper, {"arm_id": "r", "object_id": "", "timeout_sec": 0.0})
+    assert wait_result(handle).reason == "invalid_goal"
+
+
+@pytest.mark.parametrize("fields", [{"avoid_positions_m": [0.1, 0.2]},
+                                    {"avoid_positions_m": [0.1, 0.2, float("nan")]},
+                                    {"avoid_radius_m": -0.01},
+                                    {"previous_nudge_direction": [1.0, 0.0]}])
+def test_bad_avoid_list_is_invalid_goal(graph, fields):
+    _, helper = graph
+    _, handle = send(helper, {"arm_id": "r", "object_id": "", "timeout_sec": 5.0, **fields})
     assert wait_result(handle).reason == "invalid_goal"
 
 

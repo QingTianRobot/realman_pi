@@ -121,9 +121,15 @@ flowchart TD
 
 每个臂的驱动是独立进程，`RealManSdkAdapter` 在第一次连接时创建一个 `RoboticArm(mode)`（SDK 在此执行进程级
 `rm_init()`），之后整个进程生命周期都保留这个对象。首次连接失败、断线、`/disconnect` 服务、回调注册失败、
-状态读取异常以及事件通道恢复，都只做两件事：用 `rm_delete_robot_arm()` 释放本臂的旧句柄（仅当旧句柄 id 有效；
-`id=-1` 的无效句柄从未在 SDK 中登记，直接丢弃），再在同一对象上调用 `rm_create_robot_arm()`。失败时对象保留，
-下一次重试继续在同一个 SDK 状态上重建，臂恢复应答后的第一次重试就会连上，不需要重启容器。
+状态读取异常以及事件通道恢复，都只做两件事：用 `rm_delete_robot_arm()` 释放本臂的旧句柄（仅当旧句柄 id 有效），
+再在同一对象上调用 `rm_create_robot_arm()`。失败时对象保留，下一次重试继续在同一个 SDK 状态上重建，臂恢复应答后的
+第一次重试就会连上，不需要重启容器。
+
+连不上的 `rm_create_robot_arm()` 虽然返回 `id=-1`，仍占用 SDK 的一个句柄槽位，所以失败后立即再调用一次
+`rm_delete_robot_arm()` 把它还回去。SDK（C API 1.1.6）每个进程只有 5 个槽位：2026-12-11 在无网络容器里对不可达地址
+实测，不还槽位时第 6 次创建报 `robot num is max` 并返回 NULL（Python 层抛 `NULL pointer access`），之后再也连不上；
+还槽位后连续 79 次创建都只是 `id=-1`。旧实现直接丢弃无效句柄，SJD 的 `r` 臂在碰撞急停断线后、断电的 `m` 臂从启动起
+都因此永久卡住，只能重启驱动进程。
 
 `rm_destroy()` 是类方法，会关闭本进程的全部连接并销毁 SDK 线程；之后即使重新 `RoboticArm(mode)`，
 `rm_create_robot_arm()` 也会一直返回 `id=-1`（日志表现为每 5 s 一次
@@ -185,7 +191,7 @@ ros2 service call /r/controller_info std_srvs/srv/Trigger "{}"
 停止整条队列，不能把取消后的新 goal 当作连续轨迹。详细字段和 CLI 示例见
 [睿尔曼 Action 开发与测试](./realman-action-development#executetrajectory-契约)。
 
-一个目标只有同时收到当前 generation 的成功事件、观察到轨迹曾为 active 后回到 inactive、连接仍有效时才成功；MOVEJ 还要求六个关节都落入 `joint_goal_tolerance_deg`。如果 MOVEJ 提交前回读关节已经在目标容差内，驱动直接返回 `motion already at target`，不再等待控制器产生一条空轨迹。反馈阶段依次为 `VALIDATING`、`SUBMITTING`、`EXECUTING`，停止时进入 `STOPPING`，并持续返回当前关节角、活动坐标、API2 状态和详情。Action cancel 使用 `rm_set_arm_stop()` 并等待 inactive；如果已提交目标没有可关联的完成事件，驱动会在确认 inactive 后自动重建该臂 SDK 事件通道，再允许下一条目标；`/l|m|r/stop` 抢占 ownership 并使用 `rm_set_arm_stop()`。
+一个目标只有同时收到当前 generation 的成功事件、观察到轨迹曾为 active 后回到 inactive、连接仍有效时才成功；MOVEJ 还要求六个关节都落入 `joint_goal_tolerance_deg`。如果 MOVEJ 提交前回读关节已经在目标容差内，驱动直接返回 `motion already at target`，不再等待控制器产生一条空轨迹。MOVEL 同理：提交前用当前关节做正解，得到 TCP 在目标参考系（与 `get_current_pose` 同一条路径）里的位姿；位置差不超过 1 mm 且姿态差不超过 0.5° 时也直接返回 `motion already at target`。控制器对零长度 MOVEL 不发完成事件，不这样处理目标会一直等到超时，随后急停并隔离该臂的事件通道（2026-12-11 SJD 上 pose6d 抓取树的退回分支在手臂已位于准备位时 `MoveL` 回准备位，60 s 后超时）。读不到位姿（关节状态或正解失败）时照常提交。反馈阶段依次为 `VALIDATING`、`SUBMITTING`、`EXECUTING`，停止时进入 `STOPPING`，并持续返回当前关节角、活动坐标、API2 状态和详情。Action cancel 使用 `rm_set_arm_stop()` 并等待 inactive；如果已提交目标没有可关联的完成事件，驱动会在确认 inactive 后自动重建该臂 SDK 事件通道，再允许下一条目标；`/l|m|r/stop` 抢占 ownership 并使用 `rm_set_arm_stop()`。
 
 以下命令可在 mock 服务运行时验证完整 Action，不会连接真机：
 
@@ -203,7 +209,7 @@ ros2 action send_goal /l/execute_motion realman_msgs/action/ExecuteMotion \
 
 ## 坐标系与 motion gate
 
-`config/ros/realman_coordinates.yaml` 是工具和工作坐标的权威期望状态。每个工具包含控制器名、namespaced ROS frame、位置（m）、`quaternion_wxyz`、负载（kg）和质心（m）；工作坐标包含控制器名、ROS frame、位置和四元数。默认三臂工具为 `tcpgrip`（夹爪抓取中心：法兰 +Z 0.25 m，姿态同法兰；所有抓取任务默认用它），工作坐标为 `cell`。
+`config/ros/realman_coordinates.yaml` 是工具和工作坐标的权威期望状态。每个工具包含控制器名、namespaced ROS frame、位置（m）、`quaternion_wxyz`、负载（kg）和质心（m）；工作坐标包含控制器名、ROS frame、位置和四元数。默认三臂工具为 `tcpgrip`（夹爪指垫中心，姿态同法兰；所有抓取任务默认用它。`l` 为法兰 +Z 0.212 m，`r` 为实测的 0.231 m，`m` 仍为 0.25 m），工作坐标为 `cell`。
 
 RealMan RM65 控制器的 `rm_get_current_tool_frame()` 回读中，`rm_frame_t.x/y/z` 质心字段使用毫米；驱动适配器在 SDK 边界将其转换为米后再交给坐标管理器。工具配置、`rm_set_manual_tool_frame()`/`rm_update_tool_frame()` 写入以及项目内部接口统一使用米。不要为了适配该回读值把 `config/ros/realman_coordinates.yaml` 中的质心改成毫米。
 

@@ -36,6 +36,14 @@ def test_ok_detection_writes_report_and_overlays(tmp_path):
     [row] = report["instances"]
     assert row["class_name"] == "plug" and row["selected"] is True and row["pose_reliable"] is True
     assert report["grasp"]["instance_id"] == row["instance_id"] and report["grasp"]["T_camera_grasp_tcp"]
+    assert report["depth_file"] == "depth.npz"
+    with np.load(directory / "depth.npz") as data:
+        assert data["depth_m"].dtype == np.float16 and data["depth_m"].shape == (40, 40)
+        ids = list(data["instance_ids"])
+        assert str(data["arm_id"]) == "r"
+        assert len(ids) == 1 and ids[0].endswith(":0")
+        assert ids == list(trace["instances"].keys())
+        assert data["mask_0"].dtype == np.uint8 and data["mask_0"].sum() == 100
 
 
 def test_failure_without_frame_still_writes_report(tmp_path):
@@ -87,9 +95,10 @@ def test_table_grasps_become_markers_and_a_table_summary(tmp_path):
     contact = pose.copy()
     frame = {"rgb": np.zeros((480, 640, 3), np.uint8), "K": K, "camera_frame": "cam", "T_base_camera": None}
     stats = {"grasps_total": 40, "passed_cheap": 3, "rejected_by": {"DOWN_ANGLE_EXCEEDED": 37},
+             "covered": {"pixels": 4, "rejected": False},
              "checked": [{"grasp_id": "t4", "T_camera_contact": contact.tolist(), "status": "candidate", "reason": None},
                          {"grasp_id": "t1", "T_camera_contact": contact.tolist(), "status": "rejected",
-                          "reason": "GRASP_PATH_COLLISION"}]}
+                          "reason": "GRASP_PATH_COLLISION", "part": "finger"}]}
     trace = {"frame": frame, "instances": {"o:0": {"status": "ok"}},
              "poses": [{"instance_id": "o:0", "status": "ok", "pose_reliable": True, "pose_camera_object": pose.tolist()}],
              "rows": [{"instance_id": "o:0"}], "table": {"o:0": stats},
@@ -97,9 +106,9 @@ def test_table_grasps_become_markers_and_a_table_summary(tmp_path):
     report = build_report({"run_id": "x"}, trace, None)
     row = report["instances"][0]
     assert row["table"] == {"grasps_total": 40, "passed_cheap": 3, "checked": 2, "rejected_by": {"DOWN_ANGLE_EXCEEDED": 37},
-                            "best": {"grasp_id": "t4", "table_score": .8, "joint_travel": None}}
-    assert [(m["grasp_id"], m["status"]) for m in row["grasps"]] == [("t4", "selected"), ("t1", "rejected")]
-    assert row["grasps"][1]["reason"] == "GRASP_PATH_COLLISION"
+                            "best": {"grasp_id": "t4", "table_score": .8, "joint_travel": None},
+                            "covered": {"pixels": 4, "rejected": False}}
+    assert row["grasps"][1]["reason"] == "GRASP_PATH_COLLISION" and row["grasps"][1]["part"] == "finger"
     assert row["grasps"][0]["pixel"] == [320, 240]
     assert report["grasp"]["table_score"] == .8
     assert report.get("table_problem") is None
@@ -130,3 +139,20 @@ def test_unreliable_pose_on_table_object_emits_no_disc_markers():
     row = report["instances"][0]
     # Unreliable pose on a table object: no disc annotation markers emitted
     assert not row.get("grasps")
+
+
+def test_table_failure_is_reported_per_instance():
+    from pose6d_perception.debug_bundle import build_report
+
+    trace = {"instances": {"o:0": {"status": "ok"}, "o:1": {"status": "ok"}},
+             "poses": [{"instance_id": "o:0", "status": "ok"}, {"instance_id": "o:1", "status": "ok"}],
+             "rows": [{"instance_id": "o:0", "selection_status": "unavailable", "selection_reason": "GRASP_TABLE_FAILED",
+                       "table_problem": "RuntimeError: a"},
+                      {"instance_id": "o:1", "selection_status": "unavailable", "selection_reason": "GRASP_TABLE_FAILED",
+                       "table_problem": "RuntimeError: b"}],
+             "table_problem": "o:0: RuntimeError: a; o:1: RuntimeError: b",
+             "table_problems": {"o:0": "RuntimeError: a", "o:1": "RuntimeError: b"}}
+    report = build_report({"run_id": "x"}, trace, None)
+    assert [row["table_problem"] for row in report["instances"]] == ["RuntimeError: a", "RuntimeError: b"]
+    assert report["table_problems"] == {"o:0": "RuntimeError: a", "o:1": "RuntimeError: b"}
+    assert report["table_problem"] == "o:0: RuntimeError: a; o:1: RuntimeError: b"

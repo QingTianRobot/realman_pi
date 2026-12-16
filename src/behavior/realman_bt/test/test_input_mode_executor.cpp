@@ -230,6 +230,16 @@ void testMoveJHasNoModeInterfaces() {
           "MoveJ dry-run stopped working");
 }
 
+// pose6d_pick.xml loads with every node registered and a dry run reaches SUCCESS, although its poses and the
+// gripper opening only exist after a live detection.
+void testPose6dPickTreeDryRunSucceeds() {
+  Fixture f;
+  f.load(readFile(std::filesystem::path(BT_TEST_CONFIG_DIR) / "pose6d_pick.xml"));
+  f.start();
+  require(f.until([&] { return f.snapshot().find("\"success\":1") != std::string::npos; }),
+          "pose6d_pick dry run did not succeed");
+}
+
 void testInvalidConfigurationFailsConstruction() {
   for (const auto timeout : {0, -1}) {
     Fixture f;
@@ -519,6 +529,7 @@ int main(int argc, char** argv) {
     testCatalogSelectionAndLateSubscriber();
     testSubscriberConnectedBeforePublisher();
     testMoveJHasNoModeInterfaces();
+  testPose6dPickTreeDryRunSucceeds();
     testInvalidConfigurationFailsConstruction();
     testBranchExceptionPublishesFailureAndRecovers();
     testTimeoutPublishesFailedDetail();

@@ -334,6 +334,7 @@ def make_coordinator(
     recover_event_channel=None,
     stop_timeout_sec: float = 2.0,
     before_motion=None,
+    current_pose=None,
 ) -> tuple[MotionCoordinator, FakeAdapter, FakeClock, ArmOwnership]:
     adapter = adapter or FakeAdapter()
     clock = clock or FakeClock()
@@ -367,6 +368,7 @@ def make_coordinator(
         poll_period_sec=0.01,
         stop_timeout_sec=stop_timeout_sec,
         **({"before_motion": before_motion} if before_motion is not None else {}),
+        **({"current_pose": current_pose} if current_pose is not None else {}),
     )
     return coordinator, adapter, clock, ownership
 
@@ -2126,3 +2128,63 @@ def test_arm_ownership_is_atomic_and_release_is_idempotent():
     ownership.release("l")
     ownership.release("l")
     assert ownership.is_busy("l") is False
+
+
+# A MOVEL to where the TCP already is never gets a controller completion event (2026-12-11 on SJD: the pick tree's
+# back-off "MoveL up to prepare" ran while the arm was already at prepare, timed out after 60 s and quarantined r).
+
+
+def test_movel_already_at_target_succeeds_without_submission():
+    asked = []
+
+    def current_pose(reference_type, reference_name):
+        asked.append((reference_type, reference_name))
+        return (0.1, 0.2, 0.3), (-1.0, 0.0, 0.0, 0.0)   # q and -q are the same rotation
+
+    coordinator, adapter, _, ownership = make_coordinator(current_pose=current_pose)
+    handle = FakeGoalHandle(pose_goal(CommandType.MOVEL))
+    assert coordinator.goal_callback(handle.request) == FakeGoalResponse.ACCEPT
+
+    result = coordinator.execute(handle)
+
+    assert result.success is True
+    assert result.terminal_state == FakeResult.SUCCEEDED
+    assert result.message == "motion already at target"
+    assert asked == [(ReferenceType.WORK, "cell")]
+    assert [call for call in adapter.calls if call[0] == "movel"] == []
+    assert ownership.is_busy("l") is False
+
+
+@pytest.mark.parametrize(
+    "pose",
+    [
+        ((0.1, 0.2, 0.302), (1.0, 0.0, 0.0, 0.0)),                       # 2 mm away
+        ((0.1, 0.2, 0.3), (0.99996, 0.0, 0.0, 0.00873)),                  # 1 deg about z
+    ],
+)
+def test_movel_near_but_not_at_target_is_submitted(pose):
+    coordinator, adapter, clock, _ = make_coordinator(current_pose=lambda *_: pose)
+    handle = FakeGoalHandle(pose_goal(CommandType.MOVEL))
+    complete_after_first_poll(coordinator, adapter, clock)
+
+    result = coordinator.execute(handle)
+
+    assert result.success is True
+    assert any(call[0] == "movel" for call in adapter.calls)
+
+
+@pytest.mark.parametrize("failure", ["raise", "none"])
+def test_movel_is_submitted_when_the_current_pose_is_unknown(failure):
+    def current_pose(*_):
+        if failure == "raise":
+            raise ValueError("forward kinematics failed")
+        return None
+
+    coordinator, adapter, clock, _ = make_coordinator(current_pose=current_pose)
+    handle = FakeGoalHandle(pose_goal(CommandType.MOVEL))
+    complete_after_first_poll(coordinator, adapter, clock)
+
+    result = coordinator.execute(handle)
+
+    assert result.success is True
+    assert any(call[0] == "movel" for call in adapter.calls)

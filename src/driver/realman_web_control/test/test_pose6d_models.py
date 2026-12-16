@@ -148,6 +148,7 @@ def test_table_preview_returns_the_best_first(tmp_path):
     preview = s.table_preview("cube", "draft", 2)
     assert [g["score"] for g in preview["grasps"]] == [.9, .5]
     assert len(preview["grasps"][0]["T_O_G"]) == 4 and preview["mesh_scale_to_m"] == .001
+    assert preview["grasps"][0]["pad_offset_m"] == 0.0
     with pytest.raises(ModelError) as error:
         s.table_preview("cube", "enabled", 10)
     assert error.value.status == 404

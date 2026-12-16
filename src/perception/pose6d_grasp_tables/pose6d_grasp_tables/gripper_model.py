@@ -9,6 +9,8 @@ and clearance come from config/ros/pose6d_perception.yaml ``gripper:``.
 
 The fingers are modelled as straight 23 mm x finger_thickness slabs from the palm face to the pad tip, outside
 the open jaw; the linkage's real shape is ignored.
+
+``pad_offset_m`` moves the body back along -z so the contact sits nearer the fingertip (see the clutter spec §0).
 """
 
 from __future__ import annotations
@@ -52,24 +54,28 @@ class GripperModel:
         values["clearance_m"] = float(clearance)
         return cls(**values)
 
-    def classify(self, points_G: np.ndarray, widths: np.ndarray, openings: np.ndarray):
+    def classify(self, points_G: np.ndarray, widths: np.ndarray, openings: np.ndarray, offsets=None):
         """Per grasp k: the collision reason ('' when clear) and the entry depth.
 
         ``points_G`` (K, N, 3) are object surface points in each grasp's G frame; ``widths`` the contact widths and
-        ``openings`` the open jaw gaps. The entry depth is how far object points reach back (toward -z) inside the
-        jaw column |x| <= pad/2, |y| <= opening/2; 0 when nothing is behind the grasp centre.
+        ``openings`` the open jaw gaps. ``offsets`` (K,) are the pad offsets: the gripper body sits that far back
+        along -z, so the contact at G is that far from the pad centre toward the fingertip. The entry depth is how
+        far object points reach back (toward -z) from G inside the jaw column |x| <= pad/2, |y| <= opening/2;
+        0 when nothing is behind the grasp centre. It does not depend on the offset.
         """
         x, y, z = points_G[..., 0], points_G[..., 1], points_G[..., 2]
+        shift = np.zeros(len(points_G)) if offsets is None else np.asarray(offsets, dtype=np.float64)
+        zb = z + shift[:, None]                       # z in the gripper body frame (pad centre at 0)
         ax, ay = np.abs(x), np.abs(y)
         inner = 0.5 * np.asarray(openings, dtype=np.float64)[:, None]
         half_width = 0.5 * np.asarray(widths, dtype=np.float64)[:, None]
         in_pad_x = ax <= 0.5 * self.pad_width_m
-        closing = (in_pad_x & (np.abs(z) <= 0.5 * self.pad_length_m)
+        closing = (in_pad_x & (np.abs(zb) <= 0.5 * self.pad_length_m)
                    & (ay > half_width + CONTACT_TOLERANCE_M) & (ay < inner))
-        finger = (in_pad_x & (z >= -self.palm_face_m) & (z <= 0.5 * self.pad_length_m)
+        finger = (in_pad_x & (zb >= -self.palm_face_m) & (zb <= 0.5 * self.pad_length_m)
                   & (ay >= inner) & (ay <= inner + self.finger_thickness_m))
         palm = ((ax <= self.palm_half_m) & (ay <= self.palm_half_m)
-                & (z <= -self.palm_face_m) & (z >= -self.palm_back_m))
+                & (zb <= -self.palm_face_m) & (zb >= -self.palm_back_m))
         reasons = np.full(len(points_G), "", dtype="<U40")
         reasons[closing.any(axis=1)] = "closing_blocked"
         reasons[finger.any(axis=1)] = "finger_overlaps_object_when_open"
@@ -77,3 +83,14 @@ class GripperModel:
         column = in_pad_x & (ay <= inner) & (z <= 0)
         entry = np.where(column, -z, 0.0).max(axis=1)
         return reasons, entry
+
+    def boxes_G(self, opening: float, offset: float = 0.0) -> dict:
+        """Open-jaw finger and palm boxes in G as {name: (lo, hi)}: the shapes ``classify`` tests against."""
+        inner, thickness = 0.5 * float(opening), self.finger_thickness_m
+        half_x, half_palm = 0.5 * self.pad_width_m, self.palm_half_m
+        tip = 0.5 * self.pad_length_m - offset
+        face = -self.palm_face_m - offset
+        back = -self.palm_back_m - offset
+        return {"finger_pos": (np.array([-half_x, inner, face]), np.array([half_x, inner + thickness, tip])),
+                "finger_neg": (np.array([-half_x, -inner - thickness, face]), np.array([half_x, -inner, tip])),
+                "palm": (np.array([-half_palm, -half_palm, back]), np.array([half_palm, half_palm, face]))}

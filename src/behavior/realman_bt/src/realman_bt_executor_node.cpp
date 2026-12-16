@@ -9,20 +9,25 @@
 #include <utility>
 
 #include "bt_core/xml_parser.hpp"
+#include "bt_nodes/action/always_failure_node.hpp"
 #include "bt_nodes/control/fallback_node.hpp"
 #include "bt_nodes/control/reactive_fallback_node.hpp"
 #include "bt_nodes/control/reactive_sequence_node.hpp"
 #include "bt_nodes/control/sequence_node.hpp"
 #include "bt_nodes/data/check_bool_node.hpp"
+#include "bt_nodes/data/set_blackboard_node.hpp"
 #include "bt_nodes/data/set_bool_node.hpp"
 #include "bt_nodes/decorator/repeat_node.hpp"
 #include "bt_nodes/decorator/retry_node.hpp"
+#include "bt_nodes/timer/delay_node.hpp"
 #include "realman_bt/cartesian_velocity_for_duration_node.hpp"
 #include "realman_bt/detect_pose6d_target_node.hpp"
 #include "realman_bt/gripper_ready_node.hpp"
+#include "realman_bt/gripper_width_nodes.hpp"
 #include "realman_bt/input_mode_nodes.hpp"
 #include "realman_bt/motion_dwell_monitor_node.hpp"
 #include "realman_bt/move_j_node.hpp"
+#include "realman_bt/move_l_node.hpp"
 #include "realman_bt/policy_run_node.hpp"
 #include "realman_bt/policy_task_params.hpp"
 #include "realman_bt/prepare_keyboard_work_node.hpp"
@@ -162,12 +167,18 @@ RealmanBtExecutorNode::RealmanBtExecutorNode(const rclcpp::NodeOptions& options)
   factory_.registerNodeType<bt_nodes::RetryNode>("Retry");
   factory_.registerNodeType<bt_nodes::SetBoolNode>("SetBool");
   factory_.registerNodeType<bt_nodes::CheckBoolNode>("CheckBool");
+  factory_.registerNodeType<bt_nodes::SetBlackboardNode>("SetBlackboard");
+  factory_.registerNodeType<bt_nodes::DelayNode>("Delay");
+  factory_.registerNodeType<bt_nodes::AlwaysFailureNode>("AlwaysFailure");
   factory_.registerNodeType<RetryUnlessFaultNode>("RetryUnlessFault");
   factory_.registerNodeType<MotionDwellMonitorNode>("MotionDwellMonitor");
   factory_.registerNodeType<GripperReadyNode>("GripperReady");
+  factory_.registerNodeType<GripperOpenToNode>("GripperOpenTo");
+  factory_.registerNodeType<GripperCloseCheckNode>("GripperCloseCheck");
   factory_.registerNodeType<PolicyRunNode>("PolicyRun");
   factory_.registerNodeType<WhiteObjectsRemainNode>("WhiteObjectsRemain");
   factory_.registerNodeType<DetectPose6dTargetNode>("DetectPose6dTarget");
+  factory_.registerNodeType<RememberAvoidPositionNode>("RememberAvoidPosition");
   factory_.registerNodeType<WhileGraspHeldNode>("WhileGraspHeld");
   factory_.registerNodeType<SelectInputModeNode>("SelectInputMode");
   factory_.registerNodeType<InputModeGuardNode>("InputModeGuard");
@@ -183,6 +194,7 @@ RealmanBtExecutorNode::RealmanBtExecutorNode(const rclcpp::NodeOptions& options)
   factory_.registerNodeType<PikaMixedInputNode>("PikaMixedInput");
   factory_.registerNodeType<IdleInputNode>("IdleInput");
   factory_.registerNodeType<MoveJNode>("MoveJ");
+  factory_.registerNodeType<MoveLNode>("MoveL");
   factory_.registerNodeType<ThreeArmMoveJNode>("ThreeArmMoveJ");
   factory_.registerNodeType<RotateJointNode>("RotateJoint");
   factory_.registerNodeType<MoveJointToNode>("MoveJointTo");

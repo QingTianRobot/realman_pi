@@ -257,9 +257,11 @@ function renderInstances(rows: InstanceRow[]) {
   instanceCount.textContent = String(rows.length);
   instancesBody.innerHTML = rows.length ? rows.map((row, index) => {
     const pose = row.pose_status ? `${escapeHtml(row.pose_status)}${row.pose_reliable === true ? " · 可靠" : row.pose_reliable === false ? " · 不可靠" : ""}` : "—";
-    const verdict = row.selected ? `<b class="chosen">选中</b>` : escapeHtml([row.selection_status, row.selection_reason].filter(Boolean).join(" · ") || row.segmentation_message || "—");
+    const reasonText = row.selection_reason && SELECTION_REASON_TEXT[row.selection_reason];
+    const verdict = row.selected ? `<b class="chosen">选中</b>` : escapeHtml([row.selection_status, row.selection_reason, reasonText].filter(Boolean).join(" · ") || row.segmentation_message || "—");
+    const tableProblem = row.table_problem ? `<div class="reasons">${escapeHtml(row.table_problem)}</div>` : "";
     const rejections = (row.rejection_reasons ?? []).length ? `<div class="reasons">${escapeHtml(row.rejection_reasons.join(", "))}</div>` : "";
-    return `<tr class="instance-line${row.selected ? " selected" : ""}" data-instance="${index}"><td><span class="swatch" style="background:${PALETTE[row.colour_index ?? 0]}"></span></td><td>${escapeHtml(row.class_name ?? "—")}</td><td>${fmt(row.confidence)}</td><td>${escapeHtml(row.mask_pixels ?? 0)}</td><td>${escapeHtml(row.valid_depth_pixels ?? 0)}</td><td>${pose}${row.pose_score !== undefined && row.pose_score !== null ? `<div class="reasons">score ${fmt(row.pose_score)}</div>` : ""}</td><td>${fmt(row.within_group, 1)} / ${fmt(row.reliability_threshold, 1)}</td><td>${escapeHtml(row.candidate_count ?? 0)}</td><td>${verdict}${rejections}</td></tr>`;
+    return `<tr class="instance-line${row.selected ? " selected" : ""}" data-instance="${index}"><td><span class="swatch" style="background:${PALETTE[row.colour_index ?? 0]}"></span></td><td>${escapeHtml(row.class_name ?? "—")}</td><td>${fmt(row.confidence)}</td><td>${escapeHtml(row.mask_pixels ?? 0)}</td><td>${escapeHtml(row.valid_depth_pixels ?? 0)}</td><td>${pose}${row.pose_score !== undefined && row.pose_score !== null ? `<div class="reasons">score ${fmt(row.pose_score)}</div>` : ""}</td><td>${fmt(row.within_group, 1)} / ${fmt(row.reliability_threshold, 1)}</td><td>${escapeHtml(row.candidate_count ?? 0)}</td><td>${verdict}${tableProblem}${rejections}</td></tr>`;
   }).join("") : `<tr><td colspan="9" class="hint">这次识别没有分割出实例。</td></tr>`;
 }
 
@@ -282,7 +284,12 @@ function renderGrasp(report: Report) {
       <div><dt>WAPR 得分</dt><dd>${fmt(outcome.score)}</dd></div>
       <div><dt>夹爪朝向 roll</dt><dd>${fmt(chosen.roll_degrees, 1)}°</dd></div>
       <div><dt>物体宽度 (夹爪间)</dt><dd>${fmt((chosen.object_width_m ?? NaN) * 1000, 1)} mm</dd></div>
+      <div><dt>下降前张开到</dt><dd>${fmt((chosen.required_opening_m ?? NaN) * 1000, 0)} mm（不要全开）</dd></div>
       <div><dt>接触点高度 (base z)</dt><dd>${fmt((chosen.contact_z_base_m ?? NaN) * 1000, 1)} mm</dd></div>
+      <div class="wide"><dt>路径检查</dt><dd>${outcome.motion_checked
+        ? `采集位 → 过渡位 → 预备点 → 直线到抓取点，与其他臂最小间隙 ${fmt((outcome.arm_clearance_m ?? NaN) * 1000, 0)} mm`
+        : "未检查（不要运动）"}</dd></div>
+      <div class="wide"><dt>过渡位关节 (°)</dt><dd>${outcome.motion_checked ? list(outcome.transit_joint_degrees, 2) : "—"}</dd></div>
       <div class="wide"><dt>预备点 position (mm, ${escapeHtml(report.arm_id)}/base_link)</dt><dd>${mm(outcome.prepare_position_m)}</dd></div>
       <div class="wide"><dt>预备点 quaternion (w, x, y, z)</dt><dd>${list(outcome.prepare_quaternion_wxyz, 4)}</dd></div>
       <div class="wide"><dt>预备点关节 (°)</dt><dd>${list(outcome.prepare_joint_degrees, 2)}</dd></div>
@@ -330,7 +337,21 @@ const GRASP_REASON_TEXT: Record<string, string> = {
   NO_ROLL_WITH_GRASP_AND_PREPARE_IK: "IK 不可达", GRASP_CHECK_UNAVAILABLE: "IK 检查失败", OBJECT_WIDER_THAN_GRIPPER: "物体过宽",
   JAW_AXIS_UNAVAILABLE: "夹爪方向不可用", INVALID_CONTACT_OR_PREPARE_POSE: "接触位无效", ANNOTATION_DEPRECATED: "标注已停用",
   GRASP_IK_UNREACHABLE: "抓取位 IK 无解", PREPARE_IK_UNREACHABLE: "准备位 IK 无解",
-  WIDTH_EXCEEDS_GRIPPER: "宽度超夹爪开口", TABLE_FILTERED: "抓取表预筛选淘汰",
+  WIDTH_EXCEEDS_GRIPPER: "宽度超夹爪开口", WIDTH_BELOW_MINIMUM: "宽度小于最小夹持宽度", TABLE_FILTERED: "抓取表预筛选淘汰",
+  DEPTH_MISSING_OR_OCCLUDED: "深度缺失或遮挡", BIN_COLLISION: "料箱碰撞", OBJECT_COVERED: "物体被压住", POSE_OUTSIDE_IMAGE: "位姿不在图像内",
+  // motion_plan (pose6d_perception/motion_plan.py); texts as MOTION_TEXTS in selection.py.
+  ARM_PATH_COLLISION: "路径碰到其他机械臂", APPROACH_IK_UNREACHABLE: "直线接近路径 IK 无解",
+  APPROACH_BRANCH_JUMP: "直线接近时 IK 换解", APPROACH_NOT_LINEAR: "无法直线接近", TRANSIT_IK_UNREACHABLE: "过渡位 IK 无解",
+};
+// Same texts as WALL_TEXTS in pose6d_perception/selection.py.
+const BIN_WALL_TEXT: Record<string, string> = {
+  floor: "箱底", wall_x_neg: "x− 箱壁", wall_x_pos: "x+ 箱壁", wall_y_neg: "y− 箱壁", wall_y_pos: "y+ 箱壁",
+  prepare_outside_bin: "准备位不在箱口内",
+};
+// Instance-level selection_reason codes that need words (the others are shown as their code).
+const SELECTION_REASON_TEXT: Record<string, string> = {
+  GRASP_TABLE_UNAVAILABLE: "抓取表不可用",
+  GRASP_TABLE_FAILED: "抓取表不可用或筛选出错，已配置料箱，不回退到接触圆盘",
 };
 function graspVerdict(marker: Record<string, any>) {
   if (marker.status === "selected") return "选中";
@@ -338,6 +359,10 @@ function graspVerdict(marker: Record<string, any>) {
   if (marker.status === "unscreened") return "位姿不可靠，未筛选";
   if (marker.status !== "rejected") return "—";
   if (marker.reason === "DOWN_ANGLE_EXCEEDED") return `下压角 ${fmt(marker.down_angle_deg, 1)}° > ${fmt(marker.maximum_down_angle_deg, 0)}°`;
+  const PARTS: Record<string, string> = { finger: "手指", palm: "掌部", wrist: "腕部" };
+  if (marker.reason === "GRASP_PATH_COLLISION" && marker.part === "support") return "夹爪指尖会碰到带面";
+  if (marker.reason === "GRASP_PATH_COLLISION" && marker.part) return `夹爪${PARTS[marker.part] ?? marker.part}路径有障碍`;
+  if (marker.reason === "BIN_COLLISION" && marker.wall) return `料箱碰撞（${BIN_WALL_TEXT[marker.wall] ?? marker.wall}）`;
   return GRASP_REASON_TEXT[marker.reason] ?? String(marker.reason ?? "淘汰");
 }
 

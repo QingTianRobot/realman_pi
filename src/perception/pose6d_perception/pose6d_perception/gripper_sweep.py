@@ -56,13 +56,30 @@ def camera_rays(K, shape) -> np.ndarray:
     return _rays(np.ascontiguousarray(K, dtype=np.float64).tobytes(), int(shape[0]), int(shape[1]))
 
 
+def inverse_directions(directions):
+    """Per-axis reciprocals of ``directions`` (..., 3) for ``slab_intervals``: three contiguous arrays, computed
+    once per ray set instead of once per box."""
+    directions = np.where(np.abs(directions) < 1e-12, 1e-12, directions)
+    return tuple(np.ascontiguousarray(1.0 / directions[..., axis]) for axis in range(3))
+
+
+def slab_intervals(origin, inverse, lo, hi):
+    """Slab test of rays ``origin + t * directions`` (``inverse`` from ``inverse_directions``) against the box
+    [lo, hi]: (near, far), near >= far = miss. Axis by axis with element-wise min/max: the same values as a
+    reduction over the last axis of an (..., 3) array, several times faster in numpy."""
+    near = far = None
+    for axis in range(3):
+        t1 = (float(lo[axis]) - float(origin[axis])) * inverse[axis]
+        t2 = (float(hi[axis]) - float(origin[axis])) * inverse[axis]
+        enter, leave = np.minimum(t1, t2), np.maximum(t1, t2)
+        near = enter if near is None else np.maximum(near, enter)
+        far = leave if far is None else np.minimum(far, leave)
+    return near, far
+
+
 def ray_box_intervals(origin, directions, lo, hi):
     """Slab test of rays ``origin + t * directions`` against the box [lo, hi]: (near, far), near >= far = miss."""
-    directions = np.where(np.abs(directions) < 1e-12, 1e-12, directions)
-    inverse = 1.0 / directions
-    t1 = (np.asarray(lo) - origin) * inverse
-    t2 = (np.asarray(hi) - origin) * inverse
-    return np.minimum(t1, t2).max(axis=-1), np.maximum(t1, t2).min(axis=-1)
+    return slab_intervals(origin, inverse_directions(directions), lo, hi)
 
 
 def _roi(K, T, boxes, near_plane, shape):
@@ -102,6 +119,11 @@ def _largest_cluster(cv2, hit) -> int:
     return int(stats[1:, cv2.CC_STAT_AREA].max())
 
 
+# The two limits a screening profile relaxes without changing what the depth pixels show: ``measure_sweep`` does
+# not use them, so one measurement serves every profile (``sweep_verdict`` applies them).
+VERDICT_KEYS = ("minimum_cluster_pixels", "minimum_observed_fraction")
+
+
 def check_sweep(depth_m, K, T_camera_grasp, boxes, self_mask=None, config=None, support_plane=None) -> dict:
     """Ray-test the swept ``boxes`` (from ``swept_boxes``) at grasp pose ``T_camera_grasp`` against ``depth_m``.
 
@@ -110,6 +132,14 @@ def check_sweep(depth_m, K, T_camera_grasp, boxes, self_mask=None, config=None, 
     collision (``part`` = the part with the largest hit cluster, ``pixels`` its size) or unobserved (too little
     valid depth over the observed silhouette). With ``support_plane``, a fingertip below the support's clearance is
     a ``support`` collision first, and ``support_clearance_m`` reports the lowest fingertip corner's height."""
+    return sweep_verdict(measure_sweep(depth_m, K, T_camera_grasp, boxes, self_mask, config, support_plane), config)
+
+
+def measure_sweep(depth_m, K, T_camera_grasp, boxes, self_mask=None, config=None, support_plane=None) -> dict:
+    """The threshold-free part of ``check_sweep``: the fingertip support clearance (``support`` True when it is
+    below ``support_clearance_m``; nothing else is measured then), whether the sweep projects into the image
+    (``in_image``), the largest hit cluster per part (``sizes``) and the observed fraction of the silhouette.
+    ``VERDICT_KEYS`` of ``config`` are not used."""
     import cv2
 
     cfg = {**DEFAULTS, **(config or {})}
@@ -117,16 +147,16 @@ def check_sweep(depth_m, K, T_camera_grasp, boxes, self_mask=None, config=None, 
     K = np.asarray(K, dtype=np.float64)
     T = np.asarray(T_camera_grasp, dtype=np.float64)
     near_plane = float(cfg["near_plane_m"])
-    result = {"status": "unobserved", "part": None, "pixels": 0, "observed_fraction": 0.0,
-              "reason": "DEPTH_MISSING_OR_OCCLUDED"}
+    measure = {"support": False, "in_image": False, "sizes": {}, "observed_fraction": 0.0}
     if support_plane is not None:
         clearance = fingertip_clearance(T, boxes, support_plane)
-        result["support_clearance_m"] = clearance
+        measure["support_clearance_m"] = clearance
         if clearance is not None and clearance < float(cfg["support_clearance_m"]):
-            return {**result, "status": "collision", "part": "support", "reason": "GRASP_PATH_COLLISION"}
+            return {**measure, "support": True}
     roi = _roi(K, T, boxes, near_plane, depth.shape)
     if roi is None:
-        return result
+        return measure
+    measure["in_image"] = True
     v0, v1, u0, u1 = roi
     stride = max(1, math.ceil(math.sqrt((v1 - v0) * (u1 - u0) / cfg["maximum_roi_pixels"])))
     window = (slice(v0, v1, stride), slice(u0, u1, stride))
@@ -139,32 +169,47 @@ def check_sweep(depth_m, K, T_camera_grasp, boxes, self_mask=None, config=None, 
         own = own | (valid & (d < self_view))      # the robot's own gripper in a wrist camera's view
     R = T[:3, :3]
     origin = -R.T @ T[:3, 3]                    # camera centre in G
-    directions = rays @ R                       # R^T r for every ray (row form)
+    inverse = inverse_directions(rays @ R)      # R^T r for every ray (row form), per-axis reciprocals
     tolerance = float(cfg["depth_tolerance_m"])
     tip_length = float(cfg["observed_tip_length_m"])
     hits, crossed, tips = {}, {}, np.zeros(d.shape, bool)
     for part, lo, hi in boxes:
-        near, far = ray_box_intervals(origin, directions, lo, hi)
+        near, far = slab_intervals(origin, inverse, lo, hi)
         through = far > np.maximum(near, near_plane)
         hits[part] = hits.get(part, np.zeros(d.shape, bool)) | (through & valid & ~own & (d <= far + tolerance))
         crossed[part] = crossed.get(part, np.zeros(d.shape, bool)) | through
         if part == "finger" and tip_length > 0:
             tip_lo = np.array(lo, dtype=np.float64)
             tip_lo[2] = max(tip_lo[2], float(hi[2]) - tip_length)
-            tip_near, tip_far = ray_box_intervals(origin, directions, tip_lo, hi)
+            tip_near, tip_far = slab_intervals(origin, inverse, tip_lo, hi)
             tips |= tip_far > np.maximum(tip_near, near_plane)
-    sizes = {part: _largest_cluster(cv2, hit) for part, hit in hits.items()}
-    part = max(sizes, key=sizes.get, default=None)
-    if part is not None and sizes[part] >= cfg["minimum_cluster_pixels"]:
-        return {**result, "status": "collision", "part": part, "pixels": sizes[part], "reason": "GRASP_PATH_COLLISION"}
+    measure["sizes"] = {part: _largest_cluster(cv2, hit) for part, hit in hits.items()}
     silhouette = np.zeros(d.shape, bool)
     for name in OBSERVED_PARTS:
         silhouette |= crossed.get(name, False)
     if tip_length > 0:
         silhouette = tips
     total = int(silhouette.sum())
-    fraction = float((silhouette & (valid | own)).sum()) / total if total else 0.0
-    result["observed_fraction"] = fraction
-    if fraction < cfg["minimum_observed_fraction"]:
+    measure["observed_fraction"] = float((silhouette & (valid | own)).sum()) / total if total else 0.0
+    return measure
+
+
+def sweep_verdict(measure, config=None) -> dict:
+    """``check_sweep``'s result from a ``measure_sweep`` measurement and the ``VERDICT_KEYS`` limits of ``config``."""
+    cfg = {**DEFAULTS, **(config or {})}
+    result = {"status": "unobserved", "part": None, "pixels": 0, "observed_fraction": 0.0,
+              "reason": "DEPTH_MISSING_OR_OCCLUDED"}
+    if "support_clearance_m" in measure:
+        result["support_clearance_m"] = measure["support_clearance_m"]
+    if measure["support"]:
+        return {**result, "status": "collision", "part": "support", "reason": "GRASP_PATH_COLLISION"}
+    if not measure["in_image"]:
+        return result
+    sizes = measure["sizes"]
+    part = max(sizes, key=sizes.get, default=None)
+    if part is not None and sizes[part] >= cfg["minimum_cluster_pixels"]:
+        return {**result, "status": "collision", "part": part, "pixels": sizes[part], "reason": "GRASP_PATH_COLLISION"}
+    result["observed_fraction"] = measure["observed_fraction"]
+    if measure["observed_fraction"] < cfg["minimum_observed_fraction"]:
         return result
     return {**result, "status": "clear", "reason": None}

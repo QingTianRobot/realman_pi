@@ -222,3 +222,29 @@ def test_manual_grasps_are_checked_before_better_automatic_ones(tmp_path):
     write_table(tmp_path / "t", grasps, meta)
     (best,), _, stats = screen(read_table(tmp_path / "t"), CountingIk())
     assert best["grasp_id"] == "t0" and stats["checked"][0]["grasp_id"] == "t0"
+
+
+def test_a_sweep_cache_re_judges_stored_measurements_without_new_ray_tests(tmp_path, monkeypatch):
+    import pose6d_perception.table_screening as ts
+
+    grasp_table = table(tmp_path, [top()], widths=[.02], scores=[.9], entry=[.01])
+    neighbour = object_box(pose((0, .03, .49)), (.06, .02, .04))
+    observation, own = scene(neighbour)
+    measured = []
+    real = ts.measure_sweep
+    monkeypatch.setattr(ts, "measure_sweep", lambda *args, **kwargs: measured.append(1) or real(*args, **kwargs))
+    cache = {}
+
+    def run(collision):
+        return screen_table_grasps(
+            observation, CAMERA_OBJECT, grasp_table, motion_config=MOTION, gripper=GRIPPER, collision_config=collision,
+            ik_port=CountingIk().port, T_flange_tcp=np.eye(4), joint_reference_degrees=[0] * 6,
+            joint_limits_degrees=([-178.] * 6, [178.] * 6), selection_config=validate_grasp_selection_config({}),
+            check_limit=20, base_frame="r/base_link", self_mask=own, sweep_cache=cache)
+
+    strict, _, _ = run(COLLISION)
+    assert strict == [] and len(measured) == 1
+    relaxed, _, _ = run({**COLLISION, "minimum_cluster_pixels": 10 ** 6})
+    assert len(relaxed) == 1 and len(measured) == 1            # same depth settings: no new ray test
+    run({**COLLISION, "depth_tolerance_m": .01})
+    assert len(measured) == 2                                  # a depth-side setting changed: measured again

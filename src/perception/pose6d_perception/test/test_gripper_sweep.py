@@ -131,3 +131,31 @@ def test_a_vga_check_stays_under_50_ms():
     # Best of 10 measures the check itself, not a busy build machine. Measured: ~9 ms on an
     # Apple M-series Mac, ~23 ms on the SJD robot host; 50 ms catches a real regression.
     assert min(timings) < .050
+
+
+def test_slab_intervals_equal_the_reduction_form_bit_for_bit():
+    from pose6d_perception.gripper_sweep import inverse_directions, slab_intervals
+
+    rng = np.random.default_rng(7)
+    directions = rng.normal(size=(200, 3))
+    directions[:5, 0] = 0.0                                 # rays parallel to a slab
+    directions[5:10, 1] = 1e-13
+    origin, lo, hi = rng.normal(size=3), np.array([-.1, -.2, -.3]), np.array([.2, .1, .05])
+    safe = np.where(np.abs(directions) < 1e-12, 1e-12, directions)
+    t1, t2 = (lo - origin) * (1.0 / safe), (hi - origin) * (1.0 / safe)      # the former ray_box_intervals
+    near, far = slab_intervals(origin, inverse_directions(directions), lo, hi)
+    assert np.array_equal(near, np.minimum(t1, t2).max(axis=-1))
+    assert np.array_equal(far, np.maximum(t1, t2).min(axis=-1))
+
+
+def test_one_measurement_serves_every_verdict_limit():
+    from pose6d_perception.gripper_sweep import measure_sweep, sweep_verdict
+
+    neighbour = object_box(pose((0, .03, .49)), (.04, .02, .04))
+    depth, own = scene(neighbour)
+    measure = measure_sweep(depth, K, grasp(), boxes(), own)
+    for limits in ({}, {"minimum_cluster_pixels": 10 ** 6}, {"minimum_observed_fraction": .99},
+                   {"minimum_cluster_pixels": 10 ** 6, "minimum_observed_fraction": 0.0}):
+        assert sweep_verdict(measure, limits) == check_sweep(depth, K, grasp(), boxes(), own, limits)
+    assert sweep_verdict(measure)["status"] == "collision"
+    assert sweep_verdict(measure, {"minimum_cluster_pixels": 10 ** 6})["status"] != "collision"

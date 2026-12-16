@@ -279,11 +279,11 @@ def test_profiles_are_tried_in_order_on_one_observation(tmp_path, monkeypatch):
     seen = []
     real = pl._screen_table_instance
 
-    def spy(item, obs, table, settings, ik_port, model, planner=None):
+    def spy(item, obs, table, settings, ik_port, model, planner=None, sweep_cache=None):
         seen.append(settings.raw["grasp_collision"]["minimum_cluster_pixels"])
         if settings.raw["grasp_collision"]["minimum_cluster_pixels"] < 15:
             return [], [{"grasp_id": "*", "reason": "GRASP_PATH_COLLISION"}], {}
-        return real(item, obs, table, settings, ik_port, model, planner)
+        return real(item, obs, table, settings, ik_port, model, planner, sweep_cache)
 
     monkeypatch.setattr(pl, "_screen_table_instance", spy)
     frame_, vision = scene_frame()
@@ -630,3 +630,31 @@ def test_the_avoid_radius_is_inclusive_and_configurable():
     near = detect(frame(), "plug", settings(), FakeVision(), ik(), avoid_positions_m=[[0.05, 0.0, 0.5]],
                   avoid_radius_m=0.05)
     assert near.reason == "no_candidate"
+
+
+def test_a_second_profile_reuses_the_first_ones_sweeps_and_ik_answers(tmp_path, monkeypatch):
+    import pose6d_perception.table_screening as ts
+
+    measured = []
+    real = ts.measure_sweep
+    monkeypatch.setattr(ts, "measure_sweep", lambda *args, **kwargs: measured.append(1) or real(*args, **kwargs))
+
+    def run(order):
+        s = table_settings(tmp_path, annotation=None)
+        s.screening_profiles = {"order": order, "profiles": {
+            "strict": {}, "relaxed": {"grasp_collision": {"minimum_cluster_pixels": 15}}}}
+        calls = []
+        port = DriverIkPort(lambda position, quaternion, seed: calls.append(1) or (False, 1, [], "no solution"))
+        frame_, vision = scene_frame()
+        trace = {}
+        outcome = detect(frame_, "plug", s, vision, port, trace=trace)
+        return outcome, trace, len(calls)
+
+    measured.clear()
+    one, _, one_ik = run(["strict"])
+    one_sweeps = len(measured)
+    measured.clear()
+    two, trace, two_ik = run(["strict", "relaxed"])
+    assert one.reason == two.reason == "no_candidate" and one_sweeps > 0 and one_ik > 0
+    assert [row["profile"] for row in trace["screening"]] == ["strict", "relaxed"]
+    assert len(measured) == one_sweeps and two_ik == one_ik      # the relaxed pass asked nothing new

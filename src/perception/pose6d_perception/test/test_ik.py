@@ -99,3 +99,36 @@ def test_fallback_seeds_face_the_target_and_stay_in_limits():
     assert seeds[1] == [seeds[0][0], 55.0, 115.0, 0.0, 10.0, -6]
     assert seeds[2][3:] == [-178.0, -10.0, 174.0]   # J4 0+180 wraps to -180, clipped and seeds[3] == [-10, 18, 79, 3, 73, 174]
     assert all(-178 <= v <= 178 for seed in seeds for v in seed)
+
+
+def test_memo_port_answers_a_repeated_question_from_memory_as_a_copy():
+    from pose6d_perception.ik import MemoIkPort
+
+    calls = []
+    answers = [(True, 0, [1, 2, 3, 4, 5, 6], "ok")]
+    port = MemoIkPort(DriverIkPort(lambda p, q, s: calls.append(1) or answers[0]))
+    args = (np.eye(4), np.eye(4), np.eye(4), [0.0] * 6, [-178.0] * 6, [178.0] * 6, [1.0] * 6)
+    first = port.solve_preferred(*args)
+    first["joint_solution_degrees"][0] = 99.0                  # a caller editing its answer
+    second = port.solve_preferred(*args)
+    assert len(calls) == 1 and second["joint_solution_degrees"][0] == 1.0
+    port.solve_preferred(*args[:3], [1.0] * 6, *args[4:])     # another seed is another question
+    assert len(calls) == 2
+
+
+def test_memo_port_asks_again_after_an_unchecked_answer():
+    from pose6d_perception.ik import MemoIkPort
+
+    calls = []
+
+    def flaky(position, quaternion, seed):
+        calls.append(1)
+        if len(calls) == 1:
+            raise TimeoutError("solve_ik did not answer")
+        return True, 0, [1, 2, 3, 4, 5, 6], "ok"
+
+    port = MemoIkPort(DriverIkPort(flaky))
+    args = (np.eye(4), np.eye(4), np.eye(4), [0.0] * 6, [-178.0] * 6, [178.0] * 6, [1.0] * 6)
+    assert port.solve_preferred(*args)["checked"] is False
+    assert port.solve_preferred(*args)["reachable"] is True and len(calls) == 2
+    assert port.solve_preferred(*args)["reachable"] is True and len(calls) == 2

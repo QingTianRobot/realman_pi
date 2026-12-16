@@ -5,14 +5,22 @@ import math
 import numpy as np
 
 
+_LAST_ROW = np.array([0.0, 0.0, 0.0, 1.0])
+_EYE3 = np.eye(3)
+# np.isclose(a, b, atol) is |a - b| <= atol + 1e-5 |b|; written out below because the screening loops call rigid()
+# tens of thousands of times per detection and the allclose/isclose wrappers cost far more than the arithmetic.
+_LAST_ROW_LIMIT = 1e-6 + 1e-5 * np.abs(_LAST_ROW)
+_EYE3_LIMIT = 1e-5 + 1e-5 * np.abs(_EYE3)
+
+
 def rigid(value):
     matrix = np.asarray(value, dtype=np.float64)
     if matrix.shape != (4, 4) or not np.isfinite(matrix).all():
         raise ValueError("expected a finite 4x4 transform")
     rotation = matrix[:3, :3]
-    if (not np.allclose(matrix[3], [0, 0, 0, 1], atol=1e-6)
-            or not np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-5)
-            or not np.isclose(np.linalg.det(rotation), 1, atol=1e-5)):
+    if (not (np.abs(matrix[3] - _LAST_ROW) <= _LAST_ROW_LIMIT).all()
+            or not (np.abs(rotation.T @ rotation - _EYE3) <= _EYE3_LIMIT).all()
+            or not abs(np.linalg.det(rotation) - 1.0) <= 1e-5 + 1e-5):
         raise ValueError("transform must be a proper rigid transform")
     return matrix
 

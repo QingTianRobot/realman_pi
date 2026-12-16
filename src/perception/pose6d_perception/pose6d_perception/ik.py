@@ -11,6 +11,7 @@ J6 turned half a turn) and keeps the in-limits solution with the least weighted 
 The motion planner does not use it: it seeds each step from the last one to detect branch jumps.
 """
 
+import copy
 import math
 from typing import Callable
 
@@ -31,6 +32,35 @@ PICK_POSTURE = (55.0, 115.0, 0.0, 10.0)
 def _unknown(reason: str) -> dict:
     return {"checked": False, "reachable": None, "valid_solution_count": None, "reason": reason,
             "joint_solution_degrees": None}
+
+
+class MemoIkPort:
+    """Wrap an IK port for one capture: a repeated ``solve_preferred`` call with the same arguments returns the
+    stored answer instead of asking the driver again (a second screening profile re-checks the same grasps, and
+    the motion planner re-solves the same approach points). Only checked answers are stored: a service error or
+    timeout is asked again. Each caller gets its own copy."""
+
+    def __init__(self, port):
+        self._port = port
+        self._memo = {}
+
+    def solve_preferred(self, T_base_camera, T_camera_tcp, T_flange_tcp, q_ref_degrees,
+                        minimum, maximum, weights, *, retry_seeds=False) -> dict:
+        try:
+            key = (np.asarray(T_base_camera, dtype=np.float64).tobytes(),
+                   np.asarray(T_camera_tcp, dtype=np.float64).tobytes(),
+                   np.asarray(T_flange_tcp, dtype=np.float64).tobytes(),
+                   tuple(float(v) for v in q_ref_degrees), tuple(float(v) for v in minimum),
+                   tuple(float(v) for v in maximum), tuple(float(v) for v in weights), bool(retry_seeds))
+        except (TypeError, ValueError):
+            key = None                          # let the port report the bad input
+        if key is not None and key in self._memo:
+            return copy.deepcopy(self._memo[key])
+        result = self._port.solve_preferred(T_base_camera, T_camera_tcp, T_flange_tcp, q_ref_degrees, minimum,
+                                            maximum, weights, retry_seeds=retry_seeds)
+        if key is not None and result.get("checked") is True:
+            self._memo[key] = copy.deepcopy(result)
+        return result
 
 
 class DriverIkPort:

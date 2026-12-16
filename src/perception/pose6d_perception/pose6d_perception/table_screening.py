@@ -18,7 +18,7 @@ from .bin_check import check_bin, wall_boxes
 from .geometry import angle_to_vertical_down_degrees, configured_transform, rigid, tcp_targets
 from .grasp_screening import (_discard, gripper_envelope, validate_gripper_config,
                               validate_grasp_selection_config, weighted_joint_travel)
-from .gripper_sweep import check_sweep, fingertip_clearance, swept_boxes
+from .gripper_sweep import VERDICT_KEYS, fingertip_clearance, measure_sweep, swept_boxes, sweep_verdict
 from .scoring import assess_prepare_pose
 
 TILT_BIN_DEG = 10.0
@@ -43,7 +43,12 @@ def _solve(ik_port, T_base_camera, T_camera_tcp, T_flange_tcp, q_ref, minimum, m
 def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, collision_config, ik_port,
                         T_flange_tcp, joint_reference_degrees, joint_limits_degrees, selection_config, check_limit,
                         base_frame="base", self_mask=None, bin_config=None, support_plane=None, motion_planner=None,
-                        min_width=0.0):
+                        min_width=0.0, sweep_cache=None):
+    """Screen ``table`` against one object pose (see the module docstring).
+
+    ``sweep_cache`` (a dict kept by the caller for one instance of one capture) stores each grasp's depth sweep
+    measurement, so a second screening profile that only relaxes ``gripper_sweep.VERDICT_KEYS`` re-judges the
+    stored measurements instead of ray-testing the depth image again."""
     selection = validate_grasp_selection_config(selection_config)
     gripper = validate_gripper_config(gripper)
     # Grasp tables assume +y is the closing axis.  Any other configuration means the table was generated
@@ -128,9 +133,17 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
         _count(stats, key or reason)
         stats["checked"].append(checked_row(item, "rejected", reason, **details))
 
+    # Everything the measurement depends on besides the grasp itself: the depth-side collision settings.
+    sweep_settings = repr(sorted((key, value) for key, value in collision_config.items() if key not in VERDICT_KEYS))
     for item in cheap[:check_limit]:
         boxes = swept_boxes(model, item["opening"], item["offset"], item["back"], gripper.get("wrist_boxes", []))
-        sweep = check_sweep(obs["depth_m"], obs["K"], item["camera_grasp"], boxes, self_mask, collision_config)
+        key = (item["index"], item["opening"], item["offset"], item["back"], sweep_settings)
+        measure = None if sweep_cache is None else sweep_cache.get(key)
+        if measure is None:
+            measure = measure_sweep(obs["depth_m"], obs["K"], item["camera_grasp"], boxes, self_mask, collision_config)
+            if sweep_cache is not None:
+                sweep_cache[key] = measure
+        sweep = sweep_verdict(measure, collision_config)
         if sweep["status"] == "collision":
             reject(item, "GRASP_PATH_COLLISION", f"GRASP_PATH_COLLISION:{sweep['part']}",
                    grasp_collision=sweep, part=sweep["part"])

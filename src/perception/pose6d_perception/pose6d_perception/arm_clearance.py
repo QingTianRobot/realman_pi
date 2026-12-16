@@ -299,6 +299,117 @@ class ArmScene:
                     best = (gap, part, "pedestal")
         return best
 
+    def pose_clearances(self, joint_degrees, config):
+        """pose_clearance for N poses at once: (gaps (N,), own parts, obstacle names) with the same tie-breaking
+        (parts in order; per part the other-arm capsules, then the fences, then the pedestal; first minimum wins)."""
+        parts, P0, P1, rad = batch_own_capsules(joint_degrees, config, gripper_length_m(config, self.arm))
+        count = P0.shape[0]
+        names = [name for name, *_ in self.obstacles]
+        if self.obstacles:
+            Q0 = np.array([q0 for _, q0, _, _ in self.obstacles], dtype=np.float64)
+            Q1 = np.array([q1 for _, _, q1, _ in self.obstacles], dtype=np.float64)
+            other = np.array([r for *_, r in self.obstacles], dtype=np.float64)
+            column = np.array([name.endswith(".column") for name in names])
+        blocks, labels = [], []
+        for index, part in enumerate(parts):
+            if self.obstacles:
+                gaps = batch_segment_distance(P0[:, index, None, :], P1[:, index, None, :], Q0, Q1) - rad[index] - other
+                if part == "base":
+                    gaps = np.where(column, np.inf, gaps)
+                blocks.append(gaps)
+                labels += [(part, name) for name in names]
+            if part in FENCE_PARTS:
+                for name, lo, hi in self.fences:
+                    blocks.append((batch_box_distance(P0[:, index], P1[:, index], lo, hi) - rad[index])[:, None])
+                    labels.append((part, name))
+            if self.pedestal is not None and part in PEDESTAL_PARTS:
+                blocks.append((batch_box_distance(P0[:, index], P1[:, index], *self.pedestal) - rad[index])[:, None])
+                labels.append((part, "pedestal"))
+        if not blocks:
+            return np.full(count, np.inf), [None] * count, [None] * count
+        table = np.concatenate(blocks, axis=1)
+        first = np.argmin(table, axis=1)
+        gaps = table[np.arange(count), first]
+        found = np.isfinite(gaps)
+        return (gaps, [labels[i][0] if ok else None for i, ok in zip(first, found)],
+                [labels[i][1] if ok else None for i, ok in zip(first, found)])
+
+
+def batch_flange_frames(joint_degrees, dh) -> np.ndarray:
+    """(N, 7, 4, 4): flange_frames for N joint poses at once."""
+    q = np.radians(np.asarray(joint_degrees, dtype=np.float64).reshape(-1, 6)) + np.radians(dh["offset_deg"])
+    alpha = np.radians(dh["alpha_deg"])
+    count = q.shape[0]
+    frames = np.empty((count, 7, 4, 4))
+    T = np.broadcast_to(np.eye(4), (count, 4, 4)).copy()
+    frames[:, 0] = T
+    for i in range(6):
+        ca, sa = math.cos(alpha[i]), math.sin(alpha[i])
+        ct, st = np.cos(q[:, i]), np.sin(q[:, i])
+        A = np.zeros((count, 4, 4))
+        A[:, 0, 0], A[:, 0, 1], A[:, 0, 3] = ct, -st, dh["a_m"][i]
+        A[:, 1, 0], A[:, 1, 1], A[:, 1, 2], A[:, 1, 3] = st * ca, ct * ca, -sa, -sa * dh["d_m"][i]
+        A[:, 2, 0], A[:, 2, 1], A[:, 2, 2], A[:, 2, 3] = st * sa, ct * sa, ca, ca * dh["d_m"][i]
+        A[:, 3, 3] = 1.0
+        T = T @ A
+        frames[:, i + 1] = T
+    return frames
+
+
+def batch_own_capsules(joint_degrees, config, gripper_length):
+    """(parts, P0 (N,6,3), P1 (N,6,3), radii (6,)): arm_capsules of the planning arm (identity base) for N poses."""
+    frames = batch_flange_frames(joint_degrees, config["dh"])
+    point = lambda index: frames[:, index, :3, 3]   # noqa: E731
+    rotation, origin = frames[:, 6, :3, :3], frames[:, 6, :3, 3]
+    at = lambda xyz: rotation @ np.asarray(xyz, dtype=np.float64) + origin   # noqa: E731
+    camera = at(config["camera"]["flange_xyz_m"])
+    radii = config["link_radii_m"]
+    parts = ("base", "upper", "fore", "wrist", "gripper", "camera")
+    P0 = np.stack([point(0), point(2), point(3), point(5), point(6), camera], axis=1)
+    P1 = np.stack([point(1), point(3), point(5), point(6), at([0.0, 0.0, gripper_length]), camera], axis=1)
+    rad = np.array([radii["base"], radii["upper"], radii["fore"], radii["wrist"], config["gripper"]["radius_m"],
+                    config["camera"]["radius_m"]])
+    return parts, P0, P1, rad
+
+
+def batch_segment_distance(p0, p1, q0, q1) -> np.ndarray:
+    """segment_distance broadcast over the leading axes of (..., 3) endpoint arrays, branch for branch."""
+    d1, d2, r = p1 - p0, q1 - q0, p0 - q0
+    a = np.einsum("...i,...i->...", d1, d1)
+    e = np.einsum("...i,...i->...", d2, d2)
+    f = np.einsum("...i,...i->...", d2, r)
+    c = np.einsum("...i,...i->...", d1, r)
+    b = np.einsum("...i,...i->...", d1, d2)
+    eps = 1e-12
+    with np.errstate(divide="ignore", invalid="ignore"):
+        a_small, e_small = a <= eps, e <= eps
+        denom = a * e - b * b
+        s_gen = np.where(denom > eps, np.clip((b * f - c * e) / denom, 0.0, 1.0), 0.0)
+        t_gen = (b * s_gen + f) / e
+        s_low, s_high = np.clip(-c / a, 0.0, 1.0), np.clip((b - c) / a, 0.0, 1.0)
+        s = np.where(t_gen < 0.0, s_low, np.where(t_gen > 1.0, s_high, s_gen))
+        t = np.where(t_gen < 0.0, 0.0, np.where(t_gen > 1.0, 1.0, t_gen))
+        # the degenerate cases, applied in reverse precedence so segment_distance's first branch wins
+        s, t = np.where(e_small, s_low, s), np.where(e_small, 0.0, t)
+        s, t = np.where(a_small, 0.0, s), np.where(a_small, np.clip(f / e, 0.0, 1.0), t)
+        both = a_small & e_small
+        s, t = np.where(both, 0.0, s), np.where(both, 0.0, t)
+    gap = p0 + d1 * s[..., None] - (q0 + d2 * t[..., None])
+    return np.sqrt(np.einsum("...i,...i->...", gap, gap))
+
+
+def batch_box_distance(p0, p1, lo, hi, spacing_m=0.005) -> np.ndarray:
+    """_box_distance for (..., 3) segments against one box, with the same per-segment sample count."""
+    length = np.sqrt(np.einsum("...i,...i->...", p1 - p0, p1 - p0))
+    samples = np.maximum(2, np.ceil(length / spacing_m).astype(np.int64) + 1)
+    k = np.arange(int(samples.max()))
+    t = k * (1.0 / (samples - 1))[..., None]
+    t = np.where(k == (samples - 1)[..., None], 1.0, t)        # np.linspace ends exactly on stop
+    points = p0[..., None, :] + (p1 - p0)[..., None, :] * t[..., None]
+    outside = np.maximum(np.maximum(np.asarray(lo) - points, 0.0), points - np.asarray(hi))
+    distance = np.sqrt(np.einsum("...i,...i->...", outside, outside))
+    return np.where(k < samples[..., None], distance, np.inf).min(axis=-1)
+
 
 def interpolate(waypoints, step_deg) -> list:
     """Joint poses along consecutive MoveJ segments, at most step_deg apart in any joint."""
@@ -318,12 +429,15 @@ def path_clearance(scene, waypoints, config) -> dict:
     for index, (start, end) in enumerate(zip(waypoints[:-1], waypoints[1:])):
         count = max(1, int(math.ceil(float(np.max(np.abs(np.subtract(end, start)))) / config["path_step_deg"])))
         segment_of += [index] * count
-    for number, pose in enumerate(interpolate(waypoints, config["path_step_deg"])):
-        gap, part, obstacle = scene.pose_clearance(pose, config)
-        best["checked_poses"] += 1
-        if gap < best["clearance_m"]:
-            best.update(clearance_m=gap, own_part=part, obstacle=obstacle, joint_degrees=pose.tolist(),
-                        segment=segment_of[number - 1] if number else 0)
+    poses = np.asarray(interpolate(waypoints, config["path_step_deg"]))
+    # Every pose at once (2026-12-16: the per-pose Python loop over pose_clearance was ~44% of screening time in
+    # a cluttered pile). Same answer: the first pose with the smallest gap.
+    gaps, parts, obstacles = scene.pose_clearances(poses, config)
+    best["checked_poses"] = len(poses)
+    number = int(np.argmin(gaps))
+    if gaps[number] < best["clearance_m"]:
+        best.update(clearance_m=float(gaps[number]), own_part=parts[number], obstacle=obstacles[number],
+                    joint_degrees=poses[number].tolist(), segment=segment_of[number - 1] if number else 0)
     return best
 
 

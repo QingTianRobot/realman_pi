@@ -84,6 +84,10 @@ struct ServerState {
   // goal_response_delay_ms: extra sleep in the goal callback before returning, to simulate
   // a slow server response (used to test halt-while-pending behaviour).
   std::atomic<int> goal_response_delay_ms{0};
+  // delay_once_ms: sleep this long in the next goal callback only (a goal response that arrives too late).
+  std::atomic<int> delay_once_ms{0};
+  // mode 7: SUCCEEDED with reason ik_unavailable while ik_failures_left > 0 (decremented per goal), then ok.
+  std::atomic<int> ik_failures_left{0};
   // timeout_sec of the most recently accepted goal.
   std::atomic<double> last_accepted_timeout{0.0};
   std::atomic<int> last_avoid_count{-1};
@@ -117,7 +121,8 @@ int main(int argc, char** argv) {
   // Invalid ports fail before any ROS traffic.
   for (const auto& [port, value] : std::vector<std::pair<std::string, std::string>>{
            {"arm_id", "x"}, {"timeout_sec", "0"}, {"timeout_sec", "nan"}, {"dry_run", "maybe"},
-           {"avoid_positions", "0.1,0.2"}, {"avoid_radius_m", "-0.01"}}) {
+           {"avoid_positions", "0.1,0.2"}, {"avoid_radius_m", "-0.01"}, {"transient_retries", "-1"},
+           {"goal_response_timeout_sec", "0"}}) {
     Fixture f;
     auto config = f.config(ros_node.get(), false);
     config.port_values[port] = value;
@@ -158,7 +163,7 @@ int main(int argc, char** argv) {
       [&state](const rclcpp_action::GoalUUID&, std::shared_ptr<const Action::Goal> goal) {
         assert(goal->arm_id == "r");
         // Simulate a slow goal callback if requested (used to test halt-while-pending).
-        int delay = state.goal_response_delay_ms.load();
+        int delay = state.goal_response_delay_ms.load() + state.delay_once_ms.exchange(0);
         if (delay > 0) {
           std::this_thread::sleep_for(std::chrono::milliseconds(delay));
         }
@@ -216,7 +221,11 @@ int main(int argc, char** argv) {
             handle->abort(result);
             return;
           }
-          if (state.mode == 4) {
+          if (state.mode == 7 && state.ik_failures_left.load() > 0) {
+            --state.ik_failures_left;
+            result->reason = "ik_unavailable";
+            result->message = "grasp IK checks could not run: IK_SERVICE_ERROR: TimeoutError";
+          } else if (state.mode == 4) {
             // A SUCCEEDED result whose reason is a server-side refusal, not vision.
             result->reason = "tool_mismatch";
             result->message = "active tool is tcpother";
@@ -380,7 +389,9 @@ int main(int argc, char** argv) {
     Fixture f;
     state.mode = 2;
     const int before = state.cancels;
-    Node node("slow", f.config(ros_node.get(), false, "0.3"));
+    auto slow_config = f.config(ros_node.get(), false, "0.3");
+    slow_config.port_values["transient_retries"] = "0";
+    Node node("slow", slow_config);
     assert(tickUntilDone(node, std::chrono::seconds(8)) == bt_core::NodeStatus::FAILURE);
     assert(node.failureReason().find("timed out") != std::string::npos);
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -389,6 +400,87 @@ int main(int argc, char** argv) {
     }
     assert(state.cancels > before);
     assert(waitFree(state.busy, std::chrono::seconds(10)));
+  }
+
+  // Timeout with the default single transient retry: the goal is canceled, resent with a fresh budget (after the
+  // server's busy rejects), times out again, and only then the leaf fails.
+  {
+    Fixture f;
+    state.mode = 2;
+    assert(waitFree(state.busy, std::chrono::seconds(10)));
+    const int before_goals = state.goals;
+    Node node("slow_retried", f.config(ros_node.get(), false, "0.3"));
+    assert(tickUntilDone(node, std::chrono::seconds(12)) == bt_core::NodeStatus::FAILURE);
+    assert(node.failureReason().find("timed out") != std::string::npos);
+    assert(state.goals == before_goals + 2);
+    assert(f.read("detect_reason") == "vision_failed" && f.blackboard->get<bool>("fault").value_or(false));
+    assert(waitFree(state.busy, std::chrono::seconds(10)));
+  }
+
+  // ik_unavailable once (SJD 2026-12-16): the leaf resends and the second detection succeeds; no fault.
+  {
+    Fixture f;
+    state.mode = 7;
+    state.ik_failures_left = 1;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    const int before_goals = state.goals;
+    Node node("ik_once", f.config(ros_node.get(), false));
+    assert(tickUntilDone(node, std::chrono::seconds(8)) == bt_core::NodeStatus::SUCCESS);
+    assert(state.goals == before_goals + 2);
+    assert(f.read("detect_reason") == "ok" && f.read("grasp_joints") == "6,5,4,3,2,1");
+    assert(!f.blackboard->get<bool>("fault").has_value());
+  }
+
+  // ik_unavailable twice: one retry only, then FAILURE with the server's reason and fault.
+  {
+    Fixture f;
+    state.mode = 7;
+    state.ik_failures_left = 2;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    const int before_goals = state.goals;
+    Node node("ik_twice", f.config(ros_node.get(), false));
+    assert(tickUntilDone(node, std::chrono::seconds(8)) == bt_core::NodeStatus::FAILURE);
+    assert(state.goals == before_goals + 2);
+    assert(f.read("detect_reason") == "ik_unavailable" && f.blackboard->get<bool>("fault").value_or(false));
+    assert(node.failureReason().find("ik_unavailable") != std::string::npos);
+  }
+
+  // transient_retries=0 keeps the old behaviour: the first ik_unavailable fails.
+  {
+    Fixture f;
+    state.mode = 7;
+    state.ik_failures_left = 1;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    auto config = f.config(ros_node.get(), false);
+    config.port_values["transient_retries"] = "0";
+    Node node("ik_no_retry", config);
+    assert(tickUntilDone(node, std::chrono::seconds(8)) == bt_core::NodeStatus::FAILURE);
+    assert(f.read("detect_reason") == "ik_unavailable");
+    state.ik_failures_left = 0;
+  }
+
+  // A goal response that does not arrive within goal_response_timeout_sec (SJD 2026-12-14 run 29) counts as
+  // lost: the leaf abandons that goal, resends, and succeeds without waiting out timeout_sec.
+  {
+    Fixture f;
+    state.mode = 0;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    state.delay_once_ms = 1500;
+    const int before_goals = state.goals;
+    auto config = f.config(ros_node.get(), false, "20");
+    // The test server handles goal requests one at a time: the resend (sent at 1.0 s) is answered only after the
+    // delayed first one (1.5 s), so the timeout must leave room for that.
+    config.port_values["goal_response_timeout_sec"] = "1.0";
+    Node node("lost_response", config);
+    const auto begin = std::chrono::steady_clock::now();
+    assert(tickUntilDone(node, std::chrono::seconds(8)) == bt_core::NodeStatus::SUCCESS);
+    assert(std::chrono::steady_clock::now() - begin < std::chrono::seconds(5));
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (state.goals < before_goals + 2 && std::chrono::steady_clock::now() < until) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    assert(state.goals == before_goals + 2);   // the late-accepted first goal and the resend
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
   }
 
   // Halt: cancels the running goal.

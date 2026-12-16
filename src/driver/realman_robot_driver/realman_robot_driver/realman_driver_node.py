@@ -391,7 +391,7 @@ class RealManDriverNode(Node):
             ),
             self.create_service(GetCurrentPose, "get_current_pose", self._get_current_pose),
             self.create_service(ForwardKinematics, "forward_kinematics", self._forward_kinematics),
-            self.create_service(SolveIk, "solve_ik", self._solve_ik),
+            self.create_service(SolveIk, "solve_ik", self._timed_solve_ik),
         ]
         period = 1.0 / self.state_publish_rate
         self.state_timer = self.create_timer(period, self._publish_state)
@@ -765,6 +765,25 @@ class RealManDriverNode(Node):
             return self._fill_current_pose_response(
                 response, False, -1, (), (), (), "current pose query failed"
             )
+
+    # A /solve_ik answer slower than this is logged. pose6d waits ik.service_timeout_sec for it; on SJD
+    # 2026-12-16 three detections lost the wait while 150 probe calls all answered within 20 ms.
+    SLOW_SOLVE_IK_SEC = 0.5
+
+    def _timed_solve_ik(
+        self,
+        request: SolveIk.Request,
+        response: SolveIk.Response,
+    ) -> SolveIk.Response:
+        """_solve_ik with a warning when the call (SDK lock wait included) is slow."""
+        started = time.monotonic()
+        result = self._solve_ik(request, response)
+        elapsed = time.monotonic() - started
+        if elapsed > self.SLOW_SOLVE_IK_SEC:
+            self.get_logger().warning(
+                f"slow solve_ik: {elapsed:.2f} s (success={result.success}, api2_status={result.api2_status})"
+            )
+        return result
 
     def _solve_ik(
         self,

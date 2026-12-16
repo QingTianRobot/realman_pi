@@ -63,6 +63,8 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
   bt_core::NodeStatus start();
   bt_core::NodeStatus poll();
   bt_core::NodeStatus fail(const std::string& reason);
+  // Cancel the current goal; resend it with a fresh budget while transient retries are left, else fail.
+  bt_core::NodeStatus retryOrFail(const std::string& reason);
   void writeOutputs(const std::string& prepare_pose, const std::string& prepare_joints,
                     const std::string& grasp_pose, const std::string& grasp_joints,
                     const std::string& grasp_width, const std::string& transit_pose = "",
@@ -76,6 +78,8 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
   Action::Goal goal_;
   bool require_motion_check_{true};
   double timeout_sec_{0.0};  // timeout_sec port value of the current run
+  int retries_left_{0};                  // transient resends left in the current run
+  double goal_response_timeout_sec_{5.0};
   // Direction of the last nudge plan the tree executed; sent as previous_nudge_direction in every goal so
   // the server picks a different direction.
   std::vector<double> last_nudge_direction_;

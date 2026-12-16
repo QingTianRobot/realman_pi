@@ -171,3 +171,53 @@ def test_column_validation():
         config(columns=[good, good])
     with pytest.raises(ValueError, match="not in the layout"):
         ArmScene.from_layout(LAYOUT, "r", {}, config(columns=[{**good, "arm": "x"}]))
+
+
+def _loop_path_clearance(scene, waypoints, cfg):
+    """The pre-2026-12-16 path_clearance: one pose_clearance call per interpolated pose."""
+    from pose6d_perception.arm_clearance import interpolate
+    best = (math.inf, None, None, None)
+    for pose in interpolate(waypoints, cfg["path_step_deg"]):
+        gap, part, obstacle = scene.pose_clearance(pose, cfg)
+        if gap < best[0]:
+            best = (gap, part, obstacle, pose.tolist())
+    return best
+
+
+def test_vectorized_clearance_matches_the_per_pose_loop_on_random_poses():
+    # Every obstacle kind at once: live arm capsules, an unknown-arm column, a fixed column, a fence and the
+    # pedestal. Per pose: same smallest gap (to float noise), same own part, same obstacle.
+    rng = np.random.default_rng(20261216)
+    fence = {"name": "rail", "min_m": [-1.3, .05, .1], "max_m": [-.7, .12, .4]}
+    cfg = config(check_pedestal=True, fences=[fence],
+                 columns=[{"name": "middle", "arm": "m", "radius_m": .06, "height_m": .9}])
+    for arm, states in (("r", {"l": {"joint_degrees": list(np.degrees([.5477, .4965, 1.0785, .0363, 1.5854, -.0538])),
+                                     "age_sec": .1}}),
+                        ("l", {"r": {"joint_degrees": R_PARKED, "age_sec": .1}})):
+        scene = ArmScene.from_layout(LAYOUT, arm, states, cfg)
+        poses = rng.uniform([-170, -60, 0, -170, -120, -180], [170, 120, 150, 170, 120, 180], size=(400, 6))
+        gaps, parts, obstacles = scene.pose_clearances(poses, cfg)
+        for index, pose in enumerate(poses):
+            gap, part, obstacle = scene.pose_clearance(pose, cfg)
+            assert gaps[index] == pytest.approx(gap, abs=1e-12)
+            assert (parts[index], obstacles[index]) == (part, obstacle)
+        for start, end in zip(poses[:-1:20], poses[1::20]):
+            expected = _loop_path_clearance(scene, [start, end], cfg)
+            result = path_clearance(scene, [start, end], cfg)
+            assert result["clearance_m"] == pytest.approx(expected[0], abs=1e-12)
+            assert (result["own_part"], result["obstacle"]) == expected[1:3]
+            assert result["joint_degrees"] == pytest.approx(expected[3], abs=1e-9)
+
+
+def test_vectorized_segment_distance_matches_every_branch():
+    from pose6d_perception.arm_clearance import batch_segment_distance
+    rng = np.random.default_rng(7)
+    cases = [([0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]), ([0, 0, 0], [1, 0, 0], [.5, -1, 1], [.5, 1, 1]),
+             ([0, 0, 0], [1, 0, 0], [2, 0, 0], [2, 0, 0]), ([0, 0, 0], [0, 0, 0], [0, 3, 4], [0, 3, 4]),
+             ([1, 1, 1], [1, 1, 1], [0, 0, 0], [2, 0, 0]), ([0, 0, 0], [1, 0, 0], [3, 1, 0], [5, 1, 0]),
+             ([0, 0, 0], [1, 0, 0], [-3, 1, 0], [-1, 1, 0])]
+    cases += [tuple(rng.normal(size=(4, 3))) for _ in range(300)]
+    p0, p1, q0, q1 = (np.array([case[i] for case in cases], dtype=np.float64) for i in range(4))
+    batch = batch_segment_distance(p0, p1, q0, q1)
+    for index, case in enumerate(cases):
+        assert batch[index] == pytest.approx(segment_distance(*case), abs=1e-12)

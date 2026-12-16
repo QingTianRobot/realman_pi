@@ -1,6 +1,14 @@
 # Compose defaults this to a DaoCloud Docker Hub proxy for faster pulls in
 # mainland China. Override ROS_BASE_IMAGE=ros:humble-ros-base to use Docker Hub.
-ARG ROS_BASE_IMAGE=docker.m.daocloud.io/library/ros:humble-ros-base
+#
+# Pinned by digest. Every layer below is keyed on the base image, and the
+# upstream humble-ros-base tag is republished often: on 2026-12-16 it moved from
+# a18afd4a to 3a72f759, the next build on SJD missed the whole cache and spent
+# 45 minutes re-installing apt packages from a ~0.1 MB/s mirror before it was
+# cancelled. With the same digest the rebuild took 4 min 20 s. Move the digest on
+# purpose (and expect one cold build) to pick up base-image updates; keep it in
+# step with config/docker/compose.yaml and .env.
+ARG ROS_BASE_IMAGE=docker.m.daocloud.io/library/ros:humble-ros-base@sha256:a18afd4a42ad603579d03b9012385dfeaf2e848423f0a6c41699766e7849c86c
 
 # Node is confined to this stage. The runtime image receives only the static
 # editor files, keeping the driver container free of npm and dev-server state.

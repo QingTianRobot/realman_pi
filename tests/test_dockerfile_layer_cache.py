@@ -160,3 +160,23 @@ class DockerfileLayerCacheTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BaseImagePinTest(unittest.TestCase):
+    """An unpinned base tag re-keys every layer whenever upstream republishes it (2026-12-16: 45 min cold build)."""
+
+    def test_the_base_image_is_pinned_to_the_same_digest_everywhere(self):
+        pattern = re.compile(r"ROS_BASE_IMAGE[=:]\s*(?:\$\{ROS_BASE_IMAGE:-)?(\S+?)\}?$", re.MULTILINE)
+        sources = {
+            "Dockerfile": DOCKERFILE.read_text(encoding="utf-8"),
+            "compose": (ROOT / "config" / "docker" / "compose.yaml").read_text(encoding="utf-8"),
+            ".env": (ROOT / ".env").read_text(encoding="utf-8"),
+        }
+        values = {}
+        for name, text in sources.items():
+            found = [value for value in pattern.findall(text) if "humble-ros-base" in value]
+            self.assertEqual(len(found), 1, f"{name}: {found}")
+            values[name] = found[0]
+        for name, value in values.items():
+            self.assertRegex(value, r"@sha256:[0-9a-f]{64}$", name)
+        self.assertEqual(len(set(values.values())), 1, values)

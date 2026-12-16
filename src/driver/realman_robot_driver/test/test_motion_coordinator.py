@@ -994,6 +994,38 @@ def test_failed_trajectory_event_aborts_active_goal():
     assert handle.transitions == ["aborted"]
 
 
+def test_failed_trajectory_event_reports_the_controller_reason_and_error_codes():
+    # SJD 2026-12-16 runs 63/64: the result only said "fast stop confirmed by inactive trajectory".
+    coordinator, adapter, clock, _ = make_coordinator()
+    adapter.controller_errors = lambda: {"arm": ["0x5001"], "joints": ["J5=0x8"]}
+    handle = FakeGoalHandle(movej_goal())
+    complete_after_first_poll(coordinator, adapter, clock, success=False)
+
+    result = coordinator.execute(handle)
+
+    assert result.terminal_state == FakeResult.ABORTED
+    assert result.message.startswith("controller reported trajectory failure")
+    assert "arm ['0x5001']" in result.message and "joints ['J5=0x8']" in result.message
+    assert adapter.calls.count(("stop",)) == 1
+
+
+def test_failed_trajectory_event_still_aborts_when_the_error_codes_cannot_be_read():
+    coordinator, adapter, clock, _ = make_coordinator()
+
+    def broken():
+        raise RuntimeError("socket closed")
+
+    adapter.controller_errors = broken
+    handle = FakeGoalHandle(movej_goal())
+    complete_after_first_poll(coordinator, adapter, clock, success=False)
+
+    result = coordinator.execute(handle)
+
+    assert result.terminal_state == FakeResult.ABORTED
+    assert "controller reported trajectory failure" in result.message
+    assert "unreadable: socket closed" in result.message
+
+
 def test_cancel_stops_once_waits_for_stopped_state_and_returns_canceled():
     coordinator, adapter, clock, ownership = make_coordinator()
     handle = FakeGoalHandle(movej_goal())

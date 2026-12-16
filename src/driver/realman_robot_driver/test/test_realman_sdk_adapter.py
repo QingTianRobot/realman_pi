@@ -1494,3 +1494,41 @@ def test_controller_info_in_mock_mode_makes_no_sdk_calls():
     assert adapter.connect() == 0
 
     assert adapter.controller_info() == {}
+
+
+class ErrorRobot:
+    """Answers the two read-only error getters like RM65 controller V1.7.4."""
+
+    def __init__(self, arm_err=("0",), joint_flags=(0, 0, 0, 0, 0, 0), fail_joints=False):
+        self.calls = []
+        self.arm_err = list(arm_err)
+        self.joint_flags = list(joint_flags)
+        self.fail_joints = fail_joints
+
+    def rm_get_current_arm_state(self):
+        self.calls.append(("rm_get_current_arm_state",))
+        return 0, {"joint": [0.0] * 6, "pose": [0.0] * 6, "err": {"err_len": len(self.arm_err), "err": self.arm_err}}
+
+    def rm_get_joint_err_flag(self):
+        self.calls.append(("rm_get_joint_err_flag",))
+        if self.fail_joints:
+            raise RuntimeError("controller timeout")
+        return {"return_code": 0, "err_flag": self.joint_flags, "brake_state": [0] * 6}
+
+
+def test_controller_errors_lists_only_non_zero_codes(adapter):
+    adapter._robot = ErrorRobot(arm_err=["0x5001", "0"], joint_flags=[0, 0, 0, 0, 8, 0])
+    assert adapter.controller_errors() == {"arm": ["0x5001"], "joints": ["J5=8"]}
+
+
+def test_controller_errors_with_a_clean_controller_are_empty_lists(adapter):
+    robot = ErrorRobot()
+    adapter._robot = robot
+    assert adapter.controller_errors() == {"arm": [], "joints": []}
+    assert {call[0] for call in robot.calls} == {"rm_get_current_arm_state", "rm_get_joint_err_flag"}
+
+
+def test_controller_errors_reports_a_failing_getter_without_raising(adapter):
+    adapter._robot = ErrorRobot(fail_joints=True)
+    errors = adapter.controller_errors()
+    assert errors["arm"] == [] and errors["joints"].startswith("unreadable")

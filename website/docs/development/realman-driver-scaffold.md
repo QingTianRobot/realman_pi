@@ -193,6 +193,8 @@ ros2 service call /r/controller_info std_srvs/srv/Trigger "{}"
 
 一个目标只有同时收到当前 generation 的成功事件、观察到轨迹曾为 active 后回到 inactive、连接仍有效时才成功；MOVEJ 还要求六个关节都落入 `joint_goal_tolerance_deg`。如果 MOVEJ 提交前回读关节已经在目标容差内，驱动直接返回 `motion already at target`，不再等待控制器产生一条空轨迹。MOVEL 同理：提交前用当前关节做正解，得到 TCP 在目标参考系（与 `get_current_pose` 同一条路径）里的位姿；位置差不超过 1 mm 且姿态差不超过 0.5° 时也直接返回 `motion already at target`。控制器对零长度 MOVEL 不发完成事件，不这样处理目标会一直等到超时，随后急停并隔离该臂的事件通道（2026-12-11 SJD 上 pose6d 抓取树的退回分支在手臂已位于准备位时 `MoveL` 回准备位，60 s 后超时）。读不到位姿（关节状态或正解失败）时照常提交。反馈阶段依次为 `VALIDATING`、`SUBMITTING`、`EXECUTING`，停止时进入 `STOPPING`，并持续返回当前关节角、活动坐标、API2 状态和详情。Action cancel 使用 `rm_set_arm_stop()` 并等待 inactive；如果已提交目标没有可关联的完成事件，驱动会在确认 inactive 后自动重建该臂 SDK 事件通道，再允许下一条目标；`/l|m|r/stop` 抢占 ownership 并使用 `rm_set_arm_stop()`。
 
+控制器自己判定轨迹失败（完成事件 `trajectory_state=false`）时，驱动同样急停并等待 inactive，结果的 `message` 写 `controller reported trajectory failure (controller error codes: arm [...]; joints [...])`：急停后立即只读查询 `rm_get_current_arm_state` 的 `err` 和 `rm_get_joint_err_flag`，只列非零码，读不到时写明原因。同一行也以 WARN 记入驱动日志。2026-12-16 之前结果只写 `fast stop confirmed by inactive trajectory`，看不出是控制器终止的；随后的 SDK 事件通道重连会清掉控制器错误，所以必须在急停后、重连前读取。那天 SJD `r` 臂两次这样的终止，都是直线运动经过腕部奇异点（J5 ≈ 0°），见 [pose6d 的直线接近检查](./pose6d-perception)。
+
 以下命令可在 mock 服务运行时验证完整 Action，不会连接真机：
 
 ```bash

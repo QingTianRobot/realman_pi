@@ -545,6 +545,35 @@ class RealManSdkAdapter:
                 info[name] = {"status": status, "value": _jsonable(value)}
         return info
 
+    def controller_errors(self) -> dict[str, Any]:
+        """The controller's current error codes, read-only: ``{"arm": [...], "joints": [...]}`` with only the
+        non-zero codes (``arm`` from ``rm_get_current_arm_state`` ``err``, ``joints`` from
+        ``rm_get_joint_err_flag`` ``err_flag``, as ``"J<n>=<code>"``), or ``{"<getter>": "status <n>"}`` for a
+        getter that failed. Used to explain a trajectory the controller ended on its own; never raises."""
+        with self._lock:
+            if self.mock_mode:
+                return {}
+        errors: dict[str, Any] = {}
+        for name, key in (("rm_get_current_arm_state", "arm"), ("rm_get_joint_err_flag", "joints")):
+            try:
+                result, _token, error, _current, readiness = self._invoke_vendor(name, ())
+            except Exception as failure:
+                errors[key] = f"unreadable: {failure}"
+                continue
+            if readiness is not None or error is not None:
+                errors[key] = f"unreadable (status {readiness if readiness is not None else -1})"
+                continue
+            status, value = _split_info_result(result)
+            if status != 0 or not isinstance(value, dict):
+                errors[key] = f"unreadable (status {status})"
+            elif key == "arm":
+                codes = (value.get("err") or {}).get("err", []) if isinstance(value.get("err"), dict) else []
+                errors[key] = [str(code) for code in codes if str(code) not in ("0", "0x0", "")]
+            else:
+                flags = value.get("err_flag") or []
+                errors[key] = [f"J{index + 1}={flag}" for index, flag in enumerate(flags) if flag]
+        return errors
+
     def forward_kinematics(self, joint_degrees: list[float]) -> tuple[int, list[float]]:
         """Return the SDK FK pose as ``[x,y,z,rx,ry,rz]`` in m/rad."""
         with self._lock:

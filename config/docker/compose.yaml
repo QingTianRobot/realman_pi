@@ -13,7 +13,9 @@ x-realman-common: &realman-common
     args:
       # Domestic defaults accelerate first-time builds. Every value can be
       # replaced by an official upstream or an internal mirror at invocation.
-      ROS_BASE_IMAGE: ${ROS_BASE_IMAGE:-docker.m.daocloud.io/library/ros:humble-ros-base}
+      # Pinned by digest so an upstream tag update does not void the whole layer
+      # cache (see the Dockerfile). Keep in step with the Dockerfile and .env.
+      ROS_BASE_IMAGE: ${ROS_BASE_IMAGE:-docker.m.daocloud.io/library/ros:humble-ros-base@sha256:a18afd4a42ad603579d03b9012385dfeaf2e848423f0a6c41699766e7849c86c}
       UBUNTU_APT_MIRROR: ${UBUNTU_APT_MIRROR:-https://mirrors.aliyun.com/ubuntu}
       UBUNTU_PORTS_APT_MIRROR: ${UBUNTU_PORTS_APT_MIRROR:-https://mirrors.aliyun.com/ubuntu-ports}
       ROS2_APT_MIRROR: ${ROS2_APT_MIRROR:-https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu}

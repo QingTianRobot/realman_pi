@@ -232,7 +232,7 @@ Compose 默认通过国内镜像加速首次构建，具体值都以 Docker buil
 
 | 变量 | 默认值 | 下载内容 |
 | --- | --- | --- |
-| `ROS_BASE_IMAGE` | `docker.m.daocloud.io/library/ros:humble-ros-base` | Docker Hub 的 ROS Humble 基础镜像代理 |
+| `ROS_BASE_IMAGE` | `docker.m.daocloud.io/library/ros:humble-ros-base@sha256:a18afd4a…`（固定 digest） | Docker Hub 的 ROS Humble 基础镜像代理 |
 | `UBUNTU_APT_MIRROR` | `https://mirrors.aliyun.com/ubuntu` | amd64 Ubuntu Jammy 软件包 |
 | `UBUNTU_PORTS_APT_MIRROR` | `https://mirrors.aliyun.com/ubuntu-ports` | arm64 Ubuntu Jammy 软件包 |
 | `ROS2_APT_MIRROR` | `https://mirrors.tuna.tsinghua.edu.cn/ros2/ubuntu` | ROS 2 Humble 软件包 |
@@ -240,6 +240,8 @@ Compose 默认通过国内镜像加速首次构建，具体值都以 Docker buil
 | `PIP_INDEX_URL` | `https://pypi.mirrors.ustc.edu.cn/simple` | 后面的 pip 层：`Robotic_Arm`、IK、录制依赖（含 LeRobot） |
 | `PYTORCH_INDEX_URL` | `https://mirrors.nju.edu.cn/pytorch/whl/cpu` | CPU 版 PyTorch（LeRobot 依赖） |
 | `HTTP_PROXY` / `HTTPS_PROXY` | 空 | 构建期代理（pip 层使用） |
+
+基础镜像按 digest 固定：下面所有层的缓存都以基础镜像为键，而上游 `humble-ros-base` 标签经常重新发布。2026-12-16 标签从 `a18afd4a` 变成 `3a72f759` 后，SJD 上的下一次构建整份缓存失效，在约 0.1 MB/s 的 apt 镜像上重装系统包 45 分钟仍未完成；换回原 digest 后同一次构建只用了 4 分 20 秒。要更新基础镜像时，同时改 Dockerfile、`config/docker/compose.yaml` 和 `.env` 里的 digest，并预期一次冷构建。
 
 镜像 URL 不要带末尾 `/`。若某个公共镜像暂时不可用，可只覆盖该项；需要完全使用官方源时：
 

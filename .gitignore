@@ -49,6 +49,7 @@ logs/*
 
 # Runtime calibration keeps one recoverable layout snapshot beside the YAML.
 config/ros/*.yaml.bak
+config/ros/.backups/
 
 # Machine-local overrides layered on top of versioned ROS config YAML.
 config/ros/*.local.yaml

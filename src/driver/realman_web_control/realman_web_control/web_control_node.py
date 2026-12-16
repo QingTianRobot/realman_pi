@@ -34,8 +34,11 @@ from realman_msgs.srv import (
     CaptureCalibrationSample,
     ForwardKinematics,
     GetCurrentPose,
+    GetFlangePose,
     ListInputModes,
     RecoverMotion,
+    ReloadToolFrame,
+    SelectFrame,
     SelectInputMode,
     SolveCalibration,
     SolveIk,
@@ -58,6 +61,8 @@ from .param_readback import ParameterReadback
 from .param_tuning import CatalogError, ParamStore
 from .pika_helper_client import call_helper
 from .pika_switch import PIKA_CLIENT_ID, ModeView, PikaEffect, PikaSwitch, PikaSwitchConfig
+from .tool_calibration_ros import ToolCalibrationRos
+from .tool_tcp_calibration import ToolCalibrationStore, load_tool_calibration_config
 from .protocol import ProtocolError, reject_if_read_only
 from .quality_marks import MARK_KINDS, recording_view, view_changed
 from .tf_pose import transform_stamped_pose
@@ -496,6 +501,40 @@ class WebControlNode(Node):
                     ListParameters.Request,
                     web_config.param_readback_timeout_sec,
                 ).read
+        tool_calibration_store = None
+        tool_calibration_config = load_tool_calibration_config(web_config_file, coordinates_file)
+        if tool_calibration_config is not None:
+            tool_calibration_ros = ToolCalibrationRos(
+                {
+                    arm: self.create_client(
+                        GetFlangePose, f"/{arm}/coordinates/flange_pose", callback_group=self._callback_group,
+                    )
+                    for arm in ARMS
+                },
+                GetFlangePose.Request,
+                {
+                    arm: self.create_client(
+                        ReloadToolFrame, f"/{arm}/coordinates/reload_tool", callback_group=self._callback_group,
+                    )
+                    for arm in ARMS
+                },
+                ReloadToolFrame.Request,
+                tool_calibration_config.flange_timeout_sec,
+                tool_calibration_config.reload_timeout_sec,
+                select_clients={
+                    arm: self.create_client(
+                        SelectFrame, f"/{arm}/coordinates/select_tool", callback_group=self._callback_group,
+                    )
+                    for arm in ARMS
+                },
+                select_request=SelectFrame.Request,
+            )
+            tool_calibration_store = ToolCalibrationStore(
+                tool_calibration_config, tool_calibration_ros.read_flange, tool_calibration_ros.reload_tool,
+                tool_selector=tool_calibration_ros.select_tool,
+                # The driver's latched /<arm>/coordinates/state, cached by _coordinate_state_message.
+                active_tool_reader=lambda arm: (self._coordinate_state.get(arm) or {}).get("current_tool"),
+            )
         self._server = WebControlServer(
             config=web_config,
             manifest=self._manifest,
@@ -511,6 +550,7 @@ class WebControlNode(Node):
             param_store_error=param_store_error,
             param_reader=param_reader,
             link_reader=self._link_snapshot,
+            tool_calibration_store=tool_calibration_store,
         )
         self._server.start()
         self._mode_discovery_timer = self.create_timer(

@@ -77,6 +77,11 @@ bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
       bt_core::InputPort<std::string>("object_id", "", "Model id; empty uses default_object_id"),
       bt_core::InputPort<bool>("dry_run", "true", "Validate ports only; send no goal"),
       bt_core::InputPort<double>("timeout_sec", "60", "Whole detection budget in seconds"),
+      bt_core::InputPort<int>("transient_retries", "1",
+                              "Resends after a transient failure (ik_unavailable, no goal response, no result before "
+                              "the deadline); each resend gets a fresh timeout_sec. 0 = fail at once"),
+      bt_core::InputPort<double>("goal_response_timeout_sec", "5",
+                                 "A sent goal not accepted or rejected within this long counts as lost (transient)"),
       bt_core::InputPort<bool>("require_motion_check", "true",
                                "Fail (motion_unchecked) unless pose6d checked transit, approach and arm clearance"),
       bt_core::InputPort<std::string>("avoid_positions", "",
@@ -190,6 +195,19 @@ bt_core::NodeStatus DetectPose6dTargetNode::start() {
   if (!timeout.has_value() || !std::isfinite(timeout.value()) || timeout.value() <= 0) {
     return fail("timeout_sec must be a positive finite number");
   }
+  // bt_core does not apply a port's declared default when the XML leaves the port out: read only given ports.
+  const auto given = [this](const char* port) {
+    return config().port_values.count(port) != 0 || config().port_remap.count(port) != 0;
+  };
+  const auto retries = given("transient_retries") ? getInput<int>("transient_retries") : std::optional<int>(1);
+  if (!retries.has_value() || retries.value() < 0) return fail("transient_retries must be an integer >= 0");
+  const auto response_timeout = given("goal_response_timeout_sec") ? getInput<double>("goal_response_timeout_sec")
+                                                                   : std::optional<double>(5.0);
+  if (!response_timeout.has_value() || !std::isfinite(response_timeout.value()) || response_timeout.value() <= 0) {
+    return fail("goal_response_timeout_sec must be a positive finite number");
+  }
+  retries_left_ = retries.value();
+  goal_response_timeout_sec_ = response_timeout.value();
   std::vector<double> avoid;
   try {
     avoid = parseAvoidPositions(getInput<std::string>("avoid_positions").value_or(""));
@@ -313,6 +331,9 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
     // SUCCEEDED with a server-side failure reason (tool_mismatch, capture_failed, ik_unavailable, ...):
     // keep the action's reason on the port and record it as the policy failure reason.
     setOutput<std::string>("reason", result.reason.empty() ? std::string("vision_failed") : result.reason);
+    // ik_unavailable: /<arm>/solve_ik did not answer in time; SJD 2026-12-16 runs 39-41 lost a whole run to it
+    // while the service answered 150 probe calls within 20 ms right after. Worth one more detection.
+    if (result.reason == "ik_unavailable") return retryOrFail(result.reason + ": " + result.message);
     return fail(result.reason + ": " + result.message);
   }
 
@@ -324,9 +345,8 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
       }
       return fail(std::string("vision_failed: action server ") + kActionName + " unavailable");
     }
-    cancelGoal();
     setOutput<std::string>("reason", "vision_failed");
-    return fail("pose6d detection timed out after " + std::to_string(timeout_sec_) + " s");
+    return retryOrFail("pose6d detection timed out after " + std::to_string(timeout_sec_) + " s");
   }
 
   if (!sent_) {
@@ -364,7 +384,18 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
   }
 
   if (!goal_handle_) {
-    if (goal_future_.wait_for(0ms) != std::future_status::ready) return bt_core::NodeStatus::RUNNING;
+    if (goal_future_.wait_for(0ms) != std::future_status::ready) {
+      // SJD 2026-12-14 run 29: pose6d finished the detection but its goal response never reached the client
+      // ("failed to send response (timeout)"), and the leaf waited out the whole 90 s budget.
+      if (std::chrono::duration<double>(std::chrono::steady_clock::now() - last_send_time_).count() >
+          goal_response_timeout_sec_) {
+        setOutput<std::string>("reason", "vision_failed");
+        std::ostringstream text;
+        text << "vision_failed: no goal response within " << goal_response_timeout_sec_ << " s";
+        return retryOrFail(text.str());
+      }
+      return bt_core::NodeStatus::RUNNING;
+    }
     GoalHandle::SharedPtr handle;
     try {
       handle = goal_future_.get();
@@ -387,6 +418,30 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
     result_future_ = client_->async_get_result(goal_handle_);
   }
 
+  return bt_core::NodeStatus::RUNNING;
+}
+
+bt_core::NodeStatus DetectPose6dTargetNode::retryOrFail(const std::string& reason) {
+  using namespace std::chrono_literals;
+  // A goal whose result already arrived (ik_unavailable) is finished: nothing to cancel.
+  const bool finished = result_future_.valid() && result_future_.wait_for(0ms) == std::future_status::ready;
+  if (!finished) cancelGoal();
+  if (retries_left_ <= 0) return fail(reason);
+  --retries_left_;
+  // Same state reset() leaves for a new send, but stay started with the same goal and a fresh budget.
+  sent_ = false;
+  goal_handle_.reset();
+  goal_future_ = {};
+  result_future_ = {};
+  last_send_time_ = {};
+  cancel_state_ = std::make_shared<AbandonedGoalState>();
+  deadline_ = std::chrono::steady_clock::now() +
+              std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                  std::chrono::duration<double>(timeout_sec_ + kResultGraceSec));
+  const std::string detail = "transient failure, resending the detection (" + std::to_string(retries_left_) +
+                             " retr" + (retries_left_ == 1 ? "y" : "ies") + " left): " + reason;
+  recordPolicyEvent(blackboard(), "WARN", name(), "detect", detail);
+  if (ros_node_) RCLCPP_WARN(ros_node_->get_logger(), "[%s] %s", name().c_str(), detail.c_str());
   return bt_core::NodeStatus::RUNNING;
 }
 

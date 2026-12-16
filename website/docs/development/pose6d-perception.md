@@ -174,7 +174,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `calibration_unavailable` | `camera_extrinsics.yaml` 中该 profile 的标定字段为空或无效、帧名与 profile 不一致，或采集时刻查不到 BASE ← 法兰的 TF，无法将相机系目标转到 BASE 系 |
 | `capture_failed` | 采集帧不满足要求：关节未停稳、RGB-D 时间戳差或帧龄超限、话题无数据（深度流未启用）、彩色内参指纹与 `intrinsics_sha256` 不同 |
 | `tool_mismatch` | `/<arm>/coordinates/state` 显示当前工具不是 `tcpgrip`（`current_tool` 不符或 `tool_matched` 为 false）。在位姿估计之后、抓取 IK 之前检查，所以 YOLO/SAM/位姿结果仍会记录，可在 `/pose6d.html` 查看 |
-| `ik_unavailable` | `/<arm>/solve_ik` 服务不可用或 IK 检查无法完成；服务不在时只在本 goal 第一次调用时等待 `ik.service_timeout_sec`，之后的调用立即失败 |
+| `ik_unavailable` | `/<arm>/solve_ik` 服务不可用或 IK 检查无法完成；服务不在时只在本 goal 第一次调用时等待 `ik.service_timeout_sec`（5 s，2026-12-16 前为 2 s），之后的调用立即失败。驱动对超过 0.5 s 的 `solve_ik` 调用记一条 `slow solve_ik` 警告；`DetectPose6dTarget` 对这个原因会重发一次识别 |
 | `invalid_goal` | goal 字段无效（`arm_id` 不在 `served_profiles` 中、超时为负等）；未服务的臂会提示 `this node serves arms r, l, not 'm'` |
 | `canceled` | goal 被 cancel |
 
@@ -190,6 +190,8 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `object_id` | in | `string` | 空 | 模型 ID；空字符串使用配置的 `default_object_id` |
 | `dry_run` | in | `bool` | `true` | 只校验端口，不发 goal；返回 SUCCESS，输出端口全写空串 |
 | `timeout_sec` | in | `double` | `60` | 整个识别的时限（秒）；超时后取消 goal |
+| `transient_retries` | in | `int` | `1` | 暂时性失败后重发识别的次数，每次重发重新给满 `timeout_sec`；`0` = 立即失败。暂时性失败指：结果为 `ik_unavailable`、发出的 goal 在 `goal_response_timeout_sec` 内没有被接受或拒绝、goal 被接受后到时限仍没有结果 |
+| `goal_response_timeout_sec` | in | `double` | `5` | goal 发出后这么久还没有接受/拒绝应答，就当作应答丢失（暂时性失败） |
 | `require_motion_check` | in | `bool` | `true` | 服务端返回的目标没做路径检查（`motion_checked=false`，即 `motion_plan` 关闭）时以 `motion_unchecked` 失败 |
 | `avoid_positions` | in | `string` | 空 | `x,y,z;x,y,z`（基座系 m），放进 goal 的 `avoid_positions_m`；通常接 `{failed_positions}`，由 `RememberAvoidPosition` 追加 |
 | `avoid_radius_m` | in | `double` | `0` | 跳过半径（m），0 用 pose6d 默认 25 mm |
@@ -228,7 +230,9 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 - **FAILURE**（`motion_unchecked`）：识别成功但服务端没做路径检查，且 `require_motion_check=true`；不写任何位姿输出。
 - **FAILURE**（`no_object` / `no_candidate`）：场景里没有可抓的目标——正常结束循环，不写 `policy_failure_reason`；若 `plan_nudge=true` 且服务端返回了推拨路径，则 `nudge_available=true`，nudge_* 端口已填写。
 - **FAILURE**（其他 reason）：服务端给出的标定、采集、工具、IK 等原因原样写到 `reason` 端口；action server 不可用、超时或 goal 未以 SUCCEEDED 结束时 `reason` 为 `vision_failed`。这些失败都同时写 `policy_failure_reason` 并置 `fault=true`。
-- **RUNNING**：等待识别结果，最长 `timeout_sec + 2 s`（2 s 为服务端自行超时后交付结果的宽限期）。
+- **RUNNING**：等待识别结果，最长 `timeout_sec + 2 s`（2 s 为服务端自行超时后交付结果的宽限期）；暂时性失败重发后重新计时。
+
+**暂时性失败自动重发**（2026-12-16 起）：SJD 上有两类偶发通信问题会让整次实抓直接停下。2026-12-14 第 29 次，pose6d 已经识别成功，但 goal 应答没有回到行为树（`failed to send response (timeout)`），叶子白等了 90 s；2026-12-16 第 39–41 次，识别以 `ik_unavailable` 结束（`/r/solve_ik` 2 s 内没有应答），而紧接着连续 150 次调用都在 20 ms 内返回。现在叶子遇到这三种情况（`ik_unavailable`、`goal_response_timeout_sec` 内无应答、接受后到时限无结果）会取消原 goal 并重发一次（`transient_retries`），日志与事件记一条 WARN `transient failure, resending the detection`；重发仍失败才按原来的方式失败并置 `fault`。其他原因（工具、标定、采集错误等）不重发。
 - **halt**：取消进行中的 goal，不等待结果。若 goal 已被服务端接受但取消请求尚未到达，`goal_response_callback` 会在收到接受回应后立即发出取消。
 
 若服务端因繁忙拒绝 goal，叶子在 deadline 内会每隔约 200 ms 重新发送 goal，直到被接受或超时。每次发送的 `timeout_sec` 是剩余时间（deadline − 当前 − 2 s 宽限，至少 0.1 s），而不是完整的 `timeout_sec`，所以重发后服务端也不会超出叶子自己的时限。

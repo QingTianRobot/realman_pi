@@ -1814,3 +1814,25 @@ def test_controller_info_service_reports_adapter_errors_without_raising():
     assert result.success is False
     assert json.loads(result.message)["error"] == "sdk exploded"
     assert messages
+
+
+@requires_ros_action_runtime
+def test_timed_solve_ik_warns_only_about_slow_calls():
+    warnings = []
+    answer = SimpleNamespace(success=True, api2_status=0)
+    node = SimpleNamespace(
+        SLOW_SOLVE_IK_SEC=RealManDriverNode.SLOW_SOLVE_IK_SEC,
+        get_logger=lambda: SimpleNamespace(warning=warnings.append),
+        _solve_ik=lambda request, response: answer,
+    )
+
+    assert RealManDriverNode._timed_solve_ik(node, None, None) is answer
+    assert warnings == []
+
+    def slow(request, response):
+        time.sleep(RealManDriverNode.SLOW_SOLVE_IK_SEC + 0.05)
+        return answer
+
+    node._solve_ik = slow
+    assert RealManDriverNode._timed_solve_ik(node, None, None) is answer
+    assert len(warnings) == 1 and warnings[0].startswith("slow solve_ik: ")

@@ -321,7 +321,9 @@ nudge:
   max_plans: 12           # IK/clearance plans tried before giving up
 
 ik:
-  service_timeout_sec: 2.0
+  # Wait per /<arm>/solve_ik call (the driver answers in <= 20 ms; it logs "slow solve_ik" above 0.5 s). 2.0 until
+  # 2026-12-16, when three SJD detections ended in ik_unavailable; DetectPose6dTarget now also resends once.
+  service_timeout_sec: 5.0
   # RM65 joint ranges in degrees [[min x6], [max x6]]; keep within the controller soft limits.
   joint_limits_degrees: [[-178, -130, -135, -178, -128, -360], [178, 130, 135, 178, 128, 360]]
 

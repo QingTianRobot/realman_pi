@@ -130,7 +130,10 @@ bt_core::PortsList MoveJNode::providedPorts() {
                                       "Six joint-current limits in mA (absolute); empty = no current guard"),
       bt_core::InputPort<double>("current_sustain_sec", "0.2",
                                  "How long a joint must stay above its limit before the motion is stopped"),
-      bt_core::InputPort<double>("timeout_sec", "30", "Action timeout in seconds"));
+      bt_core::InputPort<double>("timeout_sec", "30", "Action timeout in seconds"),
+      bt_core::InputPort<double>("goal_response_timeout_sec", "5",
+                                 "MoveJ only: with the goal neither accepted nor rejected after this long and the arm "
+                                 "already at the target joints, finish SUCCESS (lost goal response)"));
 }
 
 std::optional<std::array<double, 6>> MoveJNode::parseCurrentLimits(const std::string& text) {
@@ -206,6 +209,10 @@ bool MoveJNode::initialize() {
   if (!std::isfinite(current_sustain_sec_) || current_sustain_sec_ < 0.0) {
     throw std::invalid_argument("current_sustain_sec must not be negative");
   }
+  goal_response_timeout_sec_ = getInput<double>("goal_response_timeout_sec").value_or(5.0);
+  if (!std::isfinite(goal_response_timeout_sec_) || goal_response_timeout_sec_ <= 0.0) {
+    throw std::invalid_argument("goal_response_timeout_sec must be positive");
+  }
   dry_run_ = getInput<bool>("dry_run").value_or(true);
   initialized_ = true;
   started_at_ = std::chrono::steady_clock::now();
@@ -215,6 +222,36 @@ bool MoveJNode::initialize() {
       ros_node_->get_node_logging_interface(), ros_node_->get_node_waitables_interface(),
       action_name_);
   startCurrentGuard();
+  if (goal_.command == Action::Goal::MOVEJ) startJointWatch();
+  return true;
+}
+
+void MoveJNode::startJointWatch() {
+  const auto slash = action_name_.rfind('/');
+  const std::string topic = action_name_.substr(0, slash) + "/joint_states";
+  {
+    std::lock_guard<std::mutex> lock(current_mutex_);
+    joints_deg_.reset();
+  }
+  // Best effort accepts both reliable and best-effort publishers.
+  joint_subscription_ = ros_node_->create_subscription<sensor_msgs::msg::JointState>(
+      topic, rclcpp::QoS(10).best_effort(), [this](sensor_msgs::msg::JointState::ConstSharedPtr message) {
+        if (message->position.size() < 6) return;
+        std::array<double, 6> degrees{};
+        for (size_t joint = 0; joint < 6; ++joint) degrees[joint] = message->position[joint] * 180.0 / M_PI;
+        std::lock_guard<std::mutex> lock(current_mutex_);
+        joints_deg_ = degrees;
+        joints_at_ = std::chrono::steady_clock::now();
+      });
+}
+
+bool MoveJNode::atJointTarget() {
+  if (goal_.command != Action::Goal::MOVEJ) return false;
+  std::lock_guard<std::mutex> lock(current_mutex_);
+  if (!joints_deg_ || std::chrono::steady_clock::now() - joints_at_ > std::chrono::seconds(1)) return false;
+  for (size_t joint = 0; joint < 6; ++joint) {
+    if (std::abs((*joints_deg_)[joint] - goal_.joint_degrees[joint]) > kAtTargetToleranceDeg) return false;
+  }
   return true;
 }
 
@@ -403,6 +440,22 @@ bt_core::NodeStatus MoveJNode::tick() {
     }
   }
 
+  // Lost goal response (SJD 2026-12-16 run 47: the driver finished "motion already at target" but its reply never
+  // reached the tree, which then waited forever). A MoveJ whose arm already stands at the target is done: hand the
+  // pending response to the cancellation drain (it cancels the goal if the acceptance still arrives) and succeed.
+  if (sent_ && !goal_handle_ && timeout_state_ == TimeoutState::kActive &&
+      std::chrono::duration<double>(now - sent_at_).count() > goal_response_timeout_sec_ && atJointTarget() &&
+      handoffPendingGoalResponse()) {
+    completed_ = true;
+    std::ostringstream text;
+    text << label_ << " goal response lost after " << goal_response_timeout_sec_
+         << " s; the arm is already at the target joints";
+    const std::string detail = text.str();
+    recordActionEvent("result", detail, "WARN");
+    RCLCPP_WARN(ros_node_->get_logger(), "[%s] %s", name().c_str(), detail.c_str());
+    return bt_core::NodeStatus::SUCCESS;
+  }
+
   if (goal_handle_ && result_future_.valid() &&
       result_future_.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
     Client::WrappedResult wrapped;
@@ -475,6 +528,15 @@ bt_core::NodeStatus MoveJNode::tick() {
       return bt_core::NodeStatus::FAILURE;
     }
     if (!goal_handle_) {
+      // No goal response by the deadline. The driver stops a goal at its own timeout_sec (sent in the goal), so
+      // hand the pending response to the cancellation drain and fail instead of waiting for it forever.
+      if (handoffPendingGoalResponse()) {
+        failed_ = true;
+        setFailureReason(label_ + " got no goal response from " + action_name_ + " within " +
+                         std::to_string(timeout_sec_) + " seconds");
+        RCLCPP_ERROR(ros_node_->get_logger(), "[%s] %s", name().c_str(), failureReason().c_str());
+        return bt_core::NodeStatus::FAILURE;
+      }
       timeout_state_ = TimeoutState::kAwaitingGoalResponse;
       return bt_core::NodeStatus::RUNNING;
     }
@@ -511,6 +573,7 @@ bt_core::NodeStatus MoveJNode::tick() {
       return bt_core::NodeStatus::FAILURE;
     }
     sent_ = true;
+    sent_at_ = std::chrono::steady_clock::now();
     recordActionEvent("send_goal", label_ + " goal sent");
     RCLCPP_INFO(ros_node_->get_logger(), "[%s] sent %s goal to %s", name().c_str(), label_.c_str(), action_name_.c_str());
     return bt_core::NodeStatus::RUNNING;
@@ -520,6 +583,7 @@ bt_core::NodeStatus MoveJNode::tick() {
 
 void MoveJNode::reset() {
   current_subscription_.reset();
+  joint_subscription_.reset();
   {
     std::lock_guard<std::mutex> lock(current_mutex_);
     current_watching_ = false;

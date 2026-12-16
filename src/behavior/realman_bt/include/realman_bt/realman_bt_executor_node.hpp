@@ -98,6 +98,9 @@ class RealmanBtExecutorNode final : public rclcpp::Node {
       cartesian_velocity_cancellation_drains_;
   double tick_rate_hz_{10.0};
   bool autostart_{true};
+  double startup_settle_sec_{1.5};
+  std::chrono::steady_clock::time_point first_tick_at_{};
+  bool settle_logged_{false};
   bool stop_on_terminal_{true};
   TerminalExitPolicy terminal_exit_policy_{false};
 };

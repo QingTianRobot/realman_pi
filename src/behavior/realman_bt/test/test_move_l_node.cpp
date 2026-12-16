@@ -58,6 +58,7 @@ struct ServerState {
   std::atomic<bool> fail{false};
   std::atomic<bool> hold{false};       // keep the goal running until it is cancelled
   std::atomic<bool> cancelled{false};
+  std::atomic<int> accept_delay_ms{0};  // delay the goal response (a lost/late acceptance)
 };
 
 }  // namespace
@@ -104,7 +105,7 @@ int main(int argc, char** argv) {
   for (const auto& [port, value] : std::vector<std::pair<std::string, std::string>>{
            {"arm_id", "x"}, {"pose", ""}, {"pose", "1,2,3"}, {"velocity_percent", "0"},
            {"velocity_percent", "101"}, {"timeout_sec", "0"}, {"reference_name", ""}, {"offset_z_m", "0.5"},
-           {"current_limits_ma", "1,2,3"}, {"current_sustain_sec", "-1"}}) {
+           {"current_limits_ma", "1,2,3"}, {"current_sustain_sec", "-1"}, {"goal_response_timeout_sec", "0"}}) {
     realman_bt::RuntimeDiagnostics diagnostics;
     auto bad = config(ros_node.get(), &diagnostics, false);
     bad.port_values[port] = value;
@@ -154,9 +155,13 @@ int main(int argc, char** argv) {
   }
 
   ServerState state;
+  // The server lives on its own node so a delayed goal callback does not block the leaf's subscriptions.
+  auto server_node = std::make_shared<rclcpp::Node>("move_l_test_server");
   auto server = rclcpp_action::create_server<Action>(
-      ros_node, "/r/execute_motion",
-      [](const rclcpp_action::GoalUUID&, std::shared_ptr<const Action::Goal>) {
+      server_node, "/r/execute_motion",
+      [&state](const rclcpp_action::GoalUUID&, std::shared_ptr<const Action::Goal>) {
+        const int delay = state.accept_delay_ms.load();
+        if (delay > 0) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
         return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
       },
       [](const std::shared_ptr<ServerGoalHandle>) { return rclcpp_action::CancelResponse::ACCEPT; },
@@ -191,6 +196,7 @@ int main(int argc, char** argv) {
       });
   rclcpp::executors::MultiThreadedExecutor executor;
   executor.add_node(ros_node);
+  executor.add_node(server_node);
   std::thread spin_thread([&executor]() { executor.spin(); });
 
   // Live: a MOVEL goal in WORK "cell" with the pose as given.
@@ -275,6 +281,75 @@ int main(int argc, char** argv) {
     }
     assert(saw_movel);
     state.fail = false;
+  }
+
+  // Lost goal response (SJD 2026-12-16 run 47). The pending response goes to the cancellation drain sink.
+  {
+    auto joint_publisher = ros_node->create_publisher<sensor_msgs::msg::JointState>("/r/joint_states", 10);
+    auto publish_joints = [&joint_publisher](double j1_degrees) {
+      sensor_msgs::msg::JointState message;
+      message.position = {j1_degrees * M_PI / 180.0, 0.0, 1.0 * M_PI / 180.0, 0.0, 0.0, 0.0};
+      joint_publisher->publish(message);
+    };
+    auto move_j = [&](const std::string& name, const std::string& timeout_sec,
+                      std::vector<std::shared_ptr<realman_bt::MoveJCancellationDrain>>* drains,
+                      realman_bt::RuntimeDiagnostics* diagnostics) {
+      bt_core::NodeConfig result;
+      result.blackboard = bt_core::Blackboard::create();
+      result.blackboard->set<rclcpp::Node*>(realman_bt::kRosNodeBlackboardKey, ros_node.get());
+      result.blackboard->set<realman_bt::RuntimeDiagnostics*>(realman_bt::kRuntimeDiagnosticsBlackboardKey,
+                                                             diagnostics);
+      result.blackboard->set<realman_bt::MoveJCancellationDrainSink>(
+          realman_bt::kMoveJCancellationDrainSinkBlackboardKey,
+          [drains](std::shared_ptr<realman_bt::MoveJCancellationDrain> drain) { drains->push_back(drain); });
+      result.port_values = {{"arm_id", "r"}, {"dry_run", "false"}, {"joint_degrees", "10,0,1,0,0,0"},
+                            {"timeout_sec", timeout_sec}, {"goal_response_timeout_sec", "0.5"}};
+      return std::make_unique<realman_bt::MoveJNode>(name, result);
+    };
+    auto run = [&](realman_bt::MoveJNode& node, double j1_degrees, std::chrono::milliseconds limit) {
+      const auto deadline = std::chrono::steady_clock::now() + limit;
+      auto status = bt_core::NodeStatus::RUNNING;
+      while (status == bt_core::NodeStatus::RUNNING && std::chrono::steady_clock::now() < deadline) {
+        publish_joints(j1_degrees);
+        status = node.executeTick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      return status;
+    };
+
+    // Arm already at the target: SUCCESS once goal_response_timeout_sec passes, long before timeout_sec.
+    {
+      state.accept_delay_ms = 2500;
+      std::vector<std::shared_ptr<realman_bt::MoveJCancellationDrain>> drains;
+      realman_bt::RuntimeDiagnostics diagnostics;
+      auto node = move_j("lost_at_target", "20", &drains, &diagnostics);
+      const auto begin = std::chrono::steady_clock::now();
+      assert(run(*node, 10.05, std::chrono::seconds(5)) == bt_core::NodeStatus::SUCCESS);
+      assert(std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(2000));
+      assert(drains.size() == 1);
+      bool saw_lost = false;
+      for (const auto& event : diagnostics.snapshot().events) {
+        if (event.detail.find("goal response lost") != std::string::npos) saw_lost = true;
+      }
+      assert(saw_lost);
+      std::this_thread::sleep_for(std::chrono::milliseconds(3000));   // let the delayed acceptance land
+    }
+
+    // Arm elsewhere: keep waiting, then FAILURE at timeout_sec instead of waiting for the response forever.
+    {
+      state.accept_delay_ms = 4000;
+      std::vector<std::shared_ptr<realman_bt::MoveJCancellationDrain>> drains;
+      realman_bt::RuntimeDiagnostics diagnostics;
+      auto node = move_j("lost_elsewhere", "1.5", &drains, &diagnostics);
+      const auto begin = std::chrono::steady_clock::now();
+      assert(run(*node, 30.0, std::chrono::seconds(6)) == bt_core::NodeStatus::FAILURE);
+      assert(std::chrono::steady_clock::now() - begin > std::chrono::milliseconds(1400));
+      assert(std::chrono::steady_clock::now() - begin < std::chrono::milliseconds(3000));
+      assert(node->failureReason().find("no goal response") != std::string::npos);
+      assert(drains.size() == 1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(4500));
+    }
+    state.accept_delay_ms = 0;
   }
 
   executor.cancel();

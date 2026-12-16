@@ -69,6 +69,16 @@ RealmanBtExecutorNode::RealmanBtExecutorNode(const rclcpp::NodeOptions& options)
       "runtime_snapshot_file", "/tmp/realman-bt-workspace/runtime.json");
   tick_rate_hz_ = declare_parameter<double>("tick_rate_hz", 20.0);
   autostart_ = declare_parameter<bool>("autostart", true);
+  // A fresh executor that sends a goal before the server has discovered it can lose the server's reply
+  // ("failed to send response (timeout)" in the server log): SJD 2026-12-16 run 47 sent its first MoveJ 54 ms
+  // after the tree loaded and never heard back. Ticking starts this long after the node was created.
+  startup_settle_sec_ = declare_parameter<double>("startup_settle_sec", 1.5);
+  if (!std::isfinite(startup_settle_sec_) || startup_settle_sec_ < 0.0) {
+    throw std::invalid_argument("startup_settle_sec must not be negative");
+  }
+  first_tick_at_ = std::chrono::steady_clock::now() +
+                   std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                       std::chrono::duration<double>(startup_settle_sec_));
   shutdown_drain_timeout_sec_ = declare_parameter<double>("shutdown_drain_timeout_sec", 10.0);
   if (!(shutdown_drain_timeout_sec_ > 0.0)) {
     throw std::invalid_argument("shutdown_drain_timeout_sec must be positive");
@@ -300,6 +310,13 @@ void RealmanBtExecutorNode::stop() {
 
 void RealmanBtExecutorNode::onTick() {
   if (!tree_) return;
+  if (std::chrono::steady_clock::now() < first_tick_at_) {
+    if (!settle_logged_) {
+      RCLCPP_INFO(get_logger(), "waiting %.1f s for ROS discovery before the first tick", startup_settle_sec_);
+      settle_logged_ = true;
+    }
+    return;
+  }
   bt_core::NodeStatus status = bt_core::NodeStatus::FAILURE;
   try {
     status = tree_->tickOnce();

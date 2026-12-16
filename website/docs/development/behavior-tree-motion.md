@@ -37,6 +37,21 @@ velocity_percent 和 blend_radius_percent 的范围分别为 1..100 和 0..100�
 0,0,0,0,0,0，速度为 10%，单次 Action 超时为 120 秒；仍需按实际 RM65 安装姿态和工作空间
 确认该目标是否安全。
 
+**goal 应答丢失**（2026-12-16 起，`MoveJ` 与 `MoveL`）：driver 已经执行完 goal，但"已接受"的应答没有回到行为树
+（driver 日志 `failed to send response (timeout)`）。SJD 第 47 次实抓就是这样：回拍照位的 MoveJ 发出后，driver
+报告 `motion already at target`，行为树却一直等下去，卡了约 4 分钟。现在：
+
+- `MoveJ` 发出 goal 后，若 `goal_response_timeout_sec`（默认 `5`）内既没被接受也没被拒绝，而 `/<arm>/joint_states`
+  显示六个关节都已在目标 0.2° 以内，就把这个未决应答交给取消 drain（应答若迟到会被取消），记一条 WARN
+  `goal response lost ... the arm is already at the target joints`，然后返回 SUCCESS。
+- 到 `timeout_sec` 仍没有应答时（`MoveJ` 不在目标，或 `MoveL`），同样交给取消 drain 后返回 FAILURE
+  （`got no goal response from /<arm>/execute_motion`），不再无限等待。driver 也会在 goal 自带的 `timeout_sec`
+  到时停止这次运动。
+
+执行器启动后先等 `startup_settle_sec`（默认 `1.5` 秒）再开始 tick，日志 `waiting 1.5 s for ROS discovery before
+the first tick`：新进程刚启动就发 goal 时，driver 可能还没发现它，应答就会丢（第 47 次的 MoveJ 在树加载后 54 ms
+就发出了）。
+
 单臂权威树文件为 config/behavior-trees/move.xml，其中 arm_id 和 dry_run 通过黑板重映射，能被
 launch 参数覆盖。三臂权威树文件为 config/behavior-trees/three.xml；每个
 ThreeArmMoveJ 叶节点先确认三路 Action Server 都可用，在同一行为树 tick 中依次提交 l/m/r 三个异步

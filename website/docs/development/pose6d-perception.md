@@ -225,7 +225,9 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 **`served_profiles`**：一个 `pose6d_perception` 节点同时服务的 profile（当前 `[right_wrist, left_wrist]`，即右臂和左臂）。goal 按 `arm_id` 选用对应 profile 的相机、关节话题、`/<arm>/coordinates/state` 工具检查和 `/<arm>/solve_ik`；识别仍一次只跑一个（两臂共用 YOLO / SAM2 / WAPR 服务），另一臂的 goal 在此期间会被拒绝。必须包含 `default_profile`，每只臂最多一个 profile；省略时只服务 `default_profile`。每个 profile 的手眼标定独立检查，某只臂未标定只影响该臂的 goal（`calibration_unavailable`）。
 
-**`profiles`**：腕部相机 profile。每个 profile 包含 RGB/深度话题名称、坐标系名称、关节话题、`flange_frame`（法兰坐标系）和 `calibration`（`camera_extrinsics.yaml` 中的 calibration key）。
+**`profiles`**：腕部相机 profile。每个 profile 包含 RGB/深度话题名称、坐标系名称、关节话题、`flange_frame`（法兰坐标系）、`calibration`（`camera_extrinsics.yaml` 中的 calibration key）和 `workspace_m`。
+
+`workspace_m` 是该臂的工作区 AABB，`[[xmin,ymin,zmin],[xmax,ymax,zmax]]`，在该 profile 的 `base_frame` 下，单位 m，必填。准备位 TCP 和张开的夹爪本体（半径 = `max_opening_m / 2 + finger_thickness_m`，再加 `collision_margin_m`）都必须在盒内，否则该抓取位以 `PREPARE_WORKSPACE_INVALID` 淘汰。左右臂的传送带在各自基座系的两侧（右臂在 −y，左臂在 +y），所以每臂一个盒子：右臂向 −y 放宽到 −0.33，左臂向 +y 放宽到 +0.35，两臂 z 下界都是 −0.21（插头中心约在 z −0.18 至 −0.19）。这些值由 2026-12-08 SJD 实测识别结果推出，尚未用 TCP 实际点测传送带四角，现场改动前应先点测。旧的全局 `grasp_target.workspace_m` 已删除；配置（包括 `pose6d_perception.local.yaml`）里仍有它时节点拒绝启动，以免它被静默忽略。
 
 **`capture`**：采集帧准入条件：RGB-D 时间差（`maximum_pair_skew_sec`）、帧龄（`maximum_capture_age_sec`）、关节静止时间（`settle_sec`）、关节速度上限（`maximum_joint_velocity_rad_sec`）。
 
@@ -241,7 +243,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 
 **`gripper`**：二指夹爪几何。`max_opening_m`（最大开口）、`finger_depth_m`（指尖能伸到接触面以下多深）、`finger_thickness_m`、`clearance_m`（每侧余量）、`closing_axis`（夹爪沿 TCP 哪个轴闭合：`x` 或 `y`）。默认值取自 `end_effectors.yaml` 的 AG2F90-C 模型（手指在夹爪基座 ±Y，法兰上 rpy 为 0，所以闭合轴为 TCP Y），**需按现场实际夹爪测量修正**。
 
-**`grasp_target`**：`tool_name`（必须是控制器的当前工具，默认 `tcpgrip`）、`T_grasp_tcp`（抓取中心相对 TCP 的变换，默认恒等）、`prepare_distance_m`（准备位沿外法向的距离）、`grasp_depth_m`（抓取位 TCP 在接触面以下的深度）、`workspace_m`（工作区 AABB，`[[xmin,ymin,zmin],[xmax,ymax,zmax]]`，BASE 系，单位 m）。
+**`grasp_target`**：`tool_name`（必须是控制器的当前工具，默认 `tcpgrip`）、`T_grasp_tcp`（抓取中心相对 TCP 的变换，默认恒等）、`prepare_distance_m`（准备位沿外法向的距离）、`grasp_depth_m`（抓取位 TCP 在接触面以下的深度）、`collision_margin_m`（工作区检查的余量）。工作区不在这里，按臂配在 `profiles.<name>.workspace_m`。
 
 **抓取位怎么算**：每个标注接触区（`center_obj` + 外法向 `normal_obj`）生成一个抓取位。夹爪沿内法向接近；在垂直于法向的平面内每 5° 试一个方向，取网格在"接触面到指深"这一层里跨度最小的方向作为闭合方向，跨度即 `object_width_m`；`object_width_m + 2 × clearance_m` 大于 `max_opening_m` 时淘汰。二指夹爪绕接近轴转 180° 等效，所以只试 0° 和 180° 两种朝向，取准备位加权关节行程小的那个。
 

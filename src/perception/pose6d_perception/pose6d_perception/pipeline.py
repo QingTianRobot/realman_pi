@@ -43,7 +43,7 @@ def _screen_instance(item, obs, model, settings, ik_port):
     raw = settings.raw
     candidates, rejected = screen_gripper_grasps(
         obs, np.asarray(item["pose_camera_object"], dtype=np.float64), model["annotation"], model["vertices_obj"],
-        motion_config=raw["grasp_target"], gripper=settings.gripper, collision_config=raw["grasp_collision"],
+        motion_config={**raw["grasp_target"], "workspace_m": settings.profile["workspace_m"]}, gripper=settings.gripper, collision_config=raw["grasp_collision"],
         ik_port=ik_port, T_flange_tcp=settings.T_flange_tcp,
         joint_reference_degrees=np.rad2deg(obs["joint_positions_rad"]).tolist(),
         joint_limits_degrees=settings.joint_limits_degrees, selection_config=settings.selection,

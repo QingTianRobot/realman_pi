@@ -600,6 +600,7 @@ class MotionCoordinator:
                         current_joints,
                         "controller reported trajectory failure",
                         result_status=api2_status,
+                        diagnose_controller=True,
                     )
                 if (
                     completion_event is True
@@ -1562,8 +1563,12 @@ class MotionCoordinator:
         reason: str,
         *,
         result_status: int = 0,
+        diagnose_controller: bool = False,
     ) -> Any:
-        """Immediately stop a canceled or interrupted submitted motion."""
+        """Immediately stop a canceled or interrupted submitted motion. The result carries ``reason`` (until
+        2026-12-16 it said only "fast stop confirmed by inactive trajectory", which hid a controller-side
+        trajectory failure); with ``diagnose_controller`` the controller's error codes, read right after the stop,
+        are appended and logged."""
         if self._fast_stop_requested(generation):
             return self._finish_after_fast_stop(
                 goal_handle,
@@ -1582,11 +1587,15 @@ class MotionCoordinator:
             f"{reason}; issuing immediate stop",
         )
         stop_status = self.fast_stop()
+        if diagnose_controller:
+            reason = f"{reason} ({self._controller_error_text()})"
+            self._log("warn", f"{getattr(getattr(goal, 'command', None), 'name', 'motion')} stopped: {reason}")
         if stop_status != 0:
             return self._finish_after_fast_stop(
                 goal_handle,
                 generation,
                 current_joints,
+                reason=f"{reason}; fast stop failed with API2 status {stop_status}",
             )
         return self._finish_after_fast_stop(
             goal_handle,
@@ -1594,7 +1603,23 @@ class MotionCoordinator:
             current_joints,
             terminal_state=requested_terminal,
             result_status=result_status,
+            reason=reason,
         )
+
+    def _controller_error_text(self) -> str:
+        """The controller's own error codes as text ("controller error codes: arm [...]; joints [...]"), or why
+        they could not be read. Never raises: it only enriches a failure message."""
+        reader = getattr(self.adapter, "controller_errors", None)
+        if not callable(reader):
+            return "controller error codes not available"
+        try:
+            errors = reader()
+        except Exception as error:  # diagnostics must not mask the stop result
+            return f"controller error codes unreadable: {error}"
+        if not isinstance(errors, dict) or not errors:
+            return "controller error codes not available"
+        parts = [f"{name} {value}" for name, value in errors.items()]
+        return "controller error codes: " + "; ".join(parts)
 
     def _request_stop_once(self, generation: int) -> int:
         with self._condition:

@@ -10,12 +10,14 @@ from realman_web_control.pika_helper_client import call_helper
 def serve(status, payload):
     class Handler(BaseHTTPRequestHandler):
         def _reply(self):
+            # Record before replying: the client returns as soon as it has the body, so a record
+            # made after the write races the test's assertion.
+            Handler.seen.append((self.command, self.path))
             body = json.dumps(payload).encode()
             self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-            Handler.seen.append((self.command, self.path))
 
         do_GET = do_POST = _reply
 

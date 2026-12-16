@@ -28,6 +28,8 @@ def batch_rejection_summary(results):
                 reason = "抓取标注不可用"
             elif reason_code == "GRASP_DISABLED_FOR_MODEL":
                 reason = "模型配置已禁用抓取"
+            elif reason_code == "GRASP_TABLE_UNAVAILABLE":
+                reason = f"抓取表不可用（{item.get('grasp_block_reason') or '原因未知'}）"
             else:
                 reason = f"抓取检查不可用（{item.get('grasp_block_reason') or reason_code or '原因未知'}）"
             summaries.append(f"{label}{reason}")
@@ -74,6 +76,17 @@ def batch_rejection_summary(results):
                         angle_list = "、".join(f"{angle}°" for angle in angles)
                         failures.append(f"{stage}：{angle_list}")
                 reason = "两种夹爪朝向均未通过（" + ("；".join(failures) or "抓取位/准备位 IK 不可达") + "）"
+            elif reason_code == "GRASP_IK_UNREACHABLE":
+                reason = "抓取位 IK 无解"
+            elif reason_code == "PREPARE_IK_UNREACHABLE":
+                reason = "准备位 IK 无解"
+            elif reason_code == "TABLE_FILTERED":
+                texts = {"WIDTH_EXCEEDS_GRIPPER": "宽度超限", "DOWN_ANGLE_EXCEEDED": "下压角超限",
+                         "PREPARE_WORKSPACE_INVALID": "准备位越界"}
+                counts = "，".join(f"{texts.get(key, key)} {value}"
+                                  for key, value in (rejection.get("rejected_by") or {}).items())
+                reason = (f"抓取表 {rejection.get('grasps_total', 0)} 个抓取：{counts or '无粗筛淘汰'}；"
+                          f"逐个检查 {rejection.get('checked', 0)} 个均未通过")
             elif reason_code == "ANNOTATION_DEPRECATED":
                 reason = "抓取标注已弃用"
             elif reason_code == "INVALID_CONTACT_OR_PREPARE_POSE":

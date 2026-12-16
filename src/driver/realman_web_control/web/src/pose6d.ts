@@ -5,6 +5,7 @@ import "./calibration.css";
 import "./pose6d.css";
 import { ARM_ICON_SVG } from "./arm_icon";
 import { buildBtTree, renderBtNode, statusPill, type BtRuntime, type BtTreeNode } from "./bt_tree";
+import { MODELS_PANEL_HTML, mountModelsPanel } from "./pose6d_models";
 
 type EventMessage = Record<string, any> & { type: string };
 type Pose6dConfig = {
@@ -50,6 +51,7 @@ app.innerHTML = `
     <section class="panel grasp-panel"><div class="panel-title"><div><span class="eyebrow">GRASP</span><h2>生成的抓取位置</h2></div><span id="grasp-state" class="status">—</span></div><div id="grasp" class="grasp hint">无选中的抓取。</div></section>
     <section class="panel instance-panel"><div class="panel-title"><div><span class="eyebrow">INSTANCES</span><h2>实例明细</h2></div><span id="instance-count" class="status">0</span></div><div class="table-wrap"><table id="instances"><thead><tr><th></th><th>类别</th><th>置信度</th><th>掩码像素</th><th>有效深度</th><th>位姿</th><th>within-group</th><th>候选</th><th>结果</th></tr></thead><tbody><tr><td colspan="9" class="hint">—</td></tr></tbody></table></div></section>
     </div>
+    ${MODELS_PANEL_HTML}
     <section class="panel log-panel"><div class="panel-title"><div><span class="eyebrow">EVENTS</span><h2>实时事件</h2></div></div><pre id="log"></pre></section>
   </main>
 `;
@@ -327,6 +329,8 @@ const GRASP_REASON_TEXT: Record<string, string> = {
   DOWN_ANGLE_EXCEEDED: "下压角超限", PREPARE_WORKSPACE_INVALID: "准备位越界", GRASP_PATH_COLLISION: "接近通道碰撞",
   NO_ROLL_WITH_GRASP_AND_PREPARE_IK: "IK 不可达", GRASP_CHECK_UNAVAILABLE: "IK 检查失败", OBJECT_WIDER_THAN_GRIPPER: "物体过宽",
   JAW_AXIS_UNAVAILABLE: "夹爪方向不可用", INVALID_CONTACT_OR_PREPARE_POSE: "接触位无效", ANNOTATION_DEPRECATED: "标注已停用",
+  GRASP_IK_UNREACHABLE: "抓取位 IK 无解", PREPARE_IK_UNREACHABLE: "准备位 IK 无解",
+  WIDTH_EXCEEDS_GRIPPER: "宽度超夹爪开口", TABLE_FILTERED: "抓取表预筛选淘汰",
 };
 function graspVerdict(marker: Record<string, any>) {
   if (marker.status === "selected") return "选中";
@@ -505,3 +509,4 @@ renderImageTabs();
 void loadConfig();
 void refreshRuns().then(() => { if (runs[0]) void showRun(runs[0].run_id); });
 connect();
+mountModelsPanel(writeLog);

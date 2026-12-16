@@ -38,9 +38,10 @@ def settings(annotation=ANNOTATION):
            "vision": {"max_detections": 16, "max_mask_bytes": 1 << 24}}
     return NS(raw=raw, profile={"base_frame": "r/base_link", "workspace_m": [[-2, -2, -2], [2, 2, 2]]}, tool_name="tcpgrip", T_flange_tcp=np.eye(4),
               models={"plug": {"model_sha256": "p" * 64, "annotation": annotation, "grasp_enabled": True,
-                               "vertices_obj": VERTICES}},
+                               "vertices_obj": VERTICES, "table_dir": None}},
               default_object_id="plug", selection=validate_grasp_selection_config({}), gripper=GRIPPER,
-              joint_limits_degrees=([-178.0] * 6, [178.0] * 6))
+              joint_limits_degrees=([-178.0] * 6, [178.0] * 6),
+              grasp_tables={"table_check_limit": 20})
 
 
 # The camera hangs 1 m above the base origin looking straight down (camera +Z = base -Z), so a
@@ -168,7 +169,7 @@ def test_ik_service_down_is_ik_unavailable():
 
 def test_model_without_annotation_is_no_candidate_with_reason():
     outcome = detect(frame(), "plug", settings(annotation=None), FakeVision(), ik())
-    assert outcome.reason == "no_candidate" and "annotation" in outcome.message
+    assert outcome.reason == "no_candidate" and "抓取标注" in outcome.message
 
 
 def test_cancel_between_stages():
@@ -199,3 +200,116 @@ def test_object_wider_than_gripper_is_no_candidate_with_reason():
     config.models["plug"]["vertices_obj"] = box_vertices(.12, .10, .03)
     outcome = detect(frame(), "plug", config, FakeVision(), ik())
     assert outcome.reason == "no_candidate" and "最大开口" in outcome.message
+
+
+from pose6d_grasp_tables.fixtures import hand_built_table
+from pose6d_grasp_tables.table import write_table
+
+
+def table_settings(tmp_path, annotation=ANNOTATION, mesh_sha256="p" * 64, grasp_enabled=True):
+    pose = np.eye(4)
+    pose[2, 3] = .01                       # approach along object +z = base down; entry on the z = 0 face
+    grasps, meta = hand_built_table([pose], widths=[.02], scores=[.9], entry_depths=[.01], mesh_sha256=mesh_sha256)
+    write_table(tmp_path / "enabled", grasps, meta)
+    value = settings(annotation)
+    value.models["plug"].update(table_dir=tmp_path / "enabled", grasp_enabled=grasp_enabled)
+    return value
+
+
+def test_enabled_table_is_used_before_contact_discs(tmp_path):
+    trace = {}
+    outcome = detect(frame(), "plug", table_settings(tmp_path), FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "ok" and outcome.grasp_id == "t0"
+    stats = next(iter(trace["table"].values()))
+    assert stats["grasps_total"] == 1 and stats["checked"][0]["status"] == "candidate"
+    assert np.isclose(outcome.object_width_m, .02)
+
+
+def test_table_for_another_mesh_falls_back_to_discs(tmp_path):
+    trace = {}
+    outcome = detect(frame(), "plug", table_settings(tmp_path, mesh_sha256="q" * 64), FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "ok" and outcome.grasp_id == "top"
+    assert "网格" in trace["table_problem"]
+
+
+def test_unusable_table_without_discs_is_no_candidate_with_the_reason(tmp_path):
+    outcome = detect(frame(), "plug", table_settings(tmp_path, annotation=None, mesh_sha256="q" * 64), FakeVision(), ik())
+    assert outcome.reason == "no_candidate" and "抓取表不可用" in outcome.message
+
+
+def test_grasp_disabled_blocks_the_table_too(tmp_path):
+    outcome = detect(frame(), "plug", table_settings(tmp_path, grasp_enabled=False), FakeVision(), ik())
+    assert outcome.reason == "no_candidate" and "禁用" in outcome.message
+
+
+def test_table_without_a_reachable_grasp_explains_the_filters(tmp_path):
+    outcome = detect(frame(), "plug", table_settings(tmp_path, annotation=None), FakeVision(),
+                     ik((False, 1, [], "no solution")))
+    assert outcome.reason == "no_candidate" and "抓取表" in outcome.message and "IK 无解" in outcome.message
+
+
+def test_nan_contact_width_counts_as_WIDTH_EXCEEDS_GRIPPER(tmp_path):
+    """NaN contact_width_m must be rejected as WIDTH_EXCEEDS_GRIPPER in the cheap filter."""
+    from pose6d_grasp_tables.table import GraspTable
+    from pose6d_perception.table_screening import screen_table_grasps
+    grasps, meta = hand_built_table([np.eye(4)], widths=[.02], scores=[.9], entry_depths=[.01])
+    grasps_arrays = {k: np.asarray(v) for k, v in grasps.items()}
+    grasps_arrays["contact_width_m"] = np.array([np.nan])
+    table = GraspTable(grasps=grasps_arrays, meta=meta)
+    s = settings()
+    obs = {"T_base_camera": np.eye(4), "joint_positions_rad": [0.0] * 6,
+           "rgb": None, "depth_m": None, "K": None}
+    _, _, stats = screen_table_grasps(
+        obs, np.eye(4), table,
+        motion_config={**s.raw["grasp_target"], "workspace_m": [[-2, -2, -2], [2, 2, 2]]},
+        gripper=s.gripper, collision_config=s.raw["grasp_collision"],
+        ik_port=ik(), T_flange_tcp=np.eye(4),
+        joint_reference_degrees=[0.0] * 6, joint_limits_degrees=s.joint_limits_degrees,
+        selection_config=s.selection, check_limit=20, base_frame="base")
+    assert stats["rejected_by"].get("WIDTH_EXCEEDS_GRIPPER", 0) == 1
+    assert stats["passed_cheap"] == 0
+
+
+def test_table_screening_error_falls_back_to_annotation(tmp_path, monkeypatch):
+    """A runtime exception in _screen_table_instance must fall back to annotation disc screening."""
+    import pose6d_perception.pipeline as pl
+
+    def raise_error(*a, **kw):
+        raise RuntimeError("forced screening error")
+
+    monkeypatch.setattr(pl, "_screen_table_instance", raise_error)
+    s = table_settings(tmp_path, annotation=ANNOTATION)
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "ok" and outcome.grasp_id == "top"
+    assert trace.get("table_problem") is not None
+
+
+def test_table_screening_error_without_annotation_becomes_unavailable(tmp_path, monkeypatch):
+    """A runtime exception in _screen_table_instance with no annotation → GRASP_TABLE_UNAVAILABLE."""
+    import pose6d_perception.pipeline as pl
+
+    def raise_error(*a, **kw):
+        raise RuntimeError("forced screening error")
+
+    monkeypatch.setattr(pl, "_screen_table_instance", raise_error)
+    s = table_settings(tmp_path, annotation=None)
+    outcome = detect(frame(), "plug", s, FakeVision(), ik())
+    assert outcome.reason == "no_candidate" and "抓取表不可用" in outcome.message
+
+
+def test_table_scale_mismatch_falls_back_to_discs(tmp_path):
+    """An enabled table whose meta.mesh_scale_to_m differs from the model's configured scale is rejected."""
+    pose = np.eye(4)
+    pose[2, 3] = .01
+    grasps, meta = hand_built_table([pose], widths=[.02], scores=[.9], entry_depths=[.01], mesh_sha256="p" * 64)
+    meta = dict(meta)
+    meta["mesh_scale_to_m"] = 0.001   # table was generated with scale 0.001
+    write_table(tmp_path / "enabled", grasps, meta)
+    s = settings(ANNOTATION)
+    s.models["plug"].update(table_dir=tmp_path / "enabled", mesh_scale_to_m=0.01)  # config now says 0.01
+    trace = {}
+    outcome = detect(frame(), "plug", s, FakeVision(), ik(), trace=trace)
+    # Must fall back to contact disc, not use the table
+    assert outcome.reason == "ok" and outcome.grasp_id == "top"
+    assert "网格单位" in trace["table_problem"]

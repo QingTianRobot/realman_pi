@@ -8,7 +8,11 @@ from .frames import to_pose
 from .observation import ObservationStore
 from .grasp_screening import classify_wapr_results, screen_gripper_grasps
 from .selection import batch_rejection_summary, select_highest_grasp_candidate
+from .table_screening import screen_table_grasps, select_table_candidate
 from .vision import VisionError
+from pose6d_grasp_tables.table import TableCache
+
+TABLES = TableCache()
 
 REASONS = ("ok", "no_object", "no_candidate", "vision_failed", "calibration_unavailable", "capture_failed",
            "tool_mismatch", "ik_unavailable", "invalid_goal", "canceled")
@@ -58,6 +62,32 @@ def _screen_instance(item, obs, model, settings, ik_port):
     return kept, rejected
 
 
+def _screen_table_instance(item, obs, table, settings, ik_port):
+    """Return (candidates, rejection rows, stats) for one reliable WAPR pose against the enabled table."""
+    raw = settings.raw
+    candidates, rejected, stats = screen_table_grasps(
+        obs, np.asarray(item["pose_camera_object"], dtype=np.float64), table,
+        motion_config={**raw["grasp_target"], "workspace_m": settings.profile["workspace_m"]},
+        gripper=settings.gripper, collision_config=raw["grasp_collision"], ik_port=ik_port,
+        T_flange_tcp=settings.T_flange_tcp, joint_reference_degrees=np.rad2deg(obs["joint_positions_rad"]).tolist(),
+        joint_limits_degrees=settings.joint_limits_degrees, selection_config=settings.selection,
+        check_limit=settings.grasp_tables["table_check_limit"], base_frame=settings.profile["base_frame"])
+    base_camera = np.asarray(obs["T_base_camera"], dtype=np.float64)
+    kept = []
+    for grasp in candidates:
+        if grasp.get("grasp_collision", {}).get("status") not in ("clear", "unknown"):
+            continue
+        grasp["contact_z_base_m"] = float((base_camera @ np.asarray(grasp["T_camera_contact"]))[2, 3])
+        kept.append(grasp)
+    return kept, rejected, stats
+
+
+def _enabled_table(model):
+    if model.get("table_dir") is None:
+        return None, None
+    return TABLES.get(model["table_dir"], model["model_sha256"], model.get("mesh_scale_to_m"))
+
+
 def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage: None,
            check_cancel=lambda: None, deadline=None, trace=None, tool_problem=lambda: None) -> DetectionOutcome:
     """Run one detection. deadline (time.monotonic(), or None) caps every vision service wait.
@@ -78,6 +108,9 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
     if model is None:
         return DetectionOutcome("invalid_goal", f"unknown object_id {object_id}")
     trace["annotation"] = model["annotation"]
+    table, table_problem = _enabled_table(model)
+    trace["table_problem"] = table_problem
+    trace["uses_table"] = table is not None
     if frame["T_base_camera"] is None:
         return DetectionOutcome("calibration_unavailable", frame["calibration_detail"])
     store = ObservationStore()
@@ -124,14 +157,32 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                    "pose_reliable": item.get("pose_reliable"), "within_group": item.get("within_group"),
                    "reliability_threshold": item.get("reliability_threshold")}
             if item.get("status") == "ok" and item.get("pose_reliable") is True:
-                if model["annotation"] is None:
-                    row.update(selection_status="unavailable", selection_reason="GRASP_ANNOTATION_UNAVAILABLE")
-                elif not model["grasp_enabled"]:
+                if not model["grasp_enabled"]:
                     row.update(selection_status="unavailable", selection_reason="GRASP_DISABLED_FOR_MODEL")
-                else:
+                elif table is not None or model["annotation"] is not None:
                     check_cancel()
-                    candidates, rejected = _screen_instance(item, obs, model, settings, ik_port)
-                    best = select_highest_grasp_candidate(candidates)
+                    if table is not None:
+                        try:
+                            candidates, rejected, stats = _screen_table_instance(item, obs, table, settings, ik_port)
+                            trace.setdefault("table", {})[str(item.get("instance_id"))] = stats
+                            best = select_table_candidate(candidates)
+                        except (Canceled, TimeoutError):
+                            raise
+                        except Exception as exc:
+                            screening_problem = f"{type(exc).__name__}: {exc}"
+                            trace["table_problem"] = screening_problem
+                            if model["annotation"] is not None:
+                                candidates, rejected = _screen_instance(item, obs, model, settings, ik_port)
+                                best = select_highest_grasp_candidate(candidates)
+                            else:
+                                row.update(selection_status="unavailable",
+                                           selection_reason="GRASP_TABLE_UNAVAILABLE",
+                                           grasp_block_reason=screening_problem)
+                                rows.append(row)
+                                continue
+                    else:
+                        candidates, rejected = _screen_instance(item, obs, model, settings, ik_port)
+                        best = select_highest_grasp_candidate(candidates)
                     trace.setdefault("candidates", {})[str(item.get("instance_id"))] = candidates
                     if best is not None:
                         eligible.append((item, best))
@@ -141,6 +192,11 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                         if "GRASP_CHECK_UNAVAILABLE" in reasons:
                             unavailable.append(next(r for r in rejected if r.get("reason") == "GRASP_CHECK_UNAVAILABLE"))
                         row.update(selection_status="no_candidate", grasp_screening_rejections=rejected)
+                elif table_problem:
+                    row.update(selection_status="unavailable", selection_reason="GRASP_TABLE_UNAVAILABLE",
+                               grasp_block_reason=table_problem)
+                else:
+                    row.update(selection_status="unavailable", selection_reason="GRASP_ANNOTATION_UNAVAILABLE")
             rows.append(row)
         trace["rows"] = rows
         trace["eligible"] = eligible
@@ -152,8 +208,11 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                 errors = sorted({e for r in unavailable for e in r.get("check_errors", [])})
                 return DetectionOutcome("ik_unavailable", "grasp IK checks could not run: " + "; ".join(errors),
                                         observation_id=oid, instance_count=len(usable))
-            detail = ("model has no grasp annotation" if model["annotation"] is None
-                      else batch_rejection_summary(rows))
+            if model["annotation"] is None and table is None:
+                detail = (f"抓取表不可用：{table_problem}" if table_problem
+                          else "模型没有抓取标注，也没有启用的抓取表")
+            else:
+                detail = batch_rejection_summary(rows)
             return DetectionOutcome("no_candidate", detail, observation_id=oid, instance_count=len(usable))
         item, best = min(eligible, key=lambda pair: (-pair[1]["contact_z_base_m"],
                                                      pair[1]["joint_travel_score_deg"], str(pair[0]["instance_id"])))

@@ -81,3 +81,19 @@ link_status:
   # Wi-Fi Pika host's throttled /pika_web/pose_* is used and the raw poses never cross the link.
   pika_expected_pose_hz: 20.0  # Pose rate below low_rate_ratio of this -> warn (0 disables).
   pika_active_within_sec: 0.5  # A velocity command newer than this marks the side as teleoperating.
+
+# /tool-calib.html: multi-point tool TCP calibration. Applying rewrites one tool's
+# pose.xyz_m in config/ros/realman_coordinates.yaml (backup first) and asks the arm
+# driver to reload it. Writes need ./config/ros mounted read-write.
+tool_calibration:
+  enabled: true
+  backup_dir: ros/.backups          # Relative to the config root; gitignored.
+  min_samples: 4                    # Valid (not excluded) samples needed before apply.
+  max_rms_mm: 1.0                   # Residual RMS limit.
+  max_condition: 20                 # lstsq condition limit; ~22 at 10 deg spread, ~7 at 30 deg.
+  max_delta_m: 0.05                 # Largest allowed change from the current xyz_m.
+  max_new_tool_offset_m: 0.5        # Save as a new tool: largest allowed |xyz| from the flange.
+  min_pose_angle_deg: 20            # The page warns when a sample is within this angle of another one.
+  verify_max_spread_mm: 0.5         # The re-test after saving passes when the tips agree within this.
+  flange_timeout_sec: 2.0           # Wait for /<arm>/coordinates/flange_pose.
+  reload_timeout_sec: 10.0          # Wait for /<arm>/coordinates/reload_tool.

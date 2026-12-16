@@ -26,6 +26,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/SelectInputMode.srv"
   "srv/CaptureCalibrationSample.srv"
   "srv/SolveCalibration.srv"
+  "srv/GetFlangePose.srv"
+  "srv/ReloadToolFrame.srv"
   DEPENDENCIES action_msgs builtin_interfaces std_msgs
 )
 

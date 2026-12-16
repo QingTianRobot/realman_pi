@@ -429,3 +429,38 @@ def test_interface_contract_tests_are_registered_and_built():
     assert "<test_depend>python3-pytest</test_depend>" in package
     assert "colcon test --packages-select" in dockerfile
     assert "realman_msgs" in dockerfile
+
+
+def test_tool_calibration_service_contracts_are_exact():
+    _assert_interface_contract(
+        ROOT / "srv/GetFlangePose.srv",
+        [
+            [],
+            [
+                "bool success",
+                "int32 api2_status",
+                "float64[6] current_joint_degrees",
+                "float64[3] flange_position_m",
+                "float64[4] flange_quaternion_wxyz",
+                "string active_tool",
+                "float64[3] active_tool_xyz_m",
+                "string message",
+            ],
+        ],
+    )
+    _assert_interface_contract(
+        ROOT / "srv/ReloadToolFrame.srv",
+        [
+            ["string name"],
+            [
+                "bool success",
+                "int32 api2_status",
+                "string active_name",
+                "float64[3] applied_xyz_m",
+                "string message",
+            ],
+        ],
+    )
+    cmake = (ROOT / "CMakeLists.txt").read_text()
+    assert '"srv/GetFlangePose.srv"' in cmake
+    assert '"srv/ReloadToolFrame.srv"' in cmake

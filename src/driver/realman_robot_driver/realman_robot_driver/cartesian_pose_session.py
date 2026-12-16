@@ -152,6 +152,19 @@ class CartesianPoseSession:
         with self._condition:
             return self._running
 
+    def replace_ik_solver(self, ik_solver: Any | None) -> None:
+        """Swap the IK solver, serialized with session tick/command handling.
+
+        The swap is serialized with the session's tick and command handling via
+        this session's lock, so it is safe to call while a session is running.
+        The new solver takes effect on the next IK solve. This method resets the
+        per-session TCP-match cache (_custom_ik_verified) so the new solver is
+        re-verified against SDK FK before it is trusted.
+        """
+        with self._condition:
+            self._ik_solver = ik_solver
+            self._custom_ik_verified = None
+
     @property
     def result(self) -> PoseResult:
         with self._condition:

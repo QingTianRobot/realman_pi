@@ -436,7 +436,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 2026-12-09 SJD 上 `l` 臂从采集位直接 `MoveJ` 到准备位，腕部相机撞上了停着的 `r` 臂夹爪：之前的筛选只看深度图里的夹爪通道，不看其他机械臂和整条摆动路径。现在每个候选在接受前都要通过下面三步，不通过就淘汰并继续检查下一个候选：
 
-1. **直线接近**：在准备位到抓取位的直线上取 `approach_steps` 个点，逐点 `/solve_ik`，每点的种子是上一点的解。相邻两解任一关节变化超过 `approach_max_joint_step_deg` 视为换了 IK 分支（`APPROACH_BRANCH_JUMP`）；无解为 `APPROACH_IK_UNREACHABLE`；准备位与抓取位姿态不同为 `APPROACH_NOT_LINEAR`。链的终点作为返回的 `grasp_joint_degrees`，所以抓取位与准备位在同一分支上。
+1. **直线接近**：在准备位到抓取位的直线上取 `approach_steps` 个点，逐点 `/solve_ik`，每点的种子是上一点的解。相邻两解任一关节变化超过 `approach_max_joint_step_deg` 视为换了 IK 分支（`APPROACH_BRANCH_JUMP`）；无解为 `APPROACH_IK_UNREACHABLE`；准备位与抓取位姿态不同为 `APPROACH_NOT_LINEAR`。链的终点作为返回的 `grasp_joint_degrees`，所以抓取位与准备位在同一分支上。同一条接近链上 J5 必须离 0° 至少 `wrist_singularity_margin_deg`（默认 10°），相邻两解之间 J5 变号也算经过 0°，否则淘汰（`APPROACH_WRIST_SINGULARITY`，消息为「直线接近经过腕部奇异点（J5 接近 0°）」）。J5 = 0° 是 RM65 的腕部奇异点：末端要走直线，J4、J6 就得快速反向转动，控制器会自己判定轨迹失败并停下（控制器的避奇异模式是关的）。2026-12-16 SJD `r` 臂第 63、64 次实抓就是这样：J5 从 21.0° 到 3.2°、从 16.9° 到 −2.8°，控制器分别在抬起和下降时终止；第 64 次停在 J5 ≈ 0° 附近，退回又连续被拒 8 次。当天 20 次成功识别里离 0° 最近的其余目标是 13°。推拨路径的每段直线（`WAYPOINT_WRIST_SINGULARITY`）做同样的检查。
 2. **过渡位**：准备位 TCP 沿 BASE +z 抬高 `transit_lift_m`（0.15 m），种子为准备位解；无解为 `TRANSIT_IK_UNREACHABLE`。从采集位到过渡位的大幅摆动因此发生在工作面上方。
 3. **机械臂间隙**：沿「采集位 → 过渡位 → 准备位 → 接近链」的关节插值（每个关节每步不超过 `path_step_deg`），用 `dh` 正解出本臂的胶囊体（底座、大臂、小臂、腕部、夹爪到指尖 0.242 m、腕部相机球），与其他臂的胶囊体求最小距离。其他臂用节点订阅的 `/<arm>/joint_states`（不超过 `maximum_arm_state_age_sec`）；没有关节状态的臂当作基座上的立柱（`unknown_arm_column`）。`ignore_arms` 里的臂完全不参与检查（既不按关节状态，也不按立柱）：中间的 `m` 臂不上电、不使用（2026-12-10 决定），它的立柱曾挡掉 r 臂朝单元中间的全部抓取，所以配置为 `ignore_arms: [m]`。注意 `m` 仍装在原位，被忽略后检查不再保护它。间隙小于 `minimum_clearance_m` 淘汰为 `ARM_PATH_COLLISION`，消息写明哪个部件碰到哪只臂的哪个部件，例如「路径上腕部相机碰到 r 臂夹爪」。
 

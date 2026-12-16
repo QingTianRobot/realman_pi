@@ -36,6 +36,11 @@ def validate_motion_plan_config(raw) -> dict:
         raise ValueError("motion_plan.enabled must be true or false")
     for key in ("transit_lift_m", "approach_max_joint_step_deg", "path_step_deg", "maximum_arm_state_age_sec"):
         value[key] = _positive(value, key, key)
+    # Optional (older host configs lack it): straight moves keep J5 this far from the wrist singularity.
+    margin = value.get("wrist_singularity_margin_deg", 10.0)
+    if type(margin) not in (int, float) or not math.isfinite(margin) or margin < 0:
+        raise ValueError("motion_plan.wrist_singularity_margin_deg must be finite and non-negative")
+    value["wrist_singularity_margin_deg"] = float(margin)
     if type(value.get("approach_steps")) is not int or not 2 <= value["approach_steps"] <= 50:
         raise ValueError("motion_plan.approach_steps must be an integer from 2 through 50")
     if type(value.get("check_pedestal")) is not bool:

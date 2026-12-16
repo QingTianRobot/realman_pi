@@ -4,7 +4,8 @@ PART_TEXTS = {"finger": "手指", "palm": "掌部", "wrist": "腕部", "support"
 ARM_PART_TEXTS = {"base": "底座", "upper": "大臂", "fore": "小臂", "wrist": "腕部", "gripper": "夹爪", "camera": "腕部相机",
                   "column": "立柱（无关节状态）"}
 MOTION_TEXTS = {"APPROACH_IK_UNREACHABLE": "直线接近路径 IK 无解", "APPROACH_BRANCH_JUMP": "直线接近时 IK 换解（关节跳变）",
-                "APPROACH_NOT_LINEAR": "准备位与抓取位姿态不同，无法直线接近", "TRANSIT_IK_UNREACHABLE": "过渡位 IK 无解"}
+                "APPROACH_NOT_LINEAR": "准备位与抓取位姿态不同，无法直线接近", "TRANSIT_IK_UNREACHABLE": "过渡位 IK 无解",
+                "APPROACH_WRIST_SINGULARITY": "直线接近经过腕部奇异点（J5 接近 0°）"}
 
 
 def arm_collision_text(own_part, obstacle, clearance=None):

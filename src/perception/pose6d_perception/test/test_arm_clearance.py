@@ -16,7 +16,8 @@ def config(**overrides):
              "path_step_deg": 2.0, "layout_file": "ros/three_robots.yaml", "maximum_arm_state_age_sec": 1.0,
              "unknown_arm_column": {"radius_m": .10, "height_m": .5}, "dh": DH,
              "link_radii_m": {"base": .065, "upper": .055, "fore": .05, "wrist": .045},
-             "gripper": {"length_m": .242, "radius_m": .05},
+             "gripper": {"tip_beyond_tcp_m": .03, "radius_m": .05,
+                         "length_by_arm_m": {"l": .242, "m": .242, "r": .242}},
              "camera": {"flange_xyz_m": [.098, -.008, .028], "radius_m": .05}}
     value.update(overrides)
     return validate_motion_plan_config(value)
@@ -46,7 +47,7 @@ def test_segment_distance_handles_parallel_crossing_and_point_segments():
 
 
 def test_arm_capsules_put_the_camera_off_the_flange_axis():
-    caps = {cap[0]: cap for cap in arm_capsules(START, np.eye(4), config())}
+    caps = {cap[0]: cap for cap in arm_capsules(START, np.eye(4), config(), .242)}
     assert set(caps) == {"base", "upper", "fore", "wrist", "gripper", "camera"}
     flange = flange_frames(START, DH)[-1]
     camera = caps["camera"][1]
@@ -114,7 +115,7 @@ def test_config_validation():
 
 def test_a_fence_box_rejects_a_path_through_it_and_names_it():
     grasp = [-4.5178, 57.0452, 121.2102, -111.6741, 25.9039, 94.7402]
-    tip = arm_capsules(grasp, np.eye(4), config())[4][2]          # gripper fingertip in l's base = world + (1, 0, 0)
+    tip = arm_capsules(grasp, np.eye(4), config(), .242)[4][2]          # gripper fingertip in l's base = world + (1, 0, 0)
     world = tip + np.array([-1.0, 0.0, 0.0])
     fence = {"name": "rail", "min_m": (world + [-.02, -.02, -.02]).tolist(), "max_m": (world + [.02, .02, .02]).tolist()}
     cfg = config(fences=[fence])

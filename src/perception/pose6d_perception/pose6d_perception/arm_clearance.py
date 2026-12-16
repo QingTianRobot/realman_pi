@@ -65,7 +65,14 @@ def validate_motion_plan_config(raw) -> dict:
     radii = value.get("link_radii_m") or {}
     value["link_radii_m"] = {part: _positive(radii, part, f"link_radii_m.{part}") for part in LINK_PARTS}
     gripper = value.get("gripper") or {}
-    value["gripper"] = {key: _positive(gripper, key, f"gripper.{key}") for key in ("length_m", "radius_m")}
+    if "length_m" in gripper:
+        raise ValueError("motion_plan.gripper.length_m was replaced by tip_beyond_tcp_m: the flange-to-fingertip "
+                         "length is each arm's grasp tool TCP z + tip_beyond_tcp_m")
+    value["gripper"] = {key: _positive(gripper, key, f"gripper.{key}") for key in ("tip_beyond_tcp_m", "radius_m")}
+    lengths = gripper.get("length_by_arm_m")
+    if lengths is not None:   # filled in by the settings loader from realman_coordinates.yaml
+        value["gripper"]["length_by_arm_m"] = {str(arm): _positive(lengths, arm, f"gripper.length_by_arm_m.{arm}")
+                                               for arm in lengths}
     camera = value.get("camera") or {}
     xyz = np.asarray(camera.get("flange_xyz_m"), dtype=np.float64)
     if xyz.shape != (3,) or not np.isfinite(xyz).all():
@@ -137,8 +144,17 @@ def tcp_position(joint_degrees, tool_length_m, dh) -> np.ndarray:
     return flange[:3, 3] + float(tool_length_m) * flange[:3, 2]
 
 
-def arm_capsules(joint_degrees, T_frame_base, config) -> list:
-    """[(part, p0, p1, radius)] for one arm, in the frame T_frame_base maps that arm's base into."""
+def gripper_length_m(config, arm) -> float:
+    """Flange to fingertips of `arm`: its grasp tool TCP z + gripper.tip_beyond_tcp_m (see config.py)."""
+    lengths = config["gripper"].get("length_by_arm_m") or {}
+    if arm not in lengths:
+        raise ValueError(f"no gripper length for arm {arm}: it has no grasp tool in realman_coordinates.yaml")
+    return lengths[arm]
+
+
+def arm_capsules(joint_degrees, T_frame_base, config, gripper_length) -> list:
+    """[(part, p0, p1, radius)] for one arm, in the frame T_frame_base maps that arm's base into; gripper_length is
+    that arm's flange-to-fingertip length (gripper_length_m)."""
     frames = [T_frame_base @ frame for frame in flange_frames(joint_degrees, config["dh"])]
     point = lambda index: frames[index][:3, 3]   # noqa: E731
     flange = frames[6]
@@ -149,7 +165,7 @@ def arm_capsules(joint_degrees, T_frame_base, config) -> list:
             ("upper", point(2), point(3), radii["upper"]),
             ("fore", point(3), point(5), radii["fore"]),
             ("wrist", point(5), point(6), radii["wrist"]),
-            ("gripper", point(6), at([0.0, 0.0, config["gripper"]["length_m"]]), config["gripper"]["radius_m"]),
+            ("gripper", point(6), at([0.0, 0.0, gripper_length]), config["gripper"]["radius_m"]),
             ("camera", camera, camera, config["camera"]["radius_m"])]
 
 
@@ -202,7 +218,8 @@ def _pose_matrix(entry) -> np.ndarray:
 class ArmScene:
     """Obstacles around one planning arm, in that arm's base frame."""
 
-    def __init__(self, obstacles, pedestal, fences=()):
+    def __init__(self, obstacles, pedestal, fences=(), arm=None):
+        self.arm = arm                   # the planning arm (its gripper length is used for its own capsules)
         self.obstacles = obstacles       # [(name, p0, p1, radius)]
         self.pedestal = pedestal         # (lo, hi) box or None
         self.fences = list(fences)       # [(name, lo, hi)] boxes in this base frame
@@ -226,7 +243,8 @@ class ArmScene:
                      <= config["maximum_arm_state_age_sec"])
             if fresh:
                 obstacles += [(f"{other}.{part}", p0, p1, radius)
-                              for part, p0, p1, radius in arm_capsules(state["joint_degrees"], T_base_other, config)]
+                              for part, p0, p1, radius in arm_capsules(state["joint_degrees"], T_base_other, config,
+                                                                       gripper_length_m(config, other))]
             else:
                 foot = T_base_other[:3, 3]
                 obstacles.append((f"{other}.column", foot, foot + T_base_other[:3, 2] * column["height_m"],
@@ -253,12 +271,12 @@ class ArmScene:
             corners = np.array([[x, y, z, 1.0] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
             local = (T_base_world @ corners.T).T[:, :3]
             fences.append((f"fence.{fence['name']}", local.min(axis=0), local.max(axis=0)))   # AABB of the rotated box
-        return cls(obstacles, pedestal, fences)
+        return cls(obstacles, pedestal, fences, arm)
 
     def pose_clearance(self, joint_degrees, config):
         """(clearance_m, own_part, obstacle) for one pose of the planning arm."""
         best = (math.inf, None, None)
-        for part, p0, p1, radius in arm_capsules(joint_degrees, np.eye(4), config):
+        for part, p0, p1, radius in arm_capsules(joint_degrees, np.eye(4), config, gripper_length_m(config, self.arm)):
             for name, q0, q1, other_radius in self.obstacles:
                 if part == "base" and name.endswith(".column"):
                     continue

@@ -376,28 +376,45 @@ function graspInset(row: InstanceRow, colour: string, width: number, height: num
     const focused = focus === marker.grasp_id;
     return `<text class="inset-legend${focus !== undefined && !focused ? " faded" : ""}" x="${left + line * 0.4}" y="${top + size + line * (index + 1.05)}" font-size="${line * 0.72}" font-weight="${focused ? 700 : 500}" fill="#fff" stroke="rgb(0 0 0 / .8)" stroke-width="${line * 0.18}" paint-order="stroke">${index + 1} ${escapeHtml(marker.grasp_id)} · ${escapeHtml(graspVerdict(marker))}</text>`;
   }).join("");
-  return `<g class="inset-group" data-pad="${pad}"><rect class="inset-panel" x="${left}" y="${top}" width="${size}" height="${size + line * (markers.length + 0.4)}" rx="${pad}" fill="rgb(0 0 0 / .55)" stroke="${colour}" stroke-width="${pad / 4}" />`
+  return `<g class="inset-group" data-pad="${pad}" data-inset-bottom="${top + size}"><rect class="inset-panel" x="${left}" y="${top}" width="${size}" height="${size + line * (markers.length + 0.4)}" rx="${pad}" fill="rgb(0 0 0 / .55)" stroke="${colour}" stroke-width="${pad / 4}" />`
     + `<svg class="grasp-inset" x="${left}" y="${top}" width="${size}" height="${size}" viewBox="${crop.join(" ")}">`
     + `<image href="${imageHref}" x="0" y="0" width="${width}" height="${height}" />`
     + `<rect x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" fill="none" stroke="${colour}" stroke-width="${unit * 0.8}" stroke-dasharray="${unit * 3} ${unit * 2}" />`
     + dots + `</svg>` + legend + `</g>`;
 }
 
-// The legend is sized from the inset image; once rendered, widen the panel to the longest legend line and
-// keep the whole group inside the image.
-function fitInset(width: number) {
+// The image (and so the SVG) is scaled to the panel width, so legend text sized in image pixels would
+// grow and shrink with it. Once rendered, set the legend to the same on-screen size as the reason lines
+// (.run-summary font size), stack it under the inset, widen the panel to the longest line and keep the
+// whole group inside the image.
+function fitInset() {
   const group = imageHighlight.querySelector<SVGGElement>(".inset-group");
   const panel = group?.querySelector<SVGRectElement>(".inset-panel");
-  if (!group || !panel) return;
+  const width = imageHighlight.viewBox.baseVal?.width;
+  const shown = imageHighlight.getBoundingClientRect().width;
+  if (!group || !panel || !width || !shown) return;
+  const unitsPerPixel = width / shown;
+  const fontPx = parseFloat(getComputedStyle(runSummary).fontSize) || 12;
+  const font = fontPx * unitsPerPixel;
+  const lineHeight = font * 1.5;
   const pad = Number(group.dataset.pad) || 0;
   const left = Number(panel.getAttribute("x"));
+  const insetBottom = Number(group.dataset.insetBottom);
   const texts = [...group.querySelectorAll<SVGTextElement>(".inset-legend")];
+  texts.forEach((text, index) => {
+    text.setAttribute("font-size", String(font));
+    text.setAttribute("stroke-width", String(font * 0.25));
+    text.setAttribute("x", String(left + font * 0.6));
+    text.setAttribute("y", String(insetBottom + lineHeight * (index + 1)));
+  });
+  panel.setAttribute("height", String(insetBottom + lineHeight * (texts.length + 0.45) - Number(panel.getAttribute("y"))));
   const textRight = Math.max(0, ...texts.map((text) => { const box = text.getBBox(); return box.x + box.width; }));
-  const panelWidth = Math.min(width - 2 * pad, Math.max(Number(panel.getAttribute("width")), textRight - left + pad));
+  const panelWidth = Math.min(width - 2 * pad, Math.max(insetBottom - Number(panel.getAttribute("y")), textRight - left + font * 0.6));
   panel.setAttribute("width", String(panelWidth));
   const shift = Math.min(0, width - pad - (left + panelWidth));
   group.setAttribute("transform", `translate(${shift} 0)`);
 }
+window.addEventListener("resize", fitInset);
 
 // Outline one instance's YOLO box on the shown image, dim the rest and show its annotated grasp regions;
 // undefined clears it.
@@ -421,7 +438,7 @@ function highlightInstance(index: number | undefined, graspId?: string) {
     + `<rect class="instance-box" x="${x0}" y="${y0}" width="${x1 - x0}" height="${y1 - y0}" fill="none" stroke="${colour}" stroke-width="${stroke}" />`
     + `<text x="${x0}" y="${Math.max(y0 - stroke * 2, stroke * 8)}" fill="${colour}" font-size="${stroke * 8}" font-weight="700">#${index} ${escapeHtml(row.class_name ?? "")}</text>`
     + graspInset(row, colour, width, height, box, graspId);
-  fitInset(width);
+  fitInset();
 }
 
 function onInstanceHover(event: Event) {

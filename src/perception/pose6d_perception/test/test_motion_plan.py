@@ -113,3 +113,57 @@ def test_plan_waypoints_rejects_a_branch_jump():
     prepare, grasp = poses()
     plan, reason, _ = planner(ChainIk(jump=True)).plan_waypoints([prepare, grasp])
     assert plan is None and reason == "WAYPOINT_BRANCH_JUMP"
+
+
+class WristIk(ChainIk):
+    """The recorded chain with J5 shifted, so the approach runs toward or through the wrist singularity."""
+
+    def __init__(self, shift):
+        super().__init__()
+        self.shift = shift
+
+    def solve_preferred(self, *args):
+        result = super().solve_preferred(*args)
+        joints = list(result["joint_solution_degrees"])
+        joints[4] += self.shift
+        return {**result, "joint_solution_degrees": joints}
+
+
+def test_wrist_singularity_distance_counts_a_crossing_of_zero():
+    from pose6d_perception.motion_plan import wrist_singularity_distance_deg
+    assert wrist_singularity_distance_deg([[0, 0, 0, 0, 21.0, 0], [0, 0, 0, 0, 3.2, 0]]) == (3.2, 1)
+    # 16.9 -> -2.8 (SJD run 64): the line passes J5 = 0 between the two solutions.
+    assert wrist_singularity_distance_deg([[0, 0, 0, 0, 16.9, 0], [0, 0, 0, 0, -12.0, 0]]) == (0.0, 1)
+    assert wrist_singularity_distance_deg([[0, 0, 0, 0, -30.0, 0], [0, 0, 0, 0, -13.2, 0]]) == (13.2, 1)
+
+
+def test_an_approach_near_the_wrist_singularity_is_rejected():
+    prepare, grasp = poses()
+    # The recorded chain keeps J5 at 24.9..31.9 deg: accepted. Shifted by -22 it comes within 3 deg of 0.
+    assert planner(ChainIk()).plan(prepare, grasp, CHAIN[0])[1] is None
+    shifted = [*CHAIN[0][:4], CHAIN[0][4] - 22, CHAIN[0][5]]
+    plan, reason, details = planner(WristIk(-22)).plan(prepare, grasp, shifted)
+    assert plan is None and reason == "APPROACH_WRIST_SINGULARITY"
+    assert details["wrist_j5_min_abs_deg"] < 10 and 0 <= details["approach_step"] <= 8
+    # Shifted by -28 the chain crosses J5 = 0.
+    crossing = [*CHAIN[0][:4], CHAIN[0][4] - 28, CHAIN[0][5]]
+    plan, reason, details = planner(WristIk(-28)).plan(prepare, grasp, crossing)
+    assert reason == "APPROACH_WRIST_SINGULARITY" and details["wrist_j5_min_abs_deg"] == 0.0
+    # The margin is configurable; 0 turns the check off.
+    assert planner(WristIk(-22), wrist_singularity_margin_deg=0.0).plan(prepare, grasp, shifted)[1] is None
+
+
+def test_a_nudge_segment_near_the_wrist_singularity_is_rejected():
+    prepare, grasp = poses()
+    plan, reason, details = planner(WristIk(-22)).plan_waypoints([prepare, grasp])
+    assert plan is None and reason == "WAYPOINT_WRIST_SINGULARITY" and details["waypoint"] == 1
+
+
+def test_the_wrist_margin_defaults_to_ten_degrees_and_must_be_non_negative():
+    import pytest
+    from pose6d_perception.arm_clearance import validate_motion_plan_config
+    raw = config()
+    raw.pop("wrist_singularity_margin_deg", None)
+    assert validate_motion_plan_config({**raw, "layout_file": "ros/three_robots.yaml"})["wrist_singularity_margin_deg"] == 10.0
+    with pytest.raises(ValueError, match="wrist_singularity_margin_deg"):
+        validate_motion_plan_config({**raw, "wrist_singularity_margin_deg": -1})

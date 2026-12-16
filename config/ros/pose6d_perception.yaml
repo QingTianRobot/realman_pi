@@ -255,6 +255,10 @@ motion_plan:
   transit_lift_m: 0.15               # transit = prepare TCP raised this far along BASE +z (IK seeded from prepare)
   approach_steps: 8                  # IK solutions along the straight prepare -> grasp line, each seeded from the last
   approach_max_joint_step_deg: 20.0  # larger joint change between two of them = IK branch switch, reject
+  # Every straight move (approach, nudge) keeps J5 at least this far from 0 deg, the wrist singularity: there the
+  # controller aborted MoveLs on SJD 2026-12-16 (runs 63/64, J5 3.2 deg and a crossing of 0). Accepted targets that
+  # day came no closer than 13 deg.
+  wrist_singularity_margin_deg: 10.0
   minimum_clearance_m: 0.02          # between body capsules (on top of their radii)
   path_step_deg: 2.0                 # checked poses along each MoveJ are at most this far apart in any joint
   layout_file: ros/three_robots.yaml # arm base poses in world (relative to the config root)

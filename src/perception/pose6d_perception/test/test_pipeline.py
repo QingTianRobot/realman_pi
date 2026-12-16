@@ -566,6 +566,8 @@ def test_highest_object_wins_then_travel():
 def motion_settings(value=None, **overrides):
     from test_arm_clearance import LAYOUT, config as motion_config
     value = value or settings()
+    # The fake IK answers [1, 2, 3, 4, 5, 6] everywhere (J5 = 5 deg): no wrist margin unless a test asks for one.
+    overrides.setdefault("wrist_singularity_margin_deg", 0.0)
     value.motion_plan = {**motion_config(**overrides), "layout": LAYOUT}
     value.profile["arm"] = "l"
     return value
@@ -590,6 +592,13 @@ def test_a_path_too_close_to_another_arm_rejects_the_candidate():
     outcome = detect(motion_frame(), "plug", motion_settings(minimum_clearance_m=5.0), FakeVision(), ik())
     assert outcome.reason == "no_candidate"
     assert "路径上" in outcome.message and "碰到" in outcome.message
+
+
+def test_an_approach_through_the_wrist_singularity_rejects_the_candidate():
+    # The fake IK keeps J5 at 5 deg along the whole approach, inside a 10 deg margin.
+    outcome = detect(motion_frame(), "plug", motion_settings(wrist_singularity_margin_deg=10.0), FakeVision(), ik())
+    assert outcome.reason == "no_candidate"
+    assert "腕部奇异点" in outcome.message
 
 
 def test_a_frame_without_arm_states_is_not_checked_and_says_so():

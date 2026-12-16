@@ -7,7 +7,10 @@ Execution order (all in the arm's BASE frame, tool tcpgrip):
   long swing from the capture pose happens high above the work surface;
 * approach: ``approach_steps`` IK solutions along the straight prepare -> grasp line, each seeded from the
   previous one. The chain proves a MoveL stays on one IK branch (no joint jumps over
-  ``approach_max_joint_step_deg``) and its last solution becomes the returned grasp joints;
+  ``approach_max_joint_step_deg``) and its last solution becomes the returned grasp joints. The chain must also
+  keep J5 at least ``wrist_singularity_margin_deg`` from 0 (and not cross 0 between two solutions): near the wrist
+  singularity a straight line needs J4/J6 to spin, and the controller aborts the MoveL (SJD 2026-12-16 runs 63/64,
+  J5 21.0 -> 3.2 and 16.9 -> -2.8 deg, the only 2 of 20 accepted targets that day that came this close);
 * clearance: ``arm_clearance.path_clearance`` over the whole joint path against the other arms.
 
 A candidate that fails any step is rejected with a reason and screening moves on to the next one.
@@ -24,6 +27,23 @@ import numpy as np
 from .arm_clearance import path_clearance, straight_line_deviation
 from .frames import to_pose
 from .geometry import rigid
+
+
+WRIST_JOINT = 4  # J5: the RM65 wrist singularity is at J5 = 0
+
+
+def wrist_singularity_distance_deg(chain) -> tuple[float, int]:
+    """(smallest |J5| along a joint chain, index of that solution). A sign change of J5 between two neighbouring
+    solutions means the straight line between them passes J5 = 0: distance 0 at the later one."""
+    best, where = math.inf, 0
+    for index, joints in enumerate(chain):
+        value = float(joints[WRIST_JOINT])
+        distance = abs(value)
+        if index and value * float(chain[index - 1][WRIST_JOINT]) < 0:
+            distance = 0.0
+        if distance < best:
+            best, where = distance, index
+    return best, where
 
 
 def _rotation_angle_deg(Ra, Rb) -> float:
@@ -91,6 +111,9 @@ class MotionPlanner:
             if jump > config["approach_max_joint_step_deg"]:
                 return None, "APPROACH_BRANCH_JUMP", {"approach_step": k, "joint_jump_deg": jump}
             chain.append(joints)
+        distance, step = wrist_singularity_distance_deg(chain)
+        if distance < config["wrist_singularity_margin_deg"]:
+            return None, "APPROACH_WRIST_SINGULARITY", {"approach_step": step, "wrist_j5_min_abs_deg": distance}
 
         transit_pose = prepare.copy()
         transit_pose[2, 3] += config["transit_lift_m"]
@@ -134,6 +157,7 @@ class MotionPlanner:
         waypoints = [chain[0]]
         for index in range(1, len(poses)):
             start, end = poses[index - 1], poses[index]
+            segment_start = len(chain) - 1
             for k in range(1, config["approach_steps"] + 1):
                 target = end.copy()
                 target[:3, 3] = start[:3, 3] + (end[:3, 3] - start[:3, 3]) * k / config["approach_steps"]
@@ -147,6 +171,10 @@ class MotionPlanner:
                 if jump > config["approach_max_joint_step_deg"]:
                     return None, "WAYPOINT_BRANCH_JUMP", {"waypoint": index, "step": k, "joint_jump_deg": jump}
                 chain.append(joints)
+            distance, step = wrist_singularity_distance_deg(chain[segment_start:])
+            if distance < config["wrist_singularity_margin_deg"]:
+                return None, "WAYPOINT_WRIST_SINGULARITY", {"waypoint": index, "step": step,
+                                                            "wrist_j5_min_abs_deg": distance}
             waypoints.append(chain[-1])
 
         transit_pose = poses[0].copy()

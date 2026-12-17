@@ -426,7 +426,7 @@ def spread_candidates(occupied_xy, tall_xy, half_along, half_across, config, wor
         lo = occ.min(axis=0) - reach
         n = np.ceil((occ.max(axis=0) + reach - lo) / cell).astype(int) + 1
 
-        def raster(points):
+        def raster(points, lo=lo, n=n):
             counts = np.zeros(n)
             if len(points):
                 index = np.floor((points - lo) / cell).astype(int)

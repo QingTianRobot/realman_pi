@@ -16,8 +16,8 @@
         stopped_on_fault / no_graspable_object / stop_search.
      3. If FindTarget succeeded: GripperOpenTo, MoveJ transit+prepare at 40 %, Fallback pick_or_back_off.
         4. MoveL descend, GripperCloseCheck, MoveL lift, GripperCloseCheck: picks and holds; sets pose6d_pick_ok.
-        Any failure from step 4 on runs back_off: open, MoveL up to prepare (retried every 5 s for about a
-        minute, so a driver that lost its link after a controller collision stop can reconnect first),
+        Any failure from step 4 on runs back_off: open, MoveL up to prepare at 10 % (retried every 1 s for about
+        a minute, so a driver that lost its link after a controller collision stop can reconnect first),
         remember position. A pick that backed off is a failed attempt, not a fault.
      5. MoveJ transit_back; nothing held: MoveJ capture_back; holding the object: MoveJ drop_pose to the
         detection's drop_joint_degrees, GripperOpenTo drop_release, MoveJ capture_after_drop;
@@ -112,11 +112,14 @@
                   </Sequence>
                   <Sequence name="back_off">
                     <GripperOpenTo name="back_off_open" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
-                    <Retry name="back_off_up_retry" num_attempts="12">
+                    <!-- 10 % like the last 30 mm of the descent, up the same checked line (5 % until 2026-12-17: 8.4-10 s).
+                         After a current stop the driver rejects goals for about 1.5 s while it reconnects, so retry
+                         every 1 s (60 tries, still about a minute for a controller collision stop). -->
+                    <Retry name="back_off_up_retry" num_attempts="60">
                       <Fallback>
-                        <MoveL name="back_off_up" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="5" timeout_sec="60"/>
+                        <MoveL name="back_off_up" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="10" timeout_sec="60"/>
                         <Sequence>
-                          <Delay delay_ms="5000"/>
+                          <Delay delay_ms="1000"/>
                           <AlwaysFailure name="back_off_up_wait"/>
                         </Sequence>
                       </Fallback>

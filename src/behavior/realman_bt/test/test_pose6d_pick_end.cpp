@@ -198,14 +198,14 @@ std::size_t count(const std::vector<std::string>& items, const std::string& item
   return static_cast<std::size_t>(std::count(items.begin(), items.end(), item));
 }
 
-// Nothing seen at any viewpoint: belt_empty, root SUCCESS, back at the capture pose, one search (9 detections).
+// Nothing seen at any viewpoint: belt_empty, root SUCCESS, back at the capture pose, one search (12 detections).
 void testEmptyBeltSucceeds() {
   World w;
   w.detect = [](const std::string&, int) { return DetectResult{false, false, false}; };
   const Run r = run(w);
   assert(r.status == NodeStatus::SUCCESS);
   assert(r.belt_empty);
-  assert(w.detections.size() == 9);
+  assert(w.detections.size() == 12);
   assert(w.motions.back() == "capture_after_search");
   assert(r.failed_ends == std::vector<std::string>{"stop_search"});
 }
@@ -216,7 +216,7 @@ void testObjectsSeenEndAtNoGraspableObject() {
   const Run r = run(w);
   assert(r.status == NodeStatus::FAILURE);
   assert(!r.belt_empty && r.policy_fault);
-  assert(w.detections.size() == 9);
+  assert(w.detections.size() == 12);
   assert(w.motions.back() == "capture_after_search");
   assert(r.failed_ends == std::vector<std::string>{"no_graspable_object"});
 }
@@ -233,7 +233,7 @@ void testFailedNudgeStopsWhereTheArmIs() {
   assert(failed != w.motions.end());
   assert(std::next(failed) == w.motions.end());  // nothing moved after the failed push, capture included
   assert(count(w.motions, "capture_after_search") == 0);
-  assert(w.detections.size() == 3);              // round 1 only
+  assert(w.detections.size() == 4);              // round 1 only
   assert(r.failed_ends.back() == "stopped_on_fault");
 }
 
@@ -258,7 +258,7 @@ void testFailedReturnMoveStillEndsTheRun() {
     const Run r = run(w);
     assert(r.status == NodeStatus::FAILURE);
     assert(r.policy_fault && !r.belt_empty);
-    assert(w.detections.size() == 9);
+    assert(w.detections.size() == 12);
     assert(count(w.motions, "capture_after_search") == 1);
     assert(r.failed_ends == std::vector<std::string>{"capture_move_failed"});
   }
@@ -267,7 +267,7 @@ void testFailedReturnMoveStillEndsTheRun() {
 // A viewpoint whose move failed never ran its detection: the round is not empty, so no belt_empty.
 void testFailedViewpointMoveIsNotAnEmptyBelt() {
   World w;
-  w.failing_motions = {"view_left_pose", "view_right_pose"};
+  w.failing_motions = {"view_previous_pose", "view_left_pose", "view_right_pose"};
   w.detect = [](const std::string&, int) { return DetectResult{false, false, false}; };
   const Run r = run(w);
   assert(r.status == NodeStatus::FAILURE);

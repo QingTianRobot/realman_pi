@@ -4,7 +4,8 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).parents[4]
 TREE = ROOT / "config/behavior-trees/pose6d_pick.xml"
-CAPTURE = "25.99,28.98,105.06,5.48,38.98,-13.19"
+CAPTURE = "40.35,29.55,98.97,-4.26,50.20,-118.80"
+PREVIOUS = "25.99,28.98,105.06,5.48,38.98,-13.19"
 
 
 def _trees():
@@ -15,12 +16,13 @@ def _detects(tree):
     return list(tree.iter("DetectPose6dTarget"))
 
 
-def test_three_viewpoints_each_with_its_own_seen_flag_and_the_fault_flag():
+def test_four_viewpoints_each_with_its_own_seen_flag_and_the_fault_flag():
     detects = _detects(_trees()["FindTarget"])
-    assert [d.attrib["objects_seen"] for d in detects] == ["{seen_default}", "{seen_left}", "{seen_right}"]
+    assert [d.attrib["objects_seen"] for d in detects] == ["{seen_default}", "{seen_previous}", "{seen_left}",
+                                                           "{seen_right}"]
     assert all(d.attrib["fault"] == "{policy_fault}" for d in detects)
     assert all(d.attrib["screening_profiles"] == "strict,relaxed" for d in detects)
-    assert [d.attrib.get("plan_nudge", "false") for d in detects] == ["true", "false", "false"]
+    assert [d.attrib.get("plan_nudge", "false") for d in detects] == ["true", "false", "false", "false"]
 
 
 def test_all_detect_leaves_require_a_drop_pose():
@@ -37,7 +39,7 @@ def test_detect_left_and_right_have_no_nudge_ports():
     detects = _detects(_trees()["FindTarget"])
     nudge_attrs = {"nudge_available", "nudge_executed", "nudge_transit_joint_degrees", "nudge_above_joint_degrees",
                    "nudge_down_pose", "nudge_end_pose", "nudge_up_pose"}
-    for detect in detects[1:]:  # detect_left, detect_right
+    for detect in detects[1:]:  # detect_previous, detect_left, detect_right
         assert nudge_attrs.isdisjoint(detect.attrib), (
             f"{detect.attrib.get('name')} must not have nudge_* attributes")
 
@@ -55,6 +57,28 @@ def test_at_most_three_rounds_and_the_nudge_runs_only_when_planned():
     gate = retry.find(".//Fallback[@name='nudge_if_planned']")
     assert gate[0].attrib == {"key": "nudge_available", "expected": "false"}
     assert gate[1].tag == "SubTree" and gate[1].attrib["ID"] == "NudgePile"
+
+
+def test_viewpoints_start_overhead_then_the_previous_capture_pose_then_left_and_right():
+    """2026-12-17: P (set by hand right above the pile) is the first look; the old capture pose is the second."""
+    views = _trees()["FindTarget"].find(".//Fallback[@name='viewpoints']")
+    moves = [(seq.attrib["name"], seq.find("MoveJ").attrib["name"], seq.find("MoveJ").attrib["joint_degrees"],
+              seq.find("DetectPose6dTarget").attrib["name"]) for seq in views]
+    assert moves == [
+        ("view_default", "view_default_pose", CAPTURE, "detect_default"),
+        ("view_previous", "view_previous_pose", PREVIOUS, "detect_previous"),
+        ("view_left", "view_left_pose", "40.99,28.98,105.06,5.48,38.98,-13.19", "detect_left"),
+        ("view_right", "view_right_pose", "10.99,28.98,105.06,5.48,38.98,-13.19", "detect_right"),
+    ]
+    plans = [d.attrib["name"] for d in _detects(_trees()["FindTarget"]) if d.attrib.get("plan_nudge") == "true"]
+    assert plans == ["detect_default"]
+
+
+def test_every_return_to_the_capture_pose_goes_to_p():
+    moves = {m.attrib["name"]: m.attrib.get("joint_degrees") for m in ET.parse(TREE).getroot().iter("MoveJ")}
+    for name in ("capture_back", "capture_after_drop", "capture_after_search", "nudge_from_capture",
+                 "view_default_pose"):
+        assert moves[name] == CAPTURE, name
 
 
 def test_nudge_available_and_nudge_failed_reset_per_pick_attempt():
@@ -130,9 +154,13 @@ def test_belt_empty_only_without_a_fault_and_with_nothing_seen():
     checks = [c.attrib for c in why if c.tag == "CheckBool"]
     assert checks[0] == {"key": "policy_fault", "expected": "false"}
     assert {"key": "seen_default", "expected": "false"} in checks and {"key": "seen_right", "expected": "false"} in checks
+    assert {"key": "seen_previous", "expected": "false"} in checks and {"key": "seen_left", "expected": "false"} in checks
     main = _trees()["MainTree"]
     top = main.find("Sequence/Fallback")
     assert top[-1].attrib == {"name": "belt_empty", "key": "belt_empty", "expected": "true"}
+    resets = [s.attrib["key"] for s in _trees()["FindTarget"].find(".//Sequence[@name='look_round']")
+              if s.tag == "SetBool"]
+    assert resets == ["seen_default", "seen_previous", "seen_left", "seen_right"]
 
 
 def test_the_search_starts_and_ends_at_the_capture_pose():
@@ -166,7 +194,7 @@ def test_a_viewpoint_counts_as_empty_only_after_its_detection_ran():
     objects_seen=false first), so it cannot make the round look empty."""
     round_ = _trees()["FindTarget"].find(".//Sequence[@name='look_round']")
     inits = {c.attrib["key"]: c.attrib["value"] for c in round_ if c.tag == "SetBool"}
-    assert inits == {"seen_default": "true", "seen_left": "true", "seen_right": "true"}
+    assert inits == {"seen_default": "true", "seen_previous": "true", "seen_left": "true", "seen_right": "true"}
 
 
 def test_only_an_executed_push_becomes_the_previous_direction():
@@ -265,7 +293,8 @@ def test_straight_moves_are_fast_except_the_last_30_mm_at_the_object():
     assert names[names.index("close_on_object") + 1] == "lift_clear"
     speeds = {m.attrib["name"]: m.attrib["velocity_percent"] for m in ET.parse(TREE).getroot().iter("MoveJ")}
     fast = {"transit", "prepare", "transit_back", "capture_back", "drop_pose", "capture_after_drop",
-            "capture_after_search", "view_default_pose", "view_left_pose", "view_right_pose"}
+            "capture_after_search", "view_default_pose", "view_left_pose", "view_right_pose",
+            "view_previous_pose"}
     assert {name: speeds[name] for name in fast} == {name: "40" for name in fast}
     assert {speed for name, speed in speeds.items() if name not in fast} == {"25"}   # the nudge moves
 

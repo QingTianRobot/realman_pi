@@ -4,13 +4,16 @@ import numpy as np
 import pytest
 
 from pose6d_perception.nudge import (belt_height, nudge_poses, nudge_targets, plan_nudge, push_directions,
-                                     start_distance, validate_nudge_config)
+                                     rank_directions, spread_candidates, start_distance, validate_nudge_config)
 from pose6d_perception.scene_fixtures import BASE_CAMERA, K as SCENE_K, object_box, pose as scene_pose, render
 
 CFG = validate_nudge_config({"enabled": True, "start_margin_m": 0.005, "max_reach_m": 0.045, "push_m": 0.06,
                              "above_m": 0.15,
                              "tip_clearance_m": 0.015, "cluster_radius_m": 0.04, "margin_m": 0.02,
-                             "directions": 8, "min_turn_deg": 45.0, "probe_m": 0.10, "max_plans": 12})
+                             "directions": 8, "min_turn_deg": 45.0, "spread_radius_m": 0.10,
+                             "corridor_half_width_m": 0.025, "corridor_max_points": 30,
+                             "occupied_height_m": 0.008, "contact_m": 0.04, "contact_min_points": 60,
+                             "max_plans": 12})
 WORKSPACE = [[-0.5, -0.33, -0.21], [0.17, 0.21, 0.36]]
 
 # A flat belt at z=-0.12 represented as plane info for _fit_belt_plane monkeypatching.
@@ -70,7 +73,7 @@ def test_failed_object_comes_first_then_covered_then_densest():
     order = nudge_targets(points, rows, [[-0.2, -0.1, 0.0]], 0.025, 0.04)
     assert order[0] == ("d", "failed_object")
     assert order[1] == ("c", "covered_object")
-    assert order[2][1] == "densest_cluster" and order[2][0] in ("a", "b")
+    assert order[2][1] == "spread_pile" and order[2][0] in ("a", "b")
 
 
 def test_push_goes_to_the_empty_side_and_not_back_the_previous_way():
@@ -153,7 +156,7 @@ def test_plan_nudge_tries_the_next_direction_after_a_refused_plan(monkeypatch):
     settings = _settings()
     planner = FakePlanner(refuse=1)
     out = plan_nudge({}, [], settings, planner, [], 0.025, None)
-    assert out["reason"] == "densest_cluster" and len(planner.calls) == 2
+    assert out["reason"] == "spread_pile" and len(planner.calls) == 2
     assert out["above_joint_degrees"] == [2] * 6 and out["transit_joint_degrees"] == [1] * 6
     assert np.isclose(np.linalg.norm(out["direction"][:2]), 1.0) and out["direction"][2] == 0.0
 
@@ -408,3 +411,129 @@ def test_nudge_needs_the_jaws_closing_along_tcp_y():
         validate_nudge_config(raw, {**GRIPPER, "closing_axis": "x"})
     assert validate_nudge_config(raw, GRIPPER)["enabled"]
     assert validate_nudge_config({"enabled": False}, {**GRIPPER, "closing_axis": "x"}) == {"enabled": False}
+
+
+def test_probe_m_is_refused_with_its_replacement_named():
+    with pytest.raises(ValueError, match="spread_radius_m"):
+        validate_nudge_config({**CFG, "probe_m": 0.10})
+
+
+def _row_of(n, x0, y, step=0.03):
+    return {f"r{i}": np.array([x0 + i * step, y, -0.1]) for i in range(n)}
+
+
+def test_push_runs_from_the_dense_side_to_the_empty_side():
+    """Pile to +x of the target, empty belt to -x: the best push is straight -x (pile right behind it), not
+    sideways, even though the sideways directions are just as empty ahead."""
+    points = {"t": np.array([0.0, 0.0, -0.1]), **_row_of(3, 0.03, 0.0), "u": np.array([0.03, 0.03, -0.1]),
+              "v": np.array([0.03, -0.03, -0.1])}
+    ranked = rank_directions(np.zeros(2), points, WORKSPACE, None, CFG, 0.03)
+    assert np.allclose(ranked[0][1], [-1.0, 0.0])
+    blocked, behind, _, _ = ranked[0][0]
+    assert not blocked and -behind > 1.0
+    sideways = [key for key, d in ranked if abs(d[0]) < 1e-9]
+    assert all(key[1] > ranked[0][0][1] for key in sideways)      # less pile behind a sideways push
+
+
+def test_a_direction_whose_corridor_holds_another_object_ranks_after_every_clear_one():
+    """Pile at +x, but another plug sits 6 cm out at -x, on the push line: -x would shove the target into it."""
+    points = {"t": np.array([0.0, 0.0, -0.1]), **_row_of(3, 0.03, 0.0), "w": np.array([-0.06, 0.0, -0.1])}
+    ranked = rank_directions(np.zeros(2), points, WORKSPACE, None, CFG, 0.03)
+    minus_x = [key for key, d in ranked if np.allclose(d, [-1.0, 0.0])][0]
+    assert minus_x[0] is True
+    assert not ranked[0][0][0] and not np.allclose(ranked[0][1], [-1.0, 0.0])
+    assert ranked[0][1][0] < 0                                     # still away from the pile
+
+
+def test_the_corridor_uses_the_other_objects_points_not_only_their_centres():
+    """A long plug lying across the push line: its centre is 5 cm off to the side, but its points reach the line."""
+    points = {"t": np.array([0.0, 0.0, -0.1]), "w": np.array([-0.06, 0.05, -0.1])}
+    clear = rank_directions(np.zeros(2), points, WORKSPACE, None, CFG, 0.03)
+    assert not [key for key, d in clear if np.allclose(d, [-1.0, 0.0])][0][0]
+    body = np.stack([np.full(11, -0.06), np.linspace(0.0, 0.05, 11)], axis=1)
+    ranked = rank_directions(np.zeros(2), points, WORKSPACE, None, CFG, 0.03, others_xy=body)
+    assert [key for key, d in ranked if np.allclose(d, [-1.0, 0.0])][0][0] is True
+
+
+def test_the_pushed_object_must_land_inside_the_workspace():
+    """Jaws stay inside, but the target's centre would be pushed past the -x margin."""
+    workspace = [[-0.10, -0.33, -0.21], [0.17, 0.21, 0.36]]
+    target = np.array([-0.03, 0.0])
+    # -x: jaws from x 0.0 to -0.065 (inside -0.08), but the target's centre lands at -0.09.
+    ranked = rank_directions(target, {"t": np.array([-0.03, 0.0, -0.1])}, workspace, None, CFG, 0.03)
+    assert ranked and not any(np.allclose(d, [-1.0, 0.0]) for _, d in ranked)
+
+
+def test_plan_nudge_picks_the_pile_edge_object_and_pushes_it_outwards(monkeypatch):
+    """A row of plugs 5 cm apart along x: the middle ones have the most neighbours, but only an end plug can be pushed
+    away from the rest with a clear corridor; the plan takes an end plug, outwards along -x or +x."""
+    import pose6d_perception.nudge as nudge
+
+    row = _row_of(5, 0.0, 0.0, step=0.05)
+    monkeypatch.setattr(nudge, "instance_clouds_base", lambda obs: _clouds(row))
+    monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m: _FLAT_BELT_AT_NEG012)
+    out = plan_nudge({}, [], _settings(), FakePlanner(), [], 0.025, None)
+    assert out["reason"] == "spread_pile"
+    d = np.array(out["direction"][:2])
+    if out["instance_id"] == "r0":
+        assert np.allclose(d, [-1.0, 0.0])
+    else:
+        assert out["instance_id"] == "r4" and np.allclose(d, [1.0, 0.0])
+
+
+def _blob(x0, x1, y0, y1, step=0.0015):
+    """Dense occupied points over a rectangle (what the depth raster gives for a heap)."""
+    x, y = np.meshgrid(np.arange(x0, x1, step), np.arange(y0, y1, step))
+    return np.stack([x.ravel(), y.ravel()], axis=1)
+
+
+HALF_ALONG, HALF_ACROSS = 0.0125, 0.0115
+
+
+def _holed_heap():
+    """A heap over x -0.2..-0.075, y -0.06..0.065 with a 45 x 45 mm gap at x -0.15..-0.105, y -0.02..0.025: the +x
+    rim beyond the gap is 30 mm thick, and the empty belt past it stays inside WORKSPACE."""
+    heap = _blob(-0.2, -0.075, -0.06, 0.065)
+    hole = (heap[:, 0] >= -0.15) & (heap[:, 0] < -0.105) & (heap[:, 1] >= -0.02) & (heap[:, 1] < 0.025)
+    return heap[~hole]
+
+
+def test_spread_lands_in_a_free_spot_and_pushes_the_heap_edge_outwards():
+    """The jaws come down in the gap (they fit nowhere else) and push the thin +x rim out onto the empty belt,
+    with the rest of the heap behind them."""
+    heap = _holed_heap()
+    found = spread_candidates(heap, heap, HALF_ALONG, HALF_ACROSS, CFG, WORKSPACE, None)
+    assert found
+    score, start, d = found[0]
+    assert -0.15 <= start[0] <= -0.105 and -0.02 <= start[1] <= 0.025
+    assert np.allclose(d, [1.0, 0.0])
+    assert score > CFG["contact_min_points"]
+
+
+def test_spread_needs_a_gap_and_pile_behind():
+    """A solid heap leaves the jaws nowhere to land inside it, and a start outside it has no pile behind."""
+    heap = _blob(0.0, 0.06, -0.03, 0.03)
+    assert spread_candidates(heap, heap, HALF_ALONG, HALF_ACROSS, CFG, WORKSPACE, None) == []
+
+
+def test_spread_never_lands_on_the_heap_or_pushes_into_another_one():
+    heap = _holed_heap()
+    other = _blob(-0.04, 0.02, -0.03, 0.04)                # a second heap just past the +x rim
+    occupied = np.concatenate([heap, other])
+    found = spread_candidates(occupied, occupied, HALF_ALONG, HALF_ACROSS, CFG, WORKSPACE, None)
+    for _, start, d in found:
+        rel = occupied - start
+        inside = (np.abs(rel @ d) <= HALF_ALONG + CFG["start_margin_m"]) & \
+            (np.abs(rel @ np.array([-d[1], d[0]])) <= HALF_ACROSS + CFG["start_margin_m"])
+        assert not inside.any()
+        assert not np.allclose(d, [1.0, 0.0])              # +x would shove the rim into the other heap
+
+
+def test_spread_skips_the_previous_direction_and_unseen_belt():
+    heap = _holed_heap()
+    turned = spread_candidates(heap, heap, HALF_ALONG, HALF_ACROSS, CFG, WORKSPACE, np.array([1.0, 0.0, 0.0]))
+    assert all(np.dot(d, [1.0, 0.0]) < np.cos(np.radians(45.0)) + 1e-9 for _, _, d in turned)
+    assert spread_candidates(heap, heap, HALF_ALONG, HALF_ACROSS, CFG, WORKSPACE, None, visible=lambda xy: False) == []
+    seen = spread_candidates(heap, heap, HALF_ALONG, HALF_ACROSS, CFG, WORKSPACE, None,
+                             visible=lambda xy: xy[0] < -0.05)          # the belt past x -0.05 was not seen
+    assert not any(np.allclose(d, [1.0, 0.0]) for _, _, d in seen)

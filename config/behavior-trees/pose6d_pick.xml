@@ -27,7 +27,7 @@
 
      Joint-current guard: every MoveJ/MoveL near the belt (transit, prepare, the pick moves and the nudge
      moves) carries current_limits_ma (set once below, mA, absolute, per joint; the slow moves at the belt -
-     descend, set_down, nudge_down, nudge_push - use the tighter current_limits_belt_ma): a joint
+     descend, set_down, nudge_down_fast, nudge_down, nudge_push - use the tighter current_limits_belt_ma): a joint
      held over its limit for current_sustain_sec="0.05" on each guarded move (node default 0.2 s; the
      currents arrive at ~30 Hz, so about two samples; a literal because SetBlackboard stores strings and the
      port reads a double) stops that motion with an overcurrent failure, which
@@ -68,7 +68,7 @@
            during a transit and J1 went 0.8 -> 5.3 -> 7.1 -> 21.5 A before the 4 A x 0.2 s guard stopped it,
            and the r controller then dropped off the network until it was powered again. -->
       <SetBlackboard output_key="current_limits_ma" value="2500,6000,7000,2500,3000,2500"/>
-      <!-- Tighter limits for the slow moves at the belt (descend, set_down, nudge_down, nudge_push), where a
+      <!-- Tighter limits for the slow moves at the belt (descend, set_down, nudge_down_fast, nudge_down, nudge_push), where a
            hit on the base or the pile must stop the arm before the controller's own collision stop: about 1.5x
            the highest normal peak of SJD runs 5-8 (2026-12-11: 840,2686,3125,881,961,998 mA). -->
       <!-- J5 2000 since 2026-12-14: with the 0.05 s sustain a descend peak of 1582 mA (runs 13-23) would trip 1500. -->
@@ -264,7 +264,9 @@
     </Fallback>
   </BehaviorTree>
 
-  <!-- Push the pile once along the plan of the last default-viewpoint detection: closed jaws, 5 %, then back.
+  <!-- Push the pile once along the plan of the last default-viewpoint detection: closed jaws, then back.
+       Speeds (2026-12-17, 5 % before: a push took ~27 s): down at 20 % to 30 mm above the push start
+       (offset_tool_z_m -0.03, TCP z points straight down), the last 30 mm at 10 %, the push at 15 %.
        Any motion failure stops the run (policy_fault): a stopped push usually means the arm is quarantined.
        Sets nudge_failed=true so nothing_to_pick skips the return move to the capture pose. -->
   <BehaviorTree ID="NudgePile">
@@ -278,8 +280,9 @@
                velocity_percent="25" blend_radius_percent="0" timeout_sec="120"/>
         <MoveJ name="nudge_above" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{nudge_above_joint_degrees}"
                velocity_percent="25" blend_radius_percent="0" timeout_sec="120"/>
-        <MoveL name="nudge_down" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{nudge_down_pose}" velocity_percent="5" timeout_sec="60"/>
-        <MoveL name="nudge_push" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{nudge_end_pose}" velocity_percent="5" timeout_sec="60"/>
+        <MoveL name="nudge_down_fast" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{nudge_down_pose}" offset_tool_z_m="-0.03" velocity_percent="20" timeout_sec="60"/>
+        <MoveL name="nudge_down" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{nudge_down_pose}" velocity_percent="10" timeout_sec="60"/>
+        <MoveL name="nudge_push" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{nudge_end_pose}" velocity_percent="15" timeout_sec="60"/>
         <MoveL name="nudge_up" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" pose="{nudge_up_pose}" velocity_percent="20" timeout_sec="60"/>
         <MoveJ name="nudge_transit_back" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{nudge_transit_joint_degrees}"
                velocity_percent="25" blend_radius_percent="0" timeout_sec="120"/>

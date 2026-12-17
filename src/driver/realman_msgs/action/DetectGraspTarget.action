@@ -48,7 +48,7 @@ string screening_profile             # profile that produced the candidate (or t
 # close the gripper, MoveJ capture pose -> nudge_transit_joint_degrees -> nudge_above_joint_degrees, MoveL down,
 # MoveL push to the end, MoveL up, MoveJ transit. All TCP poses share nudge_quaternion_wxyz (tool tcpgrip, base).
 bool nudge_available
-string nudge_reason                  # failed_object | covered_object | densest_cluster
+string nudge_reason                  # failed_object | covered_object | spread_pile
 string nudge_instance_id
 float64[3] nudge_target_m            # pushed object's centre in base (m)
 float64[3] nudge_direction           # unit push direction in base (z = 0)

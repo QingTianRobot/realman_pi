@@ -218,10 +218,14 @@ def test_moves_near_the_belt_carry_the_shared_current_limit_settings():
 def test_back_off_retries_with_a_wait_and_is_not_guarded():
     back_off = _trees()["MainTree"].find(".//Sequence[@name='back_off']")
     retry = back_off.find("Retry[@name='back_off_up_retry']")
-    assert int(retry.attrib["num_attempts"]) >= 6
     up = retry.find(".//MoveL[@name='back_off_up']")
     assert "current_limits_ma" not in up.attrib
-    assert retry.find(".//Delay") is not None and retry.find(".//AlwaysFailure") is not None
+    assert up.attrib["velocity_percent"] == "10"
+    delay = retry.find(".//Delay")
+    assert delay is not None and retry.find(".//AlwaysFailure") is not None
+    # Short waits (the driver rejects goals ~1.5 s after a current stop) but still about a minute in all.
+    assert int(delay.attrib["delay_ms"]) <= 1000
+    assert int(retry.attrib["num_attempts"]) * int(delay.attrib["delay_ms"]) >= 60000
 
 
 def test_a_motion_failure_after_the_target_was_found_is_a_fault():

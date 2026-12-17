@@ -102,7 +102,7 @@ struct GripperCloseCheckStub final : MotionStub {
     return stringPorts({"arm_id", "dry_run", "object_width_m", "max_squeeze_ratio", "close_position"});
   }
 };
-// Delay is a real wait in the tree (5 s between back-off tries); here it only counts.
+// Delay is a real wait in the tree (1 s between back-off tries); here it only counts.
 struct DelayStub final : bt_core::ActionNode {
   using bt_core::ActionNode::ActionNode;
   static bt_core::PortsList providedPorts() { return stringPorts({"delay_ms"}); }
@@ -324,7 +324,7 @@ void testBackOffThatNeverGetsUpStopsTheRun() {
   const Run r = run(w);
   assert(r.status == NodeStatus::FAILURE);
   assert(r.policy_fault);
-  assert(count(w.motions, "back_off_up") == 12);
+  assert(count(w.motions, "back_off_up") == 60);
   assert(w.motions.back() == "back_off_up");
   assert(w.detections.size() == 1);
   assert(r.failed_ends == std::vector<std::string>{"stopped_on_motion_fault"});

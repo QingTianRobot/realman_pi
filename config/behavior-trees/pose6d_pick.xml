@@ -67,8 +67,10 @@
            moves (runs 1-23, 2026-12-11/14: 1375,3739,4664,1287,1700,1234). Until 2026-12-14 they were the
            PolicySupervisor limits 4000,7000,8000,6000,7500,3000: on run 23 the r forearm hit the middle column
            during a transit and J1 went 0.8 -> 5.3 -> 7.1 -> 21.5 A before the 4 A x 0.2 s guard stopped it,
-           and the r controller then dropped off the network until it was powered again. -->
-      <SetBlackboard output_key="current_limits_ma" value="2500,6000,7000,2500,3000,2500"/>
+           and the r controller then dropped off the network until it was powered again. J1 raised 2500 -> 3300 on
+           2026-12-17: after the faster moves its normal peak reached 2191 mA (87 %, drop_pose, run 103); 3300 is
+           1.5x that; replaying the run-23 hit still stops at the 7.1 A sample (5.3 A is already above 3300). -->
+      <SetBlackboard output_key="current_limits_ma" value="3300,6000,7000,2500,3000,2500"/>
       <!-- Tighter limits for the slow moves at the belt (descend, nudge_down_fast, nudge_down, nudge_push), where a
            hit on the base or the pile must stop the arm before the controller's own collision stop: about 1.5x
            the highest normal peak of SJD runs 5-8 (2026-12-11: 840,2686,3125,881,961,998 mA). -->

@@ -342,3 +342,23 @@ def test_a_round_that_saw_nothing_ends_the_search():
     assert checks == [{"key": k, "expected": "false"} for k in
                       ("policy_fault", "seen_default", "seen_previous", "seen_left", "seen_right")]
     assert [c.tag for c in mark][-2:] == ["SetBool", "AlwaysFailure"]
+
+
+import re
+
+EXECUTOR = ROOT / "src/behavior/realman_bt/src/realman_bt_executor_node.cpp"
+
+
+def _registered_node_types():
+    return set(re.findall(r'registerNodeType<[^>]+>\("(\w+)"\)', EXECUTOR.read_text()))
+
+
+def test_the_executor_registers_parallel_and_force_success():
+    """The loop tree runs the next detection beside the drop (Parallel) and never lets the photo wait fail
+    the drop (ForceSuccess)."""
+    assert {"Parallel", "ForceSuccess"} <= _registered_node_types()
+
+
+def test_the_executor_registers_every_node_the_pick_tree_uses():
+    used = {node.tag for node in ET.parse(TREE).getroot().iter()} - {"root", "BehaviorTree", "SubTree"}
+    assert used <= _registered_node_types(), sorted(used - _registered_node_types())

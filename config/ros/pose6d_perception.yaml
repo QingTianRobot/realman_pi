@@ -29,6 +29,10 @@ profiles:
     joint_topic: /r/joint_states
     calibration: right_wrist        # key in config/ros/camera_extrinsics.yaml
     workspace_m: [[-0.498187, -0.33, -0.21], [0.167103, 0.213348, 0.359098]]
+    # Where a picked object is carried and let go (MoveJ, holding it): taught by hand on SJD r 2026-12-17 (TCP about
+    # x -0.129, y 0.247, z -0.013 m in r/base_link, jaws down). Detection checks transit -> here -> capture for
+    # clearance and returns it as drop_joint_degrees. Leave out for no drop pose.
+    drop_joint_degrees: [-58.58, 27.72, 102.91, -4.16, 49.57, -11.98]
     # bin:                                  # fixed bin, centre of the inner floor in this arm's base_link
     #   pose_base: {x: 0.0, y: 0.0, z: 0.0, yaw_deg: 0.0}
     #   inner_size_m: [0.30, 0.20, 0.15]    # inner length x, width y, depth (floor to rim)

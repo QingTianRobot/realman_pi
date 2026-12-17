@@ -274,7 +274,24 @@ def _validate_common(raw: dict) -> np.ndarray:
     return limits
 
 
+def _drop_joints(profile: dict, limits: np.ndarray):
+    """profiles.<name>.drop_joint_degrees: where a held object is carried and let go (MoveJ), or None."""
+    raw = profile.get("drop_joint_degrees")
+    if raw is None:
+        return None
+    try:
+        values = np.asarray(raw, dtype=np.float64)
+    except (TypeError, ValueError):
+        values = np.empty(0)
+    if values.shape != (6,) or not np.isfinite(values).all():
+        raise ValueError(f"profile {profile['name']} drop_joint_degrees must be six finite joint angles (deg)")
+    if np.any(values < limits[0]) or np.any(values > limits[1]):
+        raise ValueError(f"profile {profile['name']} drop_joint_degrees is outside ik.joint_limits_degrees")
+    return values.tolist()
+
+
 def _profile_settings(root: Path, raw: dict, profile: dict, models: dict, limits: np.ndarray) -> Settings:
+    profile = {**profile, "drop_joint_degrees": _drop_joints(profile, limits)}
     target = raw.get("grasp_target", {})
     coordinates = read_yaml(root / "ros/realman_coordinates.yaml")["robots"][profile["arm"]]
     tool_name = target.get("tool_name")

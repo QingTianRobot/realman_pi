@@ -142,7 +142,8 @@ def _discard(grasp_id, reason, **details):
 
 def screen_gripper_grasps(obs, T_camera_object, annotation, vertices_obj, *, motion_config, gripper,
                           collision_config, ik_port, T_flange_tcp, joint_reference_degrees,
-                          joint_limits_degrees, selection_config, base_frame="base"):
+                          joint_limits_degrees, selection_config, base_frame="base",
+                          travel_reference_degrees=None):
     """Turn annotated contact regions into reachable gripper grasps (at most one per region).
 
     The depth corridor is checked once per region before IK. An ``unknown`` depth result is kept and
@@ -159,6 +160,8 @@ def screen_gripper_grasps(obs, T_camera_object, annotation, vertices_obj, *, mot
     minimum_joints = np.asarray(minimum_joints, dtype=np.float64)
     maximum_joints = np.asarray(maximum_joints, dtype=np.float64)
     q_ref = np.asarray(joint_reference_degrees, dtype=np.float64)
+    # Joint travel is scored from where the next pick starts (the pick loop: the drop pose); IK stays seeded at q_ref.
+    q_travel = q_ref if travel_reference_degrees is None else np.asarray(travel_reference_degrees, dtype=np.float64)
     weights = np.asarray(selection["joint_travel_weights"], dtype=np.float64)
     if (minimum_joints.shape != (6,) or maximum_joints.shape != (6,) or q_ref.shape != (6,)
             or not np.isfinite(minimum_joints).all() or not np.isfinite(maximum_joints).all()
@@ -264,7 +267,7 @@ def screen_gripper_grasps(obs, T_camera_object, annotation, vertices_obj, *, mot
                 roll_rejections["prepare_ik_unreachable_rolls"].append(roll_degrees)
                 continue
             try:
-                travel_score = weighted_joint_travel(prepare_ik["joint_solution_degrees"], q_ref, weights)
+                travel_score = weighted_joint_travel(prepare_ik["joint_solution_degrees"], q_travel, weights)
             except (KeyError, TypeError, ValueError):
                 check_errors.append("INVALID_IK_JOINT_SOLUTION")
                 roll_rejections["invalid_ik_joint_solution_rolls"].append(roll_degrees)

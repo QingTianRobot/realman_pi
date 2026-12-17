@@ -818,3 +818,26 @@ def test_depth_clouds_are_not_built_when_every_pose_is_reliable(monkeypatch):
 
     monkeypatch.setattr(pl, "instance_clouds_base", refuse)
     assert detect(frame(), "plug", settings(), FakeVision(), ik()).reason == "ok"
+
+
+# 2026-12-17 pick loop: the next detection runs at the transit pose holding the last object, but the arm will start
+# the next pick from the drop pose, so the path check and the joint-travel scores start there.
+def test_the_plan_starts_at_the_capture_joints_by_default():
+    trace = {}
+    outcome = detect(motion_frame(), "plug", motion_settings(), FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "ok", outcome.message
+    assert trace["plan_start_joint_degrees"] == pytest.approx(np.rad2deg(motion_frame()["joint_positions_rad"]).tolist())
+
+
+def test_a_given_plan_start_drives_the_plan_and_the_joint_travel():
+    trace = {}
+    outcome = detect(motion_frame(), "plug", motion_settings(), FakeVision(), ik(), trace=trace,
+                     plan_start_joint_degrees=[1, 2, 3, 4, 5, 6])
+    assert outcome.reason == "ok", outcome.message
+    assert trace["plan_start_joint_degrees"] == [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    # The fake IK answers [1..6] everywhere: from that start no joint has to move.
+    travels = [c["joint_travel_score_deg"] for cs in trace["candidates"].values() for c in cs]
+    assert travels and all(t == pytest.approx(0.0) for t in travels)
+    default = {}
+    detect(motion_frame(), "plug", motion_settings(), FakeVision(), ik(), trace=default)
+    assert all(c["joint_travel_score_deg"] > 0 for cs in default["candidates"].values() for c in cs)

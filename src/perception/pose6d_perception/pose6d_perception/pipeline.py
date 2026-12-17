@@ -69,16 +69,18 @@ class DetectionOutcome:
     nudge_up_position_m: list = field(default_factory=lambda: [0.0] * 3)
 
 
-def _motion_planner(frame, settings, ik_port, obs):
+def _motion_planner(frame, settings, ik_port, obs, start_joint_degrees=None):
     """The arm-clearance planner for this capture, or None when motion_plan is off or the frame has no arm states
-    (replayed bundles)."""
+    (replayed bundles). ``start_joint_degrees`` (6 values) is where the arm starts and ends the checked path; None
+    = the capture-time joints."""
     config = getattr(settings, "motion_plan", None)
     if config is None or not config["enabled"] or frame.get("arm_states") is None:
         return None
     scene = ArmScene.from_layout(config["layout"], settings.profile["arm"], frame["arm_states"], config)
-    return MotionPlanner(config, scene, ik_port, obs["T_base_camera"], settings.T_flange_tcp,
-                         np.rad2deg(obs["joint_positions_rad"]).tolist(), settings.joint_limits_degrees,
-                         drop_joint_degrees=settings.profile.get("drop_joint_degrees"))
+    start = (np.rad2deg(obs["joint_positions_rad"]).tolist() if start_joint_degrees is None
+             else [float(v) for v in start_joint_degrees])
+    return MotionPlanner(config, scene, ik_port, obs["T_base_camera"], settings.T_flange_tcp, start,
+                         settings.joint_limits_degrees, drop_joint_degrees=settings.profile.get("drop_joint_degrees"))
 
 
 def _plan_candidates(candidates, rejected, planner):
@@ -107,7 +109,8 @@ def _screen_instance(item, obs, model, settings, ik_port, planner=None):
         ik_port=ik_port, T_flange_tcp=settings.T_flange_tcp,
         joint_reference_degrees=np.rad2deg(obs["joint_positions_rad"]).tolist(),
         joint_limits_degrees=settings.joint_limits_degrees, selection_config=settings.selection,
-        base_frame=settings.profile["base_frame"])
+        base_frame=settings.profile["base_frame"],
+        travel_reference_degrees=None if planner is None else planner.start)
     base_camera = np.asarray(obs["T_base_camera"], dtype=np.float64)
     kept = []
     for grasp in candidates:
@@ -176,7 +179,8 @@ def _screen_table_instance(item, obs, table, settings, ik_port, model, planner=N
         self_mask=self_pixels(depth, rendered, mask, clutter, K=obs["K"], support_plane=plane, others=others),
         bin_config=settings.profile.get("bin"),
         support_plane=plane if clutter["support_clearance_m"] > 0 else None, motion_planner=planner,
-        min_width=settings.grasp_tables.get("min_width_m", 0.0), sweep_cache=sweep_cache)
+        min_width=settings.grasp_tables.get("min_width_m", 0.0), sweep_cache=sweep_cache,
+        travel_reference_degrees=None if planner is None else planner.start)
     stats["covered"] = covered
     stats["support_plane"] = plane
     top = object_top_z(samples, base_camera @ camera_object)
@@ -343,7 +347,8 @@ def _mark_outside_by_cloud(rows, obs, workspace_m):
 def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage: None,
            check_cancel=lambda: None, deadline=None, trace=None, tool_problem=lambda: None,
            avoid_positions_m=(), avoid_radius_m=DEFAULT_AVOID_RADIUS_M,
-           screening_profiles=(), plan_nudge=False, previous_nudge_direction=None) -> DetectionOutcome:
+           screening_profiles=(), plan_nudge=False, previous_nudge_direction=None,
+           plan_start_joint_degrees=None, holding_object=False) -> DetectionOutcome:
     """Run one detection. deadline (time.monotonic(), or None) caps every vision service wait.
 
     ``trace`` (a dict, optional) receives the intermediate results for the debug bundle:
@@ -363,6 +368,10 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
 
     ``tool_problem`` returns why the controller's active tool cannot be used (or None). It is checked after
     the poses, right before grasp IK screening, so a wrong tool still yields YOLO/SAM/pose results.
+
+    ``plan_start_joint_degrees`` (6 values, or None = the capture-time joints) is where the arm starts the next pick:
+    the motion plan checks the path from and back to it, and joint travel is scored from it (the IK seeds stay
+    the capture-time joints). ``holding_object`` skips the object the gripper holds (see Task 3).
     """
     trace = {} if trace is None else trace
     trace["frame"] = frame
@@ -423,7 +432,8 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
         obs = store.get(oid)
         # One capture, so one answer per IK question: a later profile (and the planner) re-asks the same ones.
         ik_port = MemoIkPort(ik_port)
-        planner = _motion_planner(frame, settings, ik_port, obs)
+        planner = _motion_planner(frame, settings, ik_port, obs, plan_start_joint_degrees)
+        trace["plan_start_joint_degrees"] = None if planner is None else list(planner.start)
         memo = {}
         trace["motion_plan_checked"] = planner is not None
         trace["screening"] = []

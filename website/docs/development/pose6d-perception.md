@@ -325,7 +325,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 - **`GripperCloseCheck`**：调用 `/<gripper>/close`，应答 0.3 s 后读 `/<gripper>/position`，按窗口判断。接了 `object_width_m` 时窗口由物体宽度和压缩量算出，`min_position`/`max_position` 不再起作用；没接时仍用这两个固定值。`grasp_check` 服务会把提前停住误报为夹住，所以不用它。`max_squeeze_ratio`（默认 0 = 关闭）把压缩量上限再限制到物体宽度的这个比例；`require_torque`（默认 true）在 `/close` 应答以 `close: position` 开头时直接失败，不看读数。2026-12-11 第一次整棵树实跑：两次夹颈停在 7215、7241，按换算指间距约 14.7 mm、几乎没压缩，现场看到是下降时指尖蹭到插头、插头偏了，软指垫再一变形，没有夹正；这种情况仍判为没夹住。
 - **`RememberAvoidPosition`**：把 `position`（`x,y,z`）追加到 `list` 指向的黑板键（`x,y,z;x,y,z`，键不存在视为空表）。`position` 为空（dry run）时不改动。`DetectPose6dTarget` 的 `avoid_positions` 读同一个键，放进 goal 的 `avoid_positions_m`；pose6d 对原点（基座系）落在任一点 `avoid_radius_m` 内的实例不做抓取筛选，原因记为「跳过：……之前抓取失败」。
 
-- **`OBJECT_OUTSIDE_WORKSPACE`**：物体原点在 `workspace_m` 外的实例在抓取筛选前跳过，不参与推拨规划、不计入"看到物体"（`instance_count`）；若全部实例均在工作区外，结果为 `no_object`（`belt_empty` 条件照常成立）。背景：2026-12-17 已放进料箱的插头仍被当作带面插头送入筛选；缩小 `workspace_m` 的 y 上限后，这些实例在筛选前即被排除。
+- **`OBJECT_OUTSIDE_WORKSPACE`**：物体原点在 `workspace_m` 外的实例在抓取筛选前跳过，不参与推拨规划、不计入"看到物体"（`instance_count`）；若全部实例均在工作区外，结果为 `no_object`（`belt_empty` 条件照常成立）（`selection_status` 为 `unavailable`，与 `AVOIDED` 相同）。背景：2026-12-17 已放进料箱的插头仍被当作带面插头送入筛选。料箱里的插头原点 z 约 −0.22 至 −0.24，低于 `workspace_m` 的 z 下界 −0.21，本来就在框外，以前只是没有按物体原点检查；现在由这项检查在筛选前排除。right_wrist 的 y 上限收紧到 0.08 是额外余量。
 
 位置窗口只对这款插头标定过；换物体前先手动闭合几次，看夹住时停在哪里，再改 XML 里的 `min_position` / `max_position`。
 

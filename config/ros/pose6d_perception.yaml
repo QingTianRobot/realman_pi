@@ -28,7 +28,9 @@ profiles:
     depth_frame: camera_right_depth_optical_frame
     joint_topic: /r/joint_states
     calibration: right_wrist        # key in config/ros/camera_extrinsics.yaml
-    workspace_m: [[-0.498187, -0.33, -0.21], [0.167103, 0.213348, 0.359098]]
+    # y max at the rail centre (2026-12-17 depth profile: belt y < 0.07, rail 0.07-0.09, drop bin beyond): object
+    # origins outside this box are skipped (OBJECT_OUTSIDE_WORKSPACE), so plugs already in the bin are never picked.
+    workspace_m: [[-0.498187, -0.33, -0.21], [0.167103, 0.08, 0.359098]]
     # Where a picked object is carried and let go (MoveJ, holding it): taught by hand on SJD r 2026-12-17 (TCP about
     # x -0.129, y 0.247, z -0.013 m in r/base_link, jaws down). Detection checks transit -> here -> capture for
     # clearance and returns it as drop_joint_degrees. Leave out for no drop pose.

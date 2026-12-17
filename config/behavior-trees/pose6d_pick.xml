@@ -11,7 +11,8 @@
 
      1. SetBool initialises policy_fault / belt_empty / nudge_available / nudge_failed.
      Capture pose P 40.35,29.55,98.97,-4.26,50.20,-118.80 (set by hand right above the pile, 2026-12-17); the old capture pose 25.99,28.98,105.06,5.48,38.98,-13.19 is the second viewpoint.
-     2. FindTarget subtree: Retry(3) over look rounds; each round optionally nudges then tries 4 viewpoints.
+     2. FindTarget subtree: Retry(3) over look rounds; each round optionally nudges then tries 4 viewpoints;
+        a round in which every viewpoint saw no object ends the search at once (empty_round).
         Nothing found (nothing_to_pick): classify belt_empty and search_fault, set policy_fault, then MoveJ
         back to capture (skipped after a failed nudge; a failed return withdraws belt_empty), then end with
         stopped_on_fault / no_graspable_object / stop_search.
@@ -166,7 +167,7 @@
     </Sequence>
   </BehaviorTree>
 
-  <!-- Look for a grasp: up to 3 rounds; each round nudges the pile first when the previous round planned a
+  <!-- Look for a grasp: up to 3 rounds (fewer once a round sees no object anywhere); each round nudges the pile first when the previous round planned a
        nudge, then tries 4 viewpoints: P (overhead), the previous capture pose, left and right (strict, then relaxed screening on each).
        Nothing found: belt_empty set when every viewpoint of the last round ran its detection and saw no
        object and no detection error happened; policy_fault set (no more pick attempts); then back to the
@@ -174,9 +175,14 @@
        (belt empty). -->
   <BehaviorTree ID="FindTarget">
     <Fallback name="find_target">
+      <Sequence name="search">
+      <!-- 2026-12-17: a round in which every viewpoint ran its detection and saw nothing ends the search (the
+           belt is empty); the remaining rounds used to look at the same empty belt again for ~20 s. -->
+      <SetBool key="empty_round" value="false"/>
       <Retry name="look_rounds" num_attempts="3">
         <Sequence name="look_round">
           <CheckBool key="policy_fault" expected="false"/>
+          <CheckBool name="previous_round_saw_objects" key="empty_round" expected="false"/>
           <!-- true until a detection actually runs: DetectPose6dTarget writes objects_seen=false when it
                starts, so a viewpoint whose MoveJ failed can never make the round look empty. -->
           <SetBool key="seen_default" value="true"/>
@@ -258,9 +264,19 @@
                                   grasp_width_m="{grasp_width_m}"
                                   drop_joint_degrees="{drop_joint_degrees}"/>
             </Sequence>
+            <Sequence name="mark_empty_round">
+              <CheckBool key="policy_fault" expected="false"/>
+              <CheckBool key="seen_default" expected="false"/>
+              <CheckBool key="seen_previous" expected="false"/>
+              <CheckBool key="seen_left" expected="false"/>
+              <CheckBool key="seen_right" expected="false"/>
+              <SetBool key="empty_round" value="true"/>
+              <AlwaysFailure name="round_empty"/>
+            </Sequence>
           </Fallback>
         </Sequence>
       </Retry>
+      </Sequence>
       <Sequence name="nothing_to_pick">
         <Fallback name="why_nothing">
           <Sequence name="belt_is_empty">

@@ -198,16 +198,28 @@ std::size_t count(const std::vector<std::string>& items, const std::string& item
   return static_cast<std::size_t>(std::count(items.begin(), items.end(), item));
 }
 
-// Nothing seen at any viewpoint: belt_empty, root SUCCESS, back at the capture pose, one search (12 detections).
+// Nothing seen at any viewpoint: belt_empty, root SUCCESS, back at the capture pose, after one round (4
+// detections; 2026-12-17: the other two rounds re-looked at an empty belt for ~20 s).
 void testEmptyBeltSucceeds() {
   World w;
   w.detect = [](const std::string&, int) { return DetectResult{false, false, false}; };
   const Run r = run(w);
   assert(r.status == NodeStatus::SUCCESS);
   assert(r.belt_empty);
-  assert(w.detections.size() == 12);
+  assert(w.detections.size() == 4);
   assert(w.motions.back() == "capture_after_search");
   assert(r.failed_ends == std::vector<std::string>{"stop_search"});
+}
+
+// A round that saw objects is followed by another; one that saw nothing ends the search as an empty belt.
+void testEmptyRoundAfterObjectsEndsTheSearch() {
+  World w;
+  w.detect = [](const std::string&, int n) { return DetectResult{n <= 4, false, false}; };
+  const Run r = run(w);
+  assert(r.status == NodeStatus::SUCCESS);
+  assert(r.belt_empty);
+  assert(w.detections.size() == 8);
+  assert(w.motions.back() == "capture_after_search");
 }
 
 // Objects seen but nothing graspable: FAILURE ending at no_graspable_object, no second search.
@@ -258,7 +270,7 @@ void testFailedReturnMoveStillEndsTheRun() {
     const Run r = run(w);
     assert(r.status == NodeStatus::FAILURE);
     assert(r.policy_fault && !r.belt_empty);
-    assert(w.detections.size() == 12);
+    assert(w.detections.size() == (seen ? 12u : 4u));
     assert(count(w.motions, "capture_after_search") == 1);
     assert(r.failed_ends == std::vector<std::string>{"capture_move_failed"});
   }
@@ -364,6 +376,7 @@ void testFailedCaptureBackAfterABackOffStopsTheRun() {
 
 int main() {
   testEmptyBeltSucceeds();
+  testEmptyRoundAfterObjectsEndsTheSearch();
   testObjectsSeenEndAtNoGraspableObject();
   testFailedNudgeStopsWhereTheArmIs();
   testDetectionErrorStopsTheRun();

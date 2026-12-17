@@ -435,9 +435,11 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 每个视点被 `CheckBool key="policy_fault" expected="false"` 守护：一旦发生硬失败（见下文），后续视点和轮次全部跳过。
 
-**3 轮都未找到抓取**（`nothing_to_pick`）：先判定结束原因并置位 `policy_fault`，再回采集位（推拨失败后不回），所以回采集位的 MoveJ 失败也不会让 `RetryUnlessFault` 重新开始搜索：
+**一轮全空即停**（2026-12-17）：一轮的 4 个视点都实际跑了识别、都没见到物体且没有硬失败时（`mark_empty_round`），置 `empty_round=true`，下一轮一开始就失败，搜索直接进入 `nothing_to_pick` 并判为 `belt_empty`。此前空带也要看满 3 轮，第 137 次实跑在空带上用了 30 s，其中约 20 s 是后两轮重复看同一条空带；现在约 10 s。前一轮见到过物体（只是没有可抓候选）时照常进入下一轮。
 
-- **`belt_empty`**（**SUCCESS**）：最后一轮 4 个视点都实际跑了识别且都没见到物体（`seen_default`、`seen_previous`、`seen_left`、`seen_right` 都为 `false`），没有硬失败，并且已回到采集位。`seen_*` 每轮开始置 `true`，只有真正运行的识别（开始时写 `objects_seen=false`）才能把它清掉；视点 MoveJ 失败的视点算"见到了物体"，不会误报空带。
+**所有轮次都未找到抓取**（`nothing_to_pick`）：先判定结束原因并置位 `policy_fault`，再回采集位（推拨失败后不回），所以回采集位的 MoveJ 失败也不会让 `RetryUnlessFault` 重新开始搜索：
+
+- **`belt_empty`**（**SUCCESS**）：最后一轮（即第一个全空的轮次）4 个视点都实际跑了识别且都没见到物体（`seen_default`、`seen_previous`、`seen_left`、`seen_right` 都为 `false`），没有硬失败，并且已回到采集位。`seen_*` 每轮开始置 `true`，只有真正运行的识别（开始时写 `objects_seen=false`）才能把它清掉；视点 MoveJ 失败的视点算"见到了物体"，不会误报空带。
 - **`no_graspable_object`**（FAILURE）：见到了物体但所有轮次都没有可抓候选，已回到采集位。
 - **`stopped_on_fault`**（FAILURE）：搜索中发生了硬失败（识别硬错误，或推拨运动失败——此时臂停在原处，不回采集位）。回采集位的 MoveJ 本身失败时撤销 `belt_empty`，同样以 FAILURE 结束（节点名 `capture_move_failed`），因为臂不在采集位。
 

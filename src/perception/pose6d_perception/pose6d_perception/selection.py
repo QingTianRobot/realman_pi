@@ -89,6 +89,8 @@ def batch_rejection_summary(results):
             elif reason_code == "ARM_PATH_COLLISION":
                 reason = arm_collision_text(rejection.get("own_part"), rejection.get("obstacle"),
                                             rejection.get("arm_clearance_m"))
+                if rejection.get("return_path"):
+                    reason += "（回程到放料位）"
             elif reason_code in MOTION_TEXTS:
                 reason = MOTION_TEXTS[reason_code]
             elif reason_code == "BIN_COLLISION":

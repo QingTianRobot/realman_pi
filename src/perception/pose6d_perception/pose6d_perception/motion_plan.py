@@ -66,6 +66,9 @@ class MotionPlanner:
         self._plans = {}                        # plan() answers for this capture (a later profile re-asks them)
         # Held object's way out (2026-12-17): grasp -> prepare -> transit -> drop -> capture. The approach chain
         # already covers prepare <-> transit; the return check adds transit -> drop -> capture.
+        # The return leg ends at self.start (the capture-time joints captured at detection time), not at the
+        # tree's fixed capture pose: after a side-view MoveJ the capture-time joints differ from the
+        # default capture pose in J1.
         self.drop = None if drop_joint_degrees is None else [float(v) for v in drop_joint_degrees]
 
     def _solve(self, T_base_tcp, seed):

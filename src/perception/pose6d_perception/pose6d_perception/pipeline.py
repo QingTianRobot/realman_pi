@@ -8,7 +8,7 @@ from .arm_clearance import ArmScene
 from .frames import to_pose
 from .ik import MemoIkPort
 from .motion_plan import MotionPlanner
-from .nudge import plan_nudge as _plan_nudge_path
+from .nudge import instance_clouds_base, plan_nudge as _plan_nudge_path
 from .observation import ObservationStore
 from .grasp_screening import _discard, classify_wapr_results, screen_gripper_grasps
 from .profiles import with_profile
@@ -201,12 +201,17 @@ def _screen_all(classified, obs, model, table, table_problem, settings, ik_port,
                "selection_status": item.get("selection_status"), "selection_reason": item.get("selection_reason"),
                "pose_reliable": item.get("pose_reliable"), "within_group": item.get("within_group"),
                "reliability_threshold": item.get("reliability_threshold")}
-        avoided = None
-        if item.get("status") == "ok" and item.get("pose_reliable") is True and len(avoid_positions_m):
+        avoided = outside = None
+        if item.get("status") == "ok" and item.get("pose_reliable") is True:
             base_object = np.asarray(obs["T_base_camera"], dtype=np.float64) @ np.asarray(
                 item["pose_camera_object"], dtype=np.float64)
-            avoided = avoided_by(base_object, avoid_positions_m, avoid_radius_m)
-        if avoided is not None:
+            outside = outside_workspace(base_object, settings.profile["workspace_m"])
+            if outside is None and len(avoid_positions_m):
+                avoided = avoided_by(base_object, avoid_positions_m, avoid_radius_m)
+        if outside is not None:
+            row.update(selection_status="unavailable", selection_reason="OBJECT_OUTSIDE_WORKSPACE",
+                       grasp_block_reason=f"物体原点在工作区外（{outside}）")
+        elif avoided is not None:
             row.update(selection_status="unavailable", selection_reason="AVOIDED",
                        grasp_block_reason=f"位于第 {avoided + 1} 个避开位置 {avoid_radius_m * 1000:.0f} mm 内（之前抓取失败）")
         elif item.get("status") == "ok" and item.get("pose_reliable") is True:
@@ -294,6 +299,38 @@ def avoided_by(base_object, avoid_positions_m, radius_m):
         if np.linalg.norm(origin - np.asarray(point, dtype=np.float64)) <= radius_m:
             return index
     return None
+
+
+def outside_workspace(base_object, workspace_m):
+    """None when the object origin (base frame) lies inside workspace_m (bounds inclusive), else its coordinates as
+    text. 2026-12-17 SJD r: plugs already in the drop bin were screened like belt plugs."""
+    origin = np.asarray(base_object, dtype=np.float64)[:3, 3]
+    bounds = np.asarray(workspace_m, dtype=np.float64)
+    if np.all(origin >= bounds[0]) and np.all(origin <= bounds[1]):
+        return None
+    return ", ".join(f"{axis}={value:.3f}" for axis, value in zip("xyz", origin))
+
+
+def _mark_outside_by_cloud(rows, obs, workspace_m):
+    """Mark rows without a reliable pose (never origin-checked in _screen_all) OBJECT_OUTSIDE_WORKSPACE when the
+    per-axis median of their base-frame depth cloud lies outside workspace_m. Rows without a usable cloud stay
+    as they are; the clouds are built only when such a row exists. 2026-12-17 SJD r: 28 bin plugs had no
+    reliable pose and still counted as objects seen, so the pick tree never saw the belt empty."""
+    pending = [row for row in rows if not (row.get("status") == "ok" and row.get("pose_reliable") is True)
+               and row.get("selection_reason") != "OBJECT_OUTSIDE_WORKSPACE"]
+    if not pending:
+        return
+    clouds = instance_clouds_base(obs)
+    for row in pending:
+        cloud = clouds.get(str(row.get("instance_id")))
+        if cloud is None:
+            continue
+        centre = np.eye(4)
+        centre[:3, 3] = np.median(cloud, axis=0)
+        outside = outside_workspace(centre, workspace_m)
+        if outside is not None:
+            row.update(selection_status="unavailable", selection_reason="OBJECT_OUTSIDE_WORKSPACE",
+                       grasp_block_reason=f"物体点云中位点在工作区外（{outside}）")
 
 
 def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage: None,
@@ -392,8 +429,17 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
             if eligible or unavailable:
                 break
         trace["screening_profile"] = name
+        _mark_outside_by_cloud(rows, obs, settings.profile["workspace_m"])
         trace["rows"] = rows
         trace["eligible"] = eligible
+
+        outside = sum(row.get("selection_reason") == "OBJECT_OUTSIDE_WORKSPACE" for row in rows)
+        if rows and outside == len(rows):
+            # Only plugs outside the box (e.g. in the drop bin): the belt itself is empty.
+            return DetectionOutcome("no_object", f"{len(rows)} 个物体都在工作区外（例如已在料箱里）",
+                                    observation_id=oid, instance_count=0, screening_profile=name)
+        # Objects outside the box are not "seen": a pick tree ends the run (belt empty) on instance_count 0.
+        seen = len(usable) - outside
 
         check_cancel()
         on_stage("select")
@@ -401,13 +447,13 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
             if unavailable:
                 errors = sorted({e for r in unavailable for e in r.get("check_errors", [])})
                 return DetectionOutcome("ik_unavailable", "grasp IK checks could not run: " + "; ".join(errors),
-                                        observation_id=oid, instance_count=len(usable), screening_profile=name)
+                                        observation_id=oid, instance_count=seen, screening_profile=name)
             if model["annotation"] is None and table is None and not (table_problem and settings.profile.get("bin")):
                 detail = (f"抓取表不可用：{table_problem}" if table_problem
                           else "模型没有抓取标注，也没有启用的抓取表")
             else:
                 detail = batch_rejection_summary(rows)
-            outcome = DetectionOutcome("no_candidate", detail, observation_id=oid, instance_count=len(usable),
+            outcome = DetectionOutcome("no_candidate", detail, observation_id=oid, instance_count=seen,
                                        screening_profile=name)
             if plan_nudge and getattr(settings, "nudge", {}).get("enabled"):
                 plan = _plan_nudge_path(obs, rows, settings, planner, list(avoid_positions_m), avoid_radius_m,
@@ -418,7 +464,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
             return outcome
         item, best = select_across_instances(eligible)
         trace["selected"] = (item, best)
-        outcome = _outcome(oid, item, best, obs, len(usable), len(eligible), name)
+        outcome = _outcome(oid, item, best, obs, seen, len(eligible), name)
         outcome.drop_joint_degrees = _floats(settings.profile.get("drop_joint_degrees") or [])
         return outcome
     except Canceled:

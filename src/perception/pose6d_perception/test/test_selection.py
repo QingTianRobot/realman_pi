@@ -39,3 +39,10 @@ def test_batch_rejection_arm_path_collision_with_return_path():
     }])
     assert "回程到放料位" in result
     assert "腕部相机" in result
+
+
+def test_an_object_outside_the_workspace_is_explained():
+    text = batch_rejection_summary([{"instance_id": "o:3", "selection_status": "unavailable",
+                                     "selection_reason": "OBJECT_OUTSIDE_WORKSPACE",
+                                     "grasp_block_reason": "物体原点在工作区外（x=-0.250, y=0.160, z=-0.230）"}])
+    assert text == "实例 #3：跳过：物体原点在工作区外（x=-0.250, y=0.160, z=-0.230）"

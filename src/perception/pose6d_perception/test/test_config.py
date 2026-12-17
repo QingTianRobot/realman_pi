@@ -337,3 +337,11 @@ def test_an_invalid_drop_pose_is_rejected(tmp_path, value, message):
                                   mutate=lambda s: s["profiles"]["right_wrist"].update(drop_joint_degrees=value))
     with pytest.raises(ValueError, match=message):
         load_settings(root, model_root=models)
+
+
+def test_the_right_wrist_workspace_ends_at_the_rail():
+    """2026-12-17 SJD r: belt at y < 0.07, rail 0.07-0.09, drop bin beyond; y max at the rail centre keeps bin plugs
+    out (with the object-origin check)."""
+    settings = read_yaml(REPO_CONFIG / "ros/pose6d_perception.yaml")
+    assert settings["profiles"]["right_wrist"]["workspace_m"] == [[-0.498187, -0.33, -0.21],
+                                                                   [0.167103, 0.08, 0.359098]]

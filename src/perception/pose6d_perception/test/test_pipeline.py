@@ -140,7 +140,7 @@ def test_unreliable_pose_is_no_candidate():
 
 def test_prepare_pose_is_checked_against_the_profile_workspace():
     cramped = settings()
-    cramped.profile["workspace_m"] = [[-.01, -.01, -.01], [.01, .01, .01]]
+    cramped.profile["workspace_m"] = [[-.01, -.01, .49], [.01, .01, .51]]
     trace = {}
     outcome = detect(frame(), "plug", cramped, FakeVision(), ik(), trace=trace)
     assert outcome.reason == "no_candidate" and "workspace" in outcome.message
@@ -680,3 +680,120 @@ def test_an_ok_result_carries_the_profiles_drop_pose():
 def test_without_a_drop_pose_the_result_field_is_empty():
     outcome = detect(frame(), "plug", settings(), FakeVision(), ik())
     assert outcome.reason == "ok" and outcome.drop_joint_degrees == []
+
+
+# 2026-12-17 SJD r: plugs already in the drop bin were screened like belt plugs. FakeVision's object origin is at
+# base (0, 0, 0.5).
+def test_outside_workspace_is_none_inside_and_inclusive_on_the_bounds():
+    from pose6d_perception.pipeline import outside_workspace
+    pose = np.eye(4)
+    pose[:3, 3] = [0.0, 0.08, 0.5]
+    assert outside_workspace(pose, [[-1, -1, -1], [1, 0.08, 1]]) is None
+    pose[1, 3] = 0.081
+    assert outside_workspace(pose, [[-1, -1, -1], [1, 0.08, 1]]) == "x=0.000, y=0.081, z=0.500"
+
+
+def test_an_object_outside_the_workspace_is_skipped_and_is_no_object():
+    boxed = settings()
+    boxed.profile["workspace_m"] = [[-1, -1, -1], [1, 1, 0.4]]     # origin z 0.5 is above the box
+    trace = {}
+    outcome = detect(frame(), "plug", boxed, FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "no_object" and outcome.instance_count == 0
+    [row] = trace["rows"]
+    assert row["selection_status"] == "unavailable"
+    assert row["selection_reason"] == "OBJECT_OUTSIDE_WORKSPACE"
+    assert row["grasp_block_reason"] == "物体原点在工作区外（x=0.000, y=0.000, z=0.500）"
+    assert "工作区外" in outcome.message
+
+
+class InstancesVision(FakeVision):
+    """One segmentation instance per mask; results[i] is the pose of masks[i]."""
+
+    def __init__(self, masks, results):
+        super().__init__(instances={str(i): {"status": "ok", "mask": m} for i, m in enumerate(masks)},
+                         results=results)
+
+    def detect_and_segment(self, observation_id, rgb, deadline=None):
+        self.segment_calls += 1
+        return {f"{observation_id}:{i}": item for i, item in enumerate(self.instances.values())}
+
+    def batch_register(self, request, object_id, model_sha256, deadline=None):
+        return [{**r, "instance_id": sent["instance_id"]} for r, sent in zip(self.results, request["instances"])]
+
+
+def columns_mask(u_from, u_to):
+    """Mask of pixel columns u_from..u_to-1 (rows 15-24); at depth 0.5 base x = (u - 20) * 0.01."""
+    mask = np.zeros((40, 40), np.uint8)
+    mask[15:25, u_from:u_to] = 1
+    return mask
+
+
+def pose_result(x_m, within_group=12.0):
+    """WAPR result with the object origin at base (x_m, 0, 0.5); within_group below 10 is unreliable."""
+    pose = np.eye(4)
+    pose[:3, 3] = [x_m, 0, .5]
+    return {"instance_id": None, "status": "ok", "within_group": within_group, "score": 4.0,
+            "pose_camera_object": pose.tolist()}
+
+
+# Workspace ends at base x -0.1: the "bin" is x < -0.1.
+X_FROM_MINUS_0_1 = [[-.1, -2, -2], [2, 2, 2]]
+
+
+def test_an_unreliable_instance_is_judged_outside_by_its_depth_cloud():
+    """2026-12-17: bin plugs without a reliable pose must not count as objects seen (belt empty)."""
+    boxed = settings()
+    boxed.profile["workspace_m"] = X_FROM_MINUS_0_1
+    vision = InstancesVision([columns_mask(15, 25), columns_mask(0, 10)],
+                             [pose_result(-.3), pose_result(0.0, within_group=2.0)])
+    trace = {}
+    outcome = detect(frame(), "plug", boxed, vision, ik(), trace=trace)
+    assert outcome.reason == "no_object" and outcome.instance_count == 0, outcome.message
+    reliable, unreliable = trace["rows"]
+    assert reliable["selection_reason"] == unreliable["selection_reason"] == "OBJECT_OUTSIDE_WORKSPACE"
+    assert reliable["grasp_block_reason"].startswith("物体原点在工作区外")
+    assert unreliable["grasp_block_reason"] == "物体点云中位点在工作区外（x=-0.155, y=0.005, z=0.500）"
+    assert unreliable["selection_status"] == "unavailable"
+    assert unreliable["status"] == "ok" and unreliable["pose_reliable"] is False   # pose fields are kept
+
+
+def test_an_unreliable_instance_inside_the_workspace_is_not_marked():
+    boxed = settings()
+    boxed.profile["workspace_m"] = X_FROM_MINUS_0_1
+    vision = InstancesVision([columns_mask(15, 25)], [pose_result(0.0, within_group=2.0)])
+    trace = {}
+    outcome = detect(frame(), "plug", boxed, vision, ik(), trace=trace)
+    assert outcome.reason == "no_candidate" and outcome.instance_count == 1
+    [row] = trace["rows"]
+    assert row["selection_reason"] == "WITHIN_GROUP_BELOW_THRESHOLD" and "grasp_block_reason" not in row
+
+
+def test_outside_instances_are_not_counted_when_an_inside_one_fails_screening():
+    boxed = settings()
+    boxed.profile["workspace_m"] = X_FROM_MINUS_0_1
+    boxed.models["plug"]["grasp_enabled"] = False
+    vision = InstancesVision([columns_mask(15, 25), columns_mask(0, 10)], [pose_result(0.0), pose_result(-.3)])
+    trace = {}
+    outcome = detect(frame(), "plug", boxed, vision, ik(), trace=trace)
+    assert outcome.reason == "no_candidate" and outcome.instance_count == 1
+    assert [row["selection_reason"] for row in trace["rows"]] == ["GRASP_DISABLED_FOR_MODEL",
+                                                                  "OBJECT_OUTSIDE_WORKSPACE"]
+
+
+def test_outside_instances_are_not_counted_in_an_ok_outcome():
+    boxed = settings()
+    boxed.profile["workspace_m"] = X_FROM_MINUS_0_1
+    vision = InstancesVision([columns_mask(15, 25), columns_mask(0, 10)],
+                             [pose_result(0.0), pose_result(0.0, within_group=2.0)])
+    outcome = detect(frame(), "plug", boxed, vision, ik())
+    assert outcome.reason == "ok" and outcome.instance_count == 1
+
+
+def test_depth_clouds_are_not_built_when_every_pose_is_reliable(monkeypatch):
+    import pose6d_perception.pipeline as pl
+
+    def refuse(obs):
+        raise AssertionError("instance clouds built although every pose is reliable")
+
+    monkeypatch.setattr(pl, "instance_clouds_base", refuse)
+    assert detect(frame(), "plug", settings(), FakeVision(), ik()).reason == "ok"

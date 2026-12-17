@@ -537,3 +537,17 @@ def test_spread_skips_the_previous_direction_and_unseen_belt():
     seen = spread_candidates(heap, heap, HALF_ALONG, HALF_ACROSS, CFG, WORKSPACE, None,
                              visible=lambda xy: xy[0] < -0.05)          # the belt past x -0.05 was not seen
     assert not any(np.allclose(d, [1.0, 0.0]) for _, _, d in seen)
+
+
+def test_plan_nudge_leaves_objects_outside_the_workspace_alone(monkeypatch):
+    """2026-12-17: plugs in the drop bin (rows marked OBJECT_OUTSIDE_WORKSPACE) are neither pushed nor pile. With
+    the row's end plugs r0 and r4 marked outside, the plan must take a new end plug, r1 or r3."""
+    import pose6d_perception.nudge as nudge
+
+    row = _row_of(5, 0.0, 0.0, step=0.05)
+    monkeypatch.setattr(nudge, "instance_clouds_base", lambda obs: _clouds(row))
+    monkeypatch.setattr(nudge, "_fit_belt_plane", lambda obs, minimum_depth_m: _FLAT_BELT_AT_NEG012)
+    rows = [{"instance_id": "r0", "selection_reason": "OBJECT_OUTSIDE_WORKSPACE"},
+            {"instance_id": "r4", "selection_reason": "OBJECT_OUTSIDE_WORKSPACE"}]
+    out = plan_nudge({}, rows, _settings(), FakePlanner(), [], 0.025, None)
+    assert out is not None and out["instance_id"] in {"r1", "r3"}

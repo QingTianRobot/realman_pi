@@ -74,7 +74,7 @@ bool waitFree(const std::atomic<bool>& busy, std::chrono::seconds limit) {
 
 struct ServerState {
   // 0 ok, 1 no_candidate, 2 hold until canceled, 3 abort with reason=ok, 4 succeed with tool_mismatch,
-  // 5 ok without motion_checked, 6 no_candidate with nudge plan
+  // 5 ok without motion_checked, 6 no_candidate with nudge plan, 8 ok without drop_joint_degrees
   std::atomic<int> mode{0};
   std::atomic<int> cancels{0};
   std::atomic<int> goals{0};
@@ -254,7 +254,7 @@ int main(int argc, char** argv) {
             result->grasp_position_m = {0.1, 0.2, 0.25};
             result->grasp_quaternion_wxyz = {0, 1, 0, 0};
             result->grasp_joint_degrees = {6, 5, 4, 3, 2, 1};
-            result->drop_joint_degrees = {7, 7, 7, 7, 7, 7};
+            if (state.mode != 8) result->drop_joint_degrees = {7, 7, 7, 7, 7, 7};
             result->object_width_m = 0.031;
             result->required_opening_m = 0.041;
             result->t_base_object = {1, 0, 0, 0.4, 0, 1, 0, -0.2, 0, 0, 1, -0.15, 0, 0, 0, 1};
@@ -358,6 +358,30 @@ int main(int argc, char** argv) {
     Node node("bad_check", config);
     assert(node.executeTick() == bt_core::NodeStatus::FAILURE);
     assert(node.failureReason().find("require_motion_check") != std::string::npos);
+  }
+
+  // ok without drop_joint_degrees: FAILURE no_drop_pose when require_drop_pose=true (mirrors mode-5 motion_unchecked).
+  {
+    Fixture f;
+    state.mode = 8;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    auto config = f.config(ros_node.get(), false);
+    config.port_values["require_drop_pose"] = "true";
+    Node node("no_drop", config);
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(f.read("detect_reason") == "no_drop_pose");
+    assert(f.read("grasp_joints").empty() && f.read("drop_joints").empty());
+    assert(f.read(realman_bt::kPolicyFailureReasonKey).find("no_drop_pose") != std::string::npos);
+  }
+
+  // require_drop_pose=false (default) accepts ok with empty drop_joint_degrees; drop_joints reads "".
+  {
+    Fixture f;
+    state.mode = 8;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    Node node("no_drop_allowed", f.config(ros_node.get(), false));
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::SUCCESS);
+    assert(f.read("grasp_joints") == "6,5,4,3,2,1" && f.read("drop_joints").empty());
   }
 
   // no_candidate: FAILURE, outputs cleared even though a previous run had filled them.

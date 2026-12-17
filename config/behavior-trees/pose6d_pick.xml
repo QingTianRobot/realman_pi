@@ -187,7 +187,7 @@
                      joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
                      velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
               <DetectPose6dTarget name="detect_default" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
-                                  screening_profiles="strict,relaxed" plan_nudge="true"
+                                  screening_profiles="strict,relaxed" plan_nudge="true" require_drop_pose="true"
                                   objects_seen="{seen_default}" fault="{policy_fault}"
                                   nudge_available="{nudge_available}" nudge_executed="{nudge_executed}"
                                   nudge_transit_joint_degrees="{nudge_transit_joint_degrees}"
@@ -208,7 +208,7 @@
                      joint_degrees="40.99,28.98,105.06,5.48,38.98,-13.19"
                      velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
               <DetectPose6dTarget name="detect_left" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
-                                  screening_profiles="strict,relaxed"
+                                  screening_profiles="strict,relaxed" require_drop_pose="true"
                                   objects_seen="{seen_left}" fault="{policy_fault}"
                                   avoid_positions="{failed_positions}" object_position="{object_position}"
                                   transit_joint_degrees="{transit_joint_degrees}"
@@ -224,7 +224,7 @@
                      joint_degrees="10.99,28.98,105.06,5.48,38.98,-13.19"
                      velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
               <DetectPose6dTarget name="detect_right" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
-                                  screening_profiles="strict,relaxed"
+                                  screening_profiles="strict,relaxed" require_drop_pose="true"
                                   objects_seen="{seen_right}" fault="{policy_fault}"
                                   avoid_positions="{failed_positions}" object_position="{object_position}"
                                   transit_joint_degrees="{transit_joint_degrees}"

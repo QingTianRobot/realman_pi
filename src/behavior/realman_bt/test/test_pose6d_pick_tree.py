@@ -23,6 +23,14 @@ def test_three_viewpoints_each_with_its_own_seen_flag_and_the_fault_flag():
     assert [d.attrib.get("plan_nudge", "false") for d in detects] == ["true", "false", "false"]
 
 
+def test_all_detect_leaves_require_a_drop_pose():
+    """Every DetectPose6dTarget in pose6d_pick.xml must have require_drop_pose="true" so a profile
+    without drop_joint_degrees fails early (no_drop_pose) instead of silently moving to an empty pose."""
+    detects = _detects(_trees()["FindTarget"])
+    assert all(d.attrib.get("require_drop_pose") == "true" for d in detects), (
+        [d.attrib["name"] for d in detects if d.attrib.get("require_drop_pose") != "true"])
+
+
 def test_detect_left_and_right_have_no_nudge_ports():
     """detect_left and detect_right must not remap any nudge_* port: unremapped setOutput calls
     would otherwise resolve to the shared blackboard keys and silently erase detect_default's plan."""
@@ -176,7 +184,7 @@ GUARDED = {"transit", "prepare", "descend_fast", "descend", "lift_clear", "lift"
            "nudge_transit", "nudge_above", "nudge_down_fast", "nudge_down", "nudge_push", "nudge_up", "nudge_transit_back",
            # return moves, guarded since the 2026-12-14 middle-column hit
            "transit_back", "capture_back", "capture_after_search", "nudge_from_capture",
-           # the drop at the taught pose (2026-12-17)
+           # the drop pose from the detection (2026-12-17)
            "drop_pose", "capture_after_drop"}
 
 
@@ -270,7 +278,7 @@ def test_a_held_object_goes_straight_to_the_drop_pose():
         "Fallback", "CheckBool", "pose6d_pick_ok", "true")
     assert (capture.tag, capture.attrib["name"]) == ("MoveJ", "capture_back")
     skip, drop = list(drop_if)
-    assert (drop_if.tag, skip.attrib["key"], skip.attrib["expected"]) == ("Fallback", "pose6d_pick_ok", "false")
+    assert (drop_if.tag, skip.tag, skip.attrib["key"], skip.attrib["expected"]) == ("Fallback", "CheckBool", "pose6d_pick_ok", "false")
     assert [(c.tag, c.attrib["name"]) for c in drop] == [
         ("MoveJ", "drop_pose"), ("GripperOpenTo", "drop_release"), ("MoveJ", "capture_after_drop")]
     assert drop[0].attrib["joint_degrees"] == "{drop_joint_degrees}"

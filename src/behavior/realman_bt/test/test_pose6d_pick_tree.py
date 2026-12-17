@@ -63,7 +63,8 @@ def test_viewpoints_start_overhead_then_the_previous_capture_pose_then_left_and_
     """2026-12-17: P (set by hand right above the pile) is the first look; the old capture pose is the second."""
     views = _trees()["FindTarget"].find(".//Fallback[@name='viewpoints']")
     moves = [(seq.attrib["name"], seq.find("MoveJ").attrib["name"], seq.find("MoveJ").attrib["joint_degrees"],
-              seq.find("DetectPose6dTarget").attrib["name"]) for seq in views]
+              seq.find("DetectPose6dTarget").attrib["name"]) for seq in views if seq.attrib["name"] != "mark_empty_round"]
+    assert views[-1].attrib["name"] == "mark_empty_round"   # after every viewpoint failed
     assert moves == [
         ("view_default", "view_default_pose", CAPTURE, "detect_default"),
         ("view_previous", "view_previous_pose", PREVIOUS, "detect_previous"),
@@ -319,3 +320,19 @@ def test_a_held_object_goes_straight_to_the_drop_pose():
     root = ET.parse(TREE).getroot()
     for detect in root.iter("DetectPose6dTarget"):
         assert detect.attrib.get("drop_joint_degrees") == "{drop_joint_degrees}", detect.attrib["name"]
+
+
+def test_a_round_that_saw_nothing_ends_the_search():
+    """2026-12-17: an empty belt used to be looked at for all 3 rounds (~20 s more). mark_empty_round sets
+    empty_round only when no fault happened and every viewpoint ran its detection and saw nothing; the next
+    round then fails at once, so nothing_to_pick sees the same empty flags and reports belt_empty."""
+    find = _trees()["FindTarget"]
+    search = find.find("Fallback/Sequence[@name='search']")
+    assert search[0].attrib == {"key": "empty_round", "value": "false"}
+    first = [c.attrib for c in find.find(".//Sequence[@name='look_round']")][:2]
+    assert first[1] == {"name": "previous_round_saw_objects", "key": "empty_round", "expected": "false"}
+    mark = find.find(".//Sequence[@name='mark_empty_round']")
+    checks = [c.attrib for c in mark if c.tag == "CheckBool"]
+    assert checks == [{"key": k, "expected": "false"} for k in
+                      ("policy_fault", "seen_default", "seen_previous", "seen_left", "seen_right")]
+    assert [c.tag for c in mark][-2:] == ["SetBool", "AlwaysFailure"]

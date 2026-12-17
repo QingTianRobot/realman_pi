@@ -76,7 +76,8 @@ def _motion_planner(frame, settings, ik_port, obs):
         return None
     scene = ArmScene.from_layout(config["layout"], settings.profile["arm"], frame["arm_states"], config)
     return MotionPlanner(config, scene, ik_port, obs["T_base_camera"], settings.T_flange_tcp,
-                         np.rad2deg(obs["joint_positions_rad"]).tolist(), settings.joint_limits_degrees)
+                         np.rad2deg(obs["joint_positions_rad"]).tolist(), settings.joint_limits_degrees,
+                         drop_joint_degrees=settings.profile.get("drop_joint_degrees"))
 
 
 def _plan_candidates(candidates, rejected, planner):

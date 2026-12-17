@@ -2,6 +2,7 @@
 
 Execution order (all in the arm's BASE frame, tool tcpgrip):
   capture pose --MoveJ--> transit --MoveJ--> prepare --MoveL--> grasp
+  ... grasp --MoveL--> prepare --MoveJ--> transit --MoveJ--> drop --MoveJ--> capture (when the profile has drop_joint_degrees; that return path is checked too)
 
 * transit: the prepare TCP raised ``transit_lift_m`` along BASE +z, IK seeded from the prepare solution, so the
   long swing from the capture pose happens high above the work surface;
@@ -52,7 +53,8 @@ def _rotation_angle_deg(Ra, Rb) -> float:
 
 
 class MotionPlanner:
-    def __init__(self, config, scene, ik_port, T_base_camera, T_flange_tcp, start_joint_degrees, joint_limits_degrees):
+    def __init__(self, config, scene, ik_port, T_base_camera, T_flange_tcp, start_joint_degrees, joint_limits_degrees,
+                 drop_joint_degrees=None):
         self.config = config
         self.scene = scene
         self.ik_port = ik_port
@@ -62,6 +64,9 @@ class MotionPlanner:
         self.start = [float(v) for v in start_joint_degrees]
         self.minimum, self.maximum = ([float(v) for v in limits] for limits in joint_limits_degrees)
         self._plans = {}                        # plan() answers for this capture (a later profile re-asks them)
+        # Held object's way out (2026-12-17): grasp -> prepare -> transit -> drop -> capture. The approach chain
+        # already covers prepare <-> transit; the return check adds transit -> drop -> capture.
+        self.drop = None if drop_joint_degrees is None else [float(v) for v in drop_joint_degrees]
 
     def _solve(self, T_base_tcp, seed):
         T_camera_tcp = np.linalg.inv(self.T_base_camera) @ T_base_tcp
@@ -125,9 +130,16 @@ class MotionPlanner:
         transit = [float(v) for v in result["joint_solution_degrees"]]
 
         clearance = path_clearance(self.scene, [self.start, transit] + chain, config)
+        checked_poses = clearance["checked_poses"]
+        return_path = False
+        if self.drop is not None:
+            back = path_clearance(self.scene, [transit, self.drop, self.start], config)
+            checked_poses += back["checked_poses"]
+            if back["clearance_m"] < clearance["clearance_m"]:
+                clearance, return_path = back, True
         details = {"arm_clearance_m": clearance["clearance_m"], "own_part": clearance["own_part"],
                    "obstacle": clearance["obstacle"], "segment": clearance["segment"],
-                   "at_joint_degrees": clearance["joint_degrees"]}
+                   "at_joint_degrees": clearance["joint_degrees"], "return_path": return_path}
         if not clearance["clearance_m"] >= config["minimum_clearance_m"]:
             return None, "ARM_PATH_COLLISION", details
         position, quaternion = to_pose(transit_pose)
@@ -139,7 +151,8 @@ class MotionPlanner:
             "grasp_joint_degrees": chain[-1],
             "movej_approach_deviation_m": straight_line_deviation(chain[0], chain[-1], self.tool_length_m,
                                                                   config["dh"]),
-            "checked_poses": clearance["checked_poses"],
+            "checked_poses": checked_poses,
+            "return_checked": self.drop is not None,
             **details,
         }, None, {}
 

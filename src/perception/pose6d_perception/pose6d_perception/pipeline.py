@@ -53,6 +53,7 @@ class DetectionOutcome:
     transit_quaternion_wxyz: list = field(default_factory=lambda: [1.0, 0.0, 0.0, 0.0])
     transit_joint_degrees: list = field(default_factory=lambda: [0.0] * 6)
     arm_clearance_m: float = 0.0
+    drop_joint_degrees: list = field(default_factory=list)   # profile drop pose on "ok"; empty otherwise
     motion_checked: bool = False
     screening_profile: str = ""
     nudge_available: bool = False
@@ -417,7 +418,9 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
             return outcome
         item, best = select_across_instances(eligible)
         trace["selected"] = (item, best)
-        return _outcome(oid, item, best, obs, len(usable), len(eligible), name)
+        outcome = _outcome(oid, item, best, obs, len(usable), len(eligible), name)
+        outcome.drop_joint_degrees = _floats(settings.profile.get("drop_joint_degrees") or [])
+        return outcome
     except Canceled:
         return DetectionOutcome("canceled", "detection canceled", observation_id=oid)
 

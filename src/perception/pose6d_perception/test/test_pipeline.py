@@ -667,3 +667,16 @@ def test_a_second_profile_reuses_the_first_ones_sweeps_and_ik_answers(tmp_path, 
     assert one.reason == two.reason == "no_candidate" and one_sweeps > 0 and one_ik > 0
     assert [row["profile"] for row in trace["screening"]] == ["strict", "relaxed"]
     assert len(measured) == one_sweeps and two_ik == one_ik      # the relaxed pass asked nothing new
+
+
+def test_an_ok_result_carries_the_profiles_drop_pose():
+    s = settings()
+    s.profile["drop_joint_degrees"] = [-58.58, 27.72, 102.91, -4.16, 49.57, -11.98]
+    outcome = detect(frame(), "plug", s, FakeVision(), ik())
+    assert outcome.reason == "ok", outcome.message
+    assert outcome.drop_joint_degrees == [-58.58, 27.72, 102.91, -4.16, 49.57, -11.98]
+
+
+def test_without_a_drop_pose_the_result_field_is_empty():
+    outcome = detect(frame(), "plug", settings(), FakeVision(), ik())
+    assert outcome.reason == "ok" and outcome.drop_joint_degrees == []

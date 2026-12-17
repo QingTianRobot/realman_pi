@@ -26,7 +26,7 @@ pose6d_perception (Python ROS 节点, 新包)
    ├─ 夹爪抓取筛选：可靠度 → 标注接触区 → 夹爪闭合方向与开口 → 下压角 → 工作区
    │     → 夹爪接近通道碰撞 → 两种夹爪朝向（0°/180°）各做抓取位与准备位 IK
    │     IK 调用 /<arm>/solve_ik（驱动已有服务），不直接调用 SDK
-   └─ 选择：BASE 系接触点 Z 最高者，以加权关节行程作为平局判定
+   └─ 选择：先只看接近方向离竖直不超过 preferred_down_angle_deg 的物体（都没有时才用更斜的），其中 BASE 系物体顶面 Z 最高者，以加权关节行程作为平局判定
 ```
 
 每个 goal 独立：重新采集一帧，跑完整流程，然后返回。节点不保存跨 goal 的状态。同一时刻只接受一个 goal；第二个直接拒绝。
@@ -496,7 +496,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 **`wapr_reliability`**：`minimum_within_group`——WAPR within-group 分数阈值，低于此值的位姿直接舍弃。
 
-**`grasp_selection`**：`maximum_down_angle_deg`——允许夹爪接近方向与重力方向的最大夹角；`joint_travel_weights`——IK 解加权关节行程（选夹爪朝向和平局时用于排序）。
+**`grasp_selection`**：`maximum_down_angle_deg`——允许夹爪接近方向与重力方向的最大夹角；`preferred_down_angle_deg`（20°）——跨物体选择时，只要有物体的抓取离竖直不超过这个角度，就只在这些物体里按“最高者优先”挑，更斜（到 `maximum_down_angle_deg` 为止）的抓取只作后备。2026-12-17 起由用户决定加入：SJD 第 133 次实跑，最高的插头只剩 39° 的 14 mm 颈部抓取，而低 16 mm 的另一个插头有 1° 的 40 mm 抓取；按旧规则选了 39° 的那个，提起时 `r` 的手腕撞到自己的底座立柱（J3 10.7 A，电流保护停下）。离线重放当天 46 次识别：11 次换了物体，所选抓取的倾角中位数从 13.1° 降到 6.4°，超过 20° 的从 19 次降到 8 次；`joint_travel_weights`——IK 解加权关节行程（选夹爪朝向和平局时用于排序）。
 
 **`grasp_collision`**：夹爪接近通道碰撞检查参数：通道起止距离（`start_distance_m` / `end_distance_m`）、深度容差（`depth_tolerance_m`）、最小聚簇像素数（`minimum_cluster_pixels`）等；通道直径 = 张开的夹爪跨度（`max_opening_m + 2 × finger_thickness_m`）。
 

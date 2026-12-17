@@ -276,9 +276,16 @@ def _screen_all(classified, obs, model, table, table_problem, settings, ik_port,
     return eligible, unavailable, rows
 
 
-def select_across_instances(eligible):
+def select_across_instances(eligible, preferred_down_angle_deg=None):
     """Clear the pile top-down: highest object first (table candidates: object top z in base; contact-disc
-    candidates: contact z), then least joint travel."""
+    candidates: contact z), then least joint travel. With ``preferred_down_angle_deg`` only the objects whose
+    grasp is at most that far from vertical take part while any is; steeper grasps are the fallback (2026-12-17:
+    a 39 deg neck grasp on the top object beat a 1 deg grasp on one 16 mm lower and folded r's wrist into its
+    own base column on the lift)."""
+    if preferred_down_angle_deg is not None:
+        level = [pair for pair in eligible if pair[1].get("vertical_down_angle_deg") is not None
+                 and float(pair[1]["vertical_down_angle_deg"]) <= preferred_down_angle_deg]
+        eligible = level or eligible
     return min(eligible, key=lambda pair: (-float(pair[1].get("object_top_z_base_m", pair[1]["contact_z_base_m"])),
                                            float(pair[1]["joint_travel_score_deg"]), str(pair[0]["instance_id"])))
 
@@ -462,7 +469,7 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
                 if plan is not None:
                     outcome = _with_nudge(outcome, plan)
             return outcome
-        item, best = select_across_instances(eligible)
+        item, best = select_across_instances(eligible, settings.selection.get("preferred_down_angle_deg"))
         trace["selected"] = (item, best)
         outcome = _outcome(oid, item, best, obs, seen, len(eligible), name)
         outcome.drop_joint_degrees = _floats(settings.profile.get("drop_joint_degrees") or [])

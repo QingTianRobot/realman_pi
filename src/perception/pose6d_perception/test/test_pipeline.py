@@ -563,6 +563,27 @@ def test_highest_object_wins_then_travel():
     assert select_across_instances([low, high, disc])[0]["instance_id"] == "b"
 
 
+def test_near_vertical_grasp_beats_a_higher_steep_one():
+    # SJD run 133 (2026-12-17): the top object only had 39 deg neck grasps, a 16 mm lower one a 1 deg grasp;
+    # the steep grasp folded r's wrist into its own base column on the lift.
+    steep = ({"instance_id": "top"}, {"object_top_z_base_m": -.142, "contact_z_base_m": -.143,
+                                      "joint_travel_score_deg": 5.0, "vertical_down_angle_deg": 39.1})
+    level = ({"instance_id": "low"}, {"object_top_z_base_m": -.158, "contact_z_base_m": -.16,
+                                      "joint_travel_score_deg": 9.0, "vertical_down_angle_deg": 1.0})
+    assert select_across_instances([steep, level], preferred_down_angle_deg=20.0)[0]["instance_id"] == "low"
+    assert select_across_instances([steep, level])[0]["instance_id"] == "top"     # no preference: top-down only
+
+
+def test_preferred_tilt_keeps_top_down_among_near_vertical_and_falls_back_when_none_is():
+    def cand(name, top, tilt):
+        return ({"instance_id": name}, {"object_top_z_base_m": top, "contact_z_base_m": top,
+                                        "joint_travel_score_deg": 1.0, "vertical_down_angle_deg": tilt})
+    assert select_across_instances([cand("a", .40, 5.0), cand("b", .45, 20.0), cand("c", .50, 35.0)],
+                                   preferred_down_angle_deg=20.0)[0]["instance_id"] == "b"
+    assert select_across_instances([cand("a", .40, 25.0), cand("b", .45, 38.0), cand("c", .42, None)],
+                                   preferred_down_angle_deg=20.0)[0]["instance_id"] == "b"
+
+
 def motion_settings(value=None, **overrides):
     from test_arm_clearance import LAYOUT, config as motion_config
     value = value or settings()

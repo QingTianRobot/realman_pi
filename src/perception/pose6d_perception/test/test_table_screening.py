@@ -248,3 +248,49 @@ def test_a_sweep_cache_re_judges_stored_measurements_without_new_ray_tests(tmp_p
     assert len(relaxed) == 1 and len(measured) == 1            # same depth settings: no new ray test
     run({**COLLISION, "depth_tolerance_m": .01})
     assert len(measured) == 2                                  # a depth-side setting changed: measured again
+
+
+def _rolled(grasp):
+    """The same grasp turned 180 deg about its approach axis (+z): closing axis reversed."""
+    twin = np.array(grasp, dtype=float)
+    twin[:3, :2] *= -1
+    return twin
+
+
+class WristIk:
+    """J6 160 deg for the first orientation it is asked about, ``other_j6`` for any other (None: unreachable)."""
+
+    def __init__(self, other_j6=10.0):
+        self.first = None
+        self.other_j6 = other_j6
+        self.port = DriverIkPort(self._solve)
+
+    def _solve(self, position, quaternion, seed):
+        q = tuple(np.round(np.asarray(quaternion, dtype=float), 6))
+        if self.first is None:
+            self.first = q
+        if q == self.first:
+            return True, 0, [0, 0, 0, 0, 0, 160.0], "ok"
+        if self.other_j6 is None:
+            return False, 1, [], "no solution"
+        return True, 0, [0, 0, 0, 0, 0, self.other_j6], "ok"
+
+
+def test_the_roll_twin_with_less_wrist_turn_wins(tmp_path):
+    """2026-12-17: the 0 and 180 deg rolls of a grasp score the same; the first listed used to win even when it
+    turned the wrist 160 deg and its twin about 10."""
+    grasp_table = table(tmp_path, [top(), _rolled(top())], widths=[.02] * 2, scores=[.9] * 2, entry=[.01] * 2)
+    candidates, _, _ = screen(grasp_table, WristIk(other_j6=10.0))
+    assert len(candidates) == 1
+    best = candidates[0]
+    assert best["grasp_id"] == "t1"
+    assert best["pregrasp_ik"]["joint_solution_degrees"][5] == pytest.approx(10.0)
+    assert np.allclose(np.asarray(best["T_camera_grasp"])[:3, 1], -np.asarray(
+        screen(grasp_table, WristIk(other_j6=170.0))[0][0]["T_camera_grasp"])[:3, 1])
+
+
+def test_the_first_roll_stays_when_its_twin_turns_more_or_fails(tmp_path):
+    grasp_table = table(tmp_path, [top(), _rolled(top())], widths=[.02] * 2, scores=[.9] * 2, entry=[.01] * 2)
+    for ik in (WristIk(other_j6=170.0), WristIk(other_j6=None)):
+        candidates, _, _ = screen(grasp_table, ik)
+        assert [c["grasp_id"] for c in candidates] == ["t0"]

@@ -7,7 +7,10 @@ is the reported "contact" and the start of the prepare pose. Cheap filters (widt
 workspace) run on every passing grasp. The survivors are ordered operator (stage "manual") grasps first, then
 by tilt from vertical in 10 deg bins, then by table score; the first ``check_limit`` get the open-gripper sweep
 against depth (the target's own pixels excluded), the bin walls when a bin is configured, and grasp + prepare IK.
-The first that passes everything is the candidate.
+The first that passes everything is the candidate, unless its roll twin (the same grasp turned 180 deg about the
+approach axis: the parallel jaws hold the same way) also passes with less joint travel from the reference pose
+(2026-12-17: tables list both rolls with equal scores, so the first of the pair always won and a third of the SJD
+picks turned the wrist 130-160 deg on the way down).
 """
 
 import numpy as np
@@ -33,6 +36,19 @@ def _back(distance):
     T = np.eye(4)
     T[2, 3] = -float(distance)
     return T
+
+
+def _twin_index(grasps, index):
+    """The table row holding ``index`` rolled 180 deg about its approach axis (same origin and approach, closing
+    axis reversed), or None."""
+    poses = np.asarray(grasps["T_O_G"], dtype=np.float64)
+    pose = poses[index]
+    same = (np.all(np.abs(poses[:, :3, 3] - pose[:3, 3]) < 1e-6, axis=1)
+            & (np.einsum("nk,k->n", poses[:, :3, 2], pose[:3, 2]) > 1 - 1e-6)
+            & (np.einsum("nk,k->n", poses[:, :3, 1], pose[:3, 1]) < -1 + 1e-6)
+            & np.isclose(np.asarray(grasps["pad_offset_m"], dtype=np.float64), float(grasps["pad_offset_m"][index])))
+    found = np.flatnonzero(same)
+    return int(found[0]) if len(found) else None
 
 
 def _solve(ik_port, T_base_camera, T_camera_tcp, T_flange_tcp, q_ref, minimum, maximum, weights):
@@ -76,15 +92,16 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
     max_width = gripper["max_opening_m"] - 2 * gripper["clearance_m"]
     grasps = table.grasps
 
-    cheap = []
-    for index in table.passing_order():
+    def cheap_item(index, count=True):
+        """The cheap filters for one table row: its frames, or None (counted in stats when ``count``)."""
+        def drop(key):
+            if count:
+                _count(stats, key)
         width = float(grasps["contact_width_m"][index])
         if not np.isfinite(width) or width <= 0 or width > max_width:
-            _count(stats, "WIDTH_EXCEEDS_GRIPPER")
-            continue
+            return drop("WIDTH_EXCEEDS_GRIPPER")
         if width < min_width:                       # pins and thin ribs: tables made before min_width_m was raised
-            _count(stats, "WIDTH_BELOW_MINIMUM")
-            continue
+            return drop("WIDTH_BELOW_MINIMUM")
         offset = float(grasps["pad_offset_m"][index])
         entry_depth = float(grasps["entry_depth_m"][index])
         camera_grasp = camera_object @ rigid(grasps["T_O_G"][index])
@@ -96,12 +113,10 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
         prepare_tcp = prepare_contact @ _back(offset) @ grasp_tcp
         down_angle = angle_to_vertical_down_degrees(base_camera @ prepare_contact)
         if down_angle > selection["maximum_down_angle_deg"]:
-            _count(stats, "DOWN_ANGLE_EXCEEDED")
-            continue
+            return drop("DOWN_ANGLE_EXCEEDED")
         assessment = assess_prepare_pose(T_base_camera, prepare_contact, prepare_tcp, motion_config, envelope)
         if assessment.get("workspace_valid") is not True:
-            _count(stats, "PREPARE_WORKSPACE_INVALID")
-            continue
+            return drop("PREPARE_WORKSPACE_INVALID")
         opening = min(width + 2 * gripper["clearance_m"], gripper["max_opening_m"])
         if support_plane is not None:
             # A few corner heights, no pixels: done here so grasps into the belt never use up check_limit.
@@ -109,13 +124,14 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
                        if name.startswith("finger")]
             clearance = fingertip_clearance(camera_grasp, fingers, support_plane)
             if clearance is not None and clearance < float(collision_config["support_clearance_m"]):
-                _count(stats, "GRASP_PATH_COLLISION:support")
-                continue
-        cheap.append({"index": int(index), "grasp_id": f"t{int(grasps['grasp_id'][index])}", "width": width,
-                      "score": float(grasps["score"][index]), "camera_grasp": camera_grasp, "entry": entry,
-                      "prepare_contact": prepare_contact, "prepare_tcp": prepare_tcp, "down_angle": down_angle,
-                      "offset": offset, "opening": opening,
-                      "back": entry_depth + prepare_distance, "manual": str(grasps["stage"][index]) == "manual"})
+                return drop("GRASP_PATH_COLLISION:support")
+        return {"index": int(index), "grasp_id": f"t{int(grasps['grasp_id'][index])}", "width": width,
+                "score": float(grasps["score"][index]), "camera_grasp": camera_grasp, "entry": entry,
+                "prepare_contact": prepare_contact, "prepare_tcp": prepare_tcp, "down_angle": down_angle,
+                "offset": offset, "opening": opening,
+                "back": entry_depth + prepare_distance, "manual": str(grasps["stage"][index]) == "manual"}
+
+    cheap = [item for item in (cheap_item(index) for index in table.passing_order()) if item is not None]
     stats["passed_cheap"] = len(cheap)
     # passing_order() is manual first, then highest score; a stable sort keeps that order inside each group.
     cheap.sort(key=lambda item: (not item["manual"], int(item["down_angle"] // TILT_BIN_DEG)))
@@ -135,7 +151,8 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
 
     # Everything the measurement depends on besides the grasp itself: the depth-side collision settings.
     sweep_settings = repr(sorted((key, value) for key, value in collision_config.items() if key not in VERDICT_KEYS))
-    for item in cheap[:check_limit]:
+    def check(item):
+        """The expensive checks for one cheap item: its candidate dict, or None (rejection recorded)."""
         boxes = swept_boxes(model, item["opening"], item["offset"], item["back"], gripper.get("wrist_boxes", []))
         key = (item["index"], item["opening"], item["offset"], item["back"], sweep_settings)
         measure = None if sweep_cache is None else sweep_cache.get(key)
@@ -147,10 +164,10 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
         if sweep["status"] == "collision":
             reject(item, "GRASP_PATH_COLLISION", f"GRASP_PATH_COLLISION:{sweep['part']}",
                    grasp_collision=sweep, part=sweep["part"])
-            continue
+            return None
         if sweep["status"] != "clear":
             reject(item, "DEPTH_MISSING_OR_OCCLUDED", grasp_collision=sweep)
-            continue
+            return None
         verdict = None
         if walls is not None:
             verdict = check_bin(base_camera @ item["camera_grasp"], boxes, base_camera @ item["prepare_tcp"],
@@ -158,31 +175,31 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
             if verdict["status"] == "collision":
                 reject(item, "BIN_COLLISION", f"BIN_COLLISION:{verdict['wall']}", wall=verdict["wall"],
                        part=verdict["part"])
-                continue
+                return None
         grasp_target = item["camera_grasp"] @ _back(item["offset"]) @ grasp_tcp
         grasp_ik = _solve(ik_port, T_base_camera, grasp_target, T_flange_tcp, q_ref, minimum, maximum, weights)
         if grasp_ik.get("checked") is not True or type(grasp_ik.get("reachable")) is not bool:
             reason = grasp_ik.get("reason") or "GRASP_IK_UNAVAILABLE"
             reject(item, "GRASP_CHECK_UNAVAILABLE", check_errors=[reason],
                    check_failures=[{"stage": "grasp_ik", "roll_degrees": 0, "reason": reason}])
-            continue
+            return None
         if grasp_ik["reachable"] is not True:
             reject(item, "GRASP_IK_UNREACHABLE")
-            continue
+            return None
         prepare_ik = _solve(ik_port, T_base_camera, item["prepare_tcp"], T_flange_tcp, q_ref, minimum, maximum, weights)
         if prepare_ik.get("checked") is not True or type(prepare_ik.get("reachable")) is not bool:
             reason = prepare_ik.get("reason") or "PREPARE_IK_UNAVAILABLE"
             reject(item, "GRASP_CHECK_UNAVAILABLE", check_errors=[reason],
                    check_failures=[{"stage": "prepare_ik", "roll_degrees": 0, "reason": reason}])
-            continue
+            return None
         if prepare_ik["reachable"] is not True:
             reject(item, "PREPARE_IK_UNREACHABLE")
-            continue
+            return None
         try:
             travel = weighted_joint_travel(prepare_ik["joint_solution_degrees"], q_ref, weights)
         except (KeyError, TypeError, ValueError):
             reject(item, "GRASP_CHECK_UNAVAILABLE", check_errors=["INVALID_IK_JOINT_SOLUTION"], check_failures=[])
-            continue
+            return None
         plan = None
         if motion_planner is not None:
             plan, reason, details = motion_planner.plan(item["prepare_tcp"], grasp_target,
@@ -192,10 +209,10 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
                 if reason == "ARM_PATH_COLLISION":
                     key = f"ARM_PATH_COLLISION:{details.get('own_part')}~{details.get('obstacle')}"
                 reject(item, reason, key, **details)
-                continue
+                return None
             grasp_ik = {**grasp_ik, "joint_solution_degrees": plan["grasp_joint_degrees"]}
         stats["checked"].append(checked_row(item, "candidate", None))
-        candidates.append({
+        return {
             "grasp_id": item["grasp_id"], "status": "candidate", "source": "table", "table_index": item["index"],
             "table_score": item["score"], "contact_region": None,
             "T_camera_contact": item["entry"].tolist(),
@@ -211,7 +228,19 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
             "T_camera_prepare_tcp": item["prepare_tcp"].tolist(),
             "vertical_down_angle_deg": item["down_angle"], "workspace_valid": True, "workspace_reason": None,
             "roll_degrees": 0, "joint_travel_score_deg": travel, "motion_plan": plan,
-        })
+        }
+
+    for item in cheap[:check_limit]:
+        best = check(item)
+        if best is None:
+            continue
+        twin_index = _twin_index(grasps, item["index"])
+        twin = None if twin_index is None else cheap_item(twin_index, count=False)
+        if twin is not None:
+            other = check(twin)
+            if other is not None and other["joint_travel_score_deg"] < best["joint_travel_score_deg"]:
+                best = other
+        candidates.append(best)
         break
     if not candidates:
         rejected.append(_discard("*", "TABLE_FILTERED", grasps_total=stats["grasps_total"],

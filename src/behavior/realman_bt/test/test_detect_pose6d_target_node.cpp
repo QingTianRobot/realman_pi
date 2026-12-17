@@ -97,6 +97,11 @@ struct ServerState {
   std::atomic<int> last_profiles{-1};
   std::atomic<bool> last_plan_nudge{false};
   std::atomic<int> last_previous_size{-1};
+  std::atomic<int> last_plan_start_size{-1};
+  std::atomic<bool> last_holding{false};
+  // mode 9: publish "capture", hold until release_capture, publish "segment", hold until release_result, then ok.
+  std::atomic<bool> release_capture{false};
+  std::atomic<bool> release_result{false};
 };
 
 }  // namespace
@@ -112,6 +117,14 @@ int main(int argc, char** argv) {
     try { realman_bt::parseAvoidPositions(bad); } catch (const std::invalid_argument&) { threw = true; }
     assert(threw);
   }
+  assert(realman_bt::parseJointDegreesList("").empty() && realman_bt::parseJointDegreesList("  ").empty());
+  assert((realman_bt::parseJointDegreesList("-58.58,27.72,102.91,-4.16,49.57,-11.98") ==
+          std::vector<double>{-58.58, 27.72, 102.91, -4.16, 49.57, -11.98}));
+  for (const char* bad : {"1,2,3", "1,2,3,4,5,6,7", "1,2,3,4,5,x", "1,2,3,4,5,nan", "1,2,3,4,5,6,", "1,2,3,4,5,6x"}) {
+    bool threw = false;
+    try { realman_bt::parseJointDegreesList(bad); } catch (const std::invalid_argument&) { threw = true; }
+    assert(threw);
+  }
 
   rclcpp::init(argc, argv);
   auto ros_node = std::make_shared<rclcpp::Node>("detect_pose6d_test");
@@ -123,7 +136,7 @@ int main(int argc, char** argv) {
   for (const auto& [port, value] : std::vector<std::pair<std::string, std::string>>{
            {"arm_id", "x"}, {"timeout_sec", "0"}, {"timeout_sec", "nan"}, {"dry_run", "maybe"},
            {"avoid_positions", "0.1,0.2"}, {"avoid_radius_m", "-0.01"}, {"transient_retries", "-1"},
-           {"goal_response_timeout_sec", "0"}}) {
+           {"goal_response_timeout_sec", "0"}, {"plan_start_joint_degrees", "1,2,3"}, {"holding_object", "maybe"}}) {
     Fixture f;
     auto config = f.config(ros_node.get(), false);
     config.port_values[port] = value;
@@ -179,6 +192,8 @@ int main(int argc, char** argv) {
         state.last_profiles = static_cast<int>(goal->screening_profiles.size());
         state.last_plan_nudge = goal->plan_nudge;
         state.last_previous_size = static_cast<int>(goal->previous_nudge_direction.size());
+        state.last_plan_start_size = static_cast<int>(goal->plan_start_joint_degrees.size());
+        state.last_holding = goal->holding_object;
         ++state.goals;
         return rclcpp_action::GoalResponse::ACCEPT_AND_EXECUTE;
       },
@@ -190,6 +205,20 @@ int main(int argc, char** argv) {
         std::thread([&state, handle]() {
           state.busy = true;
           auto result = std::make_shared<Action::Result>();
+          if (state.mode == 9) {
+            auto feedback = std::make_shared<Action::Feedback>();
+            const auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            feedback->stage = "capture";
+            handle->publish_feedback(feedback);
+            while (!state.release_capture.load() && std::chrono::steady_clock::now() < limit) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            feedback->stage = "segment";
+            handle->publish_feedback(feedback);
+            while (!state.release_result.load() && std::chrono::steady_clock::now() < limit) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+          }
           if (state.mode == 2) {
             // Hold until canceled; apply a generous wall-clock limit so the execute
             // thread always terminates even if is_canceling() is slow.
@@ -291,6 +320,52 @@ int main(int argc, char** argv) {
     assert(f.read("detect_reason") == "ok");
     assert(f.read("object_position") == "0.4,-0.2,-0.15");
     assert(state.last_avoid_count == 0 && state.last_avoid_radius == 0.0);
+  }
+
+  // captured: false while pose6d is still at the capture stage, true once a later stage is reported (before the
+  // result); the plan start and holding flag reach the goal.
+  {
+    Fixture f;
+    state.mode = 9;
+    state.release_capture = false;
+    state.release_result = false;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    auto config = f.config(ros_node.get(), false, "10");
+    config.port_values["plan_start_joint_degrees"] = "1,2,3,4,5,6";
+    config.port_values["holding_object"] = "true";
+    config.port_remap["captured"] = "captured";
+    Node node("captured", config);
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!state.busy.load() && std::chrono::steady_clock::now() < deadline) {
+      assert(node.executeTick() == bt_core::NodeStatus::RUNNING);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(state.busy.load());
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    assert(node.executeTick() == bt_core::NodeStatus::RUNNING);
+    assert(!f.blackboard->get<bool>("captured").value_or(true));
+    assert(state.last_plan_start_size == 6 && state.last_holding);
+    state.release_capture = true;
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!f.blackboard->get<bool>("captured").value_or(false) && std::chrono::steady_clock::now() < deadline) {
+      assert(node.executeTick() == bt_core::NodeStatus::RUNNING);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(f.blackboard->get<bool>("captured").value_or(false));
+    state.release_result = true;
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::SUCCESS);
+    state.mode = 0;
+  }
+
+  // Without the new ports the goal carries an empty start and holding_object=false.
+  {
+    Fixture f;
+    state.mode = 0;
+    assert(waitFree(state.busy, std::chrono::seconds(5)));
+    Node node("defaults", f.config(ros_node.get(), false));
+    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::SUCCESS);
+    assert(state.last_plan_start_size == 0 && !state.last_holding);
+    assert(!f.blackboard->get<bool>("captured").has_value());   // unremapped: never written
   }
 
   // avoid_positions from the blackboard go into the goal; RememberAvoidPosition appends object_position.

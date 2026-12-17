@@ -166,6 +166,8 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 |---|---|---|
 | `stage` | `string` | `capture` / `segment` / `pose` / `screen` / `select` |
 
+叶子在收到第一个非 `capture` 阶段的反馈时将 `captured` 输出端口置 `true`，表示相机快门已按、手臂可以在拍摄完成后移动。
+
 ### Reason 表
 
 | reason | 触发条件 |
@@ -200,6 +202,9 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `avoid_radius_m` | in | `double` | `0` | 跳过半径（m），0 用 pose6d 默认 25 mm |
 | `screening_profiles` | in | `string` | 空 | 逗号分隔的筛选方案名（`pose6d_perception.yaml` 中 `screening_profiles`），按顺序依次尝试；空 = 配置的默认顺序（strict、then relaxed） |
 | `plan_nudge` | in | `bool` | `false` | 仅在默认视点（`no_candidate`）：同时规划一次推拨路径（nudge_* 端口），goal 带上树最近一次实际执行的推拨方向 |
+| `plan_start_joint_degrees` | in | `string` | 空 | `a,b,c,d,e,f`（度）：放进 goal；pose6d 检查从这些关节角出发及返回的路径，并以此为起点计算关节行程评分；空 = 以采集时的关节角为起点 |
+| `holding_object` | in | `bool` | `false` | 夹爪正夹持物体：pose6d 跳过采集时刻指垫附近（`held_object_exclusion_m`）的实例；放进 goal |
+| `captured` | out | `bool` | — | goal 开始时写 `false`，收到 capture 之后的阶段反馈或结果时写 `true`（相机快门已按：手臂可以移动）；**只在重映射时写** |
 | `nudge_executed` | in/out | `bool` | 未接 | 树在推完一次后置 `true`（`NudgePile`）；叶子在下次开始时读取并写回 `false`，只有为 `true` 时才把上次返回的方向记为"上次推拨方向"。未接时每次返回的方向都算执行过 |
 | `object_position` | out | `string` | — | 所选物体原点 `x,y,z`（基座系 m，取自 `t_base_object`） |
 | `transit_pose` | out | `string` | | 过渡位 TCP，同 `prepare_pose` 格式；未检查时为空 |

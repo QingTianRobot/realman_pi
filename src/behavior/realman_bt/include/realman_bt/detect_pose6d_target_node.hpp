@@ -24,6 +24,9 @@ std::string formatJoints(const std::array<double, 6>& joints);
 // Throws std::invalid_argument on anything else (a triple without 3 finite numbers).
 std::vector<double> parseAvoidPositions(const std::string& text);
 
+// "a,b,c,d,e,f" (deg) -> 6 values; empty/blank -> {}; anything else throws std::invalid_argument.
+std::vector<double> parseJointDegreesList(const std::string& text);
+
 // Runs one 6D pose detection through /pose6d_perception/detect_grasp_target and writes the
 // selected gripper grasp target to the blackboard. Nothing moves.
 //
@@ -65,6 +68,7 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
   bt_core::NodeStatus fail(const std::string& reason);
   // Cancel the current goal; resend it with a fresh budget while transient retries are left, else fail.
   bt_core::NodeStatus retryOrFail(const std::string& reason);
+  void markCaptured();
   void writeOutputs(const std::string& prepare_pose, const std::string& prepare_joints,
                     const std::string& grasp_pose, const std::string& grasp_joints,
                     const std::string& grasp_width, const std::string& transit_pose = "",
@@ -87,6 +91,9 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
   // Direction of the plan the last run returned; becomes last_nudge_direction_ at the next start only if the
   // tree reports it executed that plan (nudge_executed).
   std::vector<double> pending_nudge_direction_;
+  // Set by the feedback callback (executor thread) once pose6d reports a stage after "capture"; one per run, so a
+  // transient resend keeps it.
+  std::shared_ptr<std::atomic<bool>> captured_state_{std::make_shared<std::atomic<bool>>(false)};
   bool started_{false};
   bool sent_{false};
   std::shared_future<GoalHandle::SharedPtr> goal_future_;

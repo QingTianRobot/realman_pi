@@ -56,8 +56,8 @@ instead of 3.
 ### 3. Object origin must be inside the workspace box
 
 pose6d drops an instance before grasp screening when its object origin (translation of `t_base_object`, r base)
-is outside `profiles.<profile>.workspace_m`: selection status `no_candidate`, rejection reason
-`OBJECT_OUTSIDE_WORKSPACE`, shown in the bundle and on `/pose6d.html` like the other reasons. Such instances do
+is outside `profiles.<profile>.workspace_m`: selection status `unavailable`, selection reason
+`OBJECT_OUTSIDE_WORKSPACE` (like `AVOIDED`), shown in the bundle and on `/pose6d.html` like the other reasons. Such instances do
 not count toward `candidate_count` and do not count as objects seen: when every instance is outside the box the
 result is `no_object`, so a cleared belt next to a full bin still ends as `belt_empty`, not
 `no_graspable_object`. They are also left out of nudge planning (not pushed, not treated as pile).

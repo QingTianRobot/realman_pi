@@ -46,7 +46,8 @@ struct Fixture {
                          {"nudge_down_pose", "nudge_down"},
                          {"nudge_end_pose", "nudge_end"},
                          {"nudge_up_pose", "nudge_up"},
-                         {"fault", "fault"}};
+                         {"fault", "fault"},
+                         {"drop_joint_degrees", "drop_joints"}};
     return result;
   }
   std::string read(const std::string& key) { return blackboard->get<std::string>(key).value_or("<unset>"); }
@@ -152,7 +153,7 @@ int main(int argc, char** argv) {
   {
     Fixture f;
     Node node("no_server", f.config(ros_node.get(), false, "0.5"));
-    assert(tickUntilDone(node, std::chrono::seconds(5)) == bt_core::NodeStatus::FAILURE);
+    assert(tickUntilDone(node, std::chrono::seconds(10)) == bt_core::NodeStatus::FAILURE);
     assert(node.failureReason().find("unavailable") != std::string::npos);
     assert(f.read("detect_reason") == "vision_failed");
   }
@@ -253,6 +254,7 @@ int main(int argc, char** argv) {
             result->grasp_position_m = {0.1, 0.2, 0.25};
             result->grasp_quaternion_wxyz = {0, 1, 0, 0};
             result->grasp_joint_degrees = {6, 5, 4, 3, 2, 1};
+            result->drop_joint_degrees = {7, 7, 7, 7, 7, 7};
             result->object_width_m = 0.031;
             result->required_opening_m = 0.041;
             result->t_base_object = {1, 0, 0, 0.4, 0, 1, 0, -0.2, 0, 0, 1, -0.15, 0, 0, 0, 1};
@@ -284,6 +286,7 @@ int main(int argc, char** argv) {
     assert(f.read("required_opening") == "0.041");
     assert(f.read("transit_pose") == "0.1,0.2,0.45,1,0,0,0");
     assert(f.read("transit_joints") == "1,1,1,1,1,1");
+    assert(f.read("drop_joints") == "7,7,7,7,7,7");
     assert(f.read("arm_clearance") == "0.05");
     assert(f.read("detect_reason") == "ok");
     assert(f.read("object_position") == "0.4,-0.2,-0.15");

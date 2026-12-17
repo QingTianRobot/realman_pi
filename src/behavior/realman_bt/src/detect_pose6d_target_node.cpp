@@ -1,10 +1,12 @@
 #include "realman_bt/detect_pose6d_target_node.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <sstream>
 #include <optional>
 #include <stdexcept>
+#include <vector>
 
 #include "realman_bt/policy_task_blackboard.hpp"
 
@@ -71,6 +73,15 @@ std::string formatPose(const std::array<double, 3>& position, const std::array<d
 
 std::string formatJoints(const std::array<double, 6>& joints) { return join(joints); }
 
+std::string formatJointList(const std::vector<double>& joints) {
+  std::string text;
+  for (std::size_t i = 0; i < joints.size(); ++i) {
+    std::array<double, 1> one{joints[i]};
+    text += (i ? "," : "") + join(one);
+  }
+  return text;
+}
+
 bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
   return bt_core::makePorts(
       bt_core::InputPort<std::string>("arm_id", "r", "Arm whose wrist camera and gripper tool (tcpgrip) are used: l, m or r"),
@@ -96,6 +107,9 @@ bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
       bt_core::OutputPort<std::string>("object_position", "Selected object's origin x,y,z in base (m)"),
       bt_core::OutputPort<std::string>("transit_pose", "Transit TCP pose above the prepare pose, x,y,z,qw,qx,qy,qz in base (m)"),
       bt_core::OutputPort<std::string>("transit_joint_degrees", "Transit joints a,b,c,d,e,f (deg): MoveJ here first"),
+      bt_core::OutputPort<std::string>("drop_joint_degrees",
+                                       "Drop joints a,b,c,d,e,f (deg): MoveJ here holding the object, then open; "
+                                       "empty when the pose6d profile has no drop pose"),
       bt_core::OutputPort<std::string>("arm_clearance_m", "Smallest gap to the other arms along the checked path (m)"),
       bt_core::OutputPort<std::string>("prepare_pose", "Prepare TCP pose x,y,z,qw,qx,qy,qz in base (m)"),
       bt_core::OutputPort<std::string>("prepare_joint_degrees", "Prepare joints a,b,c,d,e,f (deg), MoveJ format"),
@@ -292,6 +306,7 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
                    result.motion_checked ? formatJoints(result.transit_joint_degrees) : "",
                    result.motion_checked ? join(std::array<double, 1>{result.arm_clearance_m}) : "",
                    join(std::array<double, 1>{result.required_opening_m}));
+      setOutput<std::string>("drop_joint_degrees", formatJointList(result.drop_joint_degrees));
       setOutput<std::string>("object_position",
                              join(std::array<double, 3>{result.t_base_object[3], result.t_base_object[7],
                                                         result.t_base_object[11]}));

@@ -287,7 +287,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 | 步骤 | 节点 | 说明 |
 |---|---|---|
-| 1 | `MoveJ capture_pose` | 采集位 `25.99,28.98,105.06,5.48,38.98,-13.19`，腕部相机俯视带面 |
+| 1 | `MoveJ capture_pose` | 采集位 `40.35,29.55,98.97,-4.26,50.20,-118.80`（2026-12-17 手动放在料堆正上方，相机几乎竖直向下（偏 3.5°），料堆在画面中间、不被夹爪手指挡住；之前的采集位 `25.99,…` 料堆在画面底边、部分在两根手指后面） |
 | 2 | `SubTree FindTarget` | 识别并检查路径，写出过渡位、准备位、抓取位、`required_opening_m` 和物体原点 `object_position`；跳过 `failed_positions` 中各点 25 mm 内的物体；找不到抓取时按[没有可抓取时的自动策略](#没有可抓取时的自动策略)换视点、推拨，最后以 `belt_empty`、`no_graspable_object` 或 `stopped_on_fault` 结束 |
 | 3 | `GripperOpenTo open_to_width` | 只张开到 `required_opening_m`，不全开（见上文「夹爪的弧形行程」） |
 | 4 | `MoveJ transit`、`MoveJ prepare` | 先过渡位再准备位（40 % 速度） |
@@ -324,6 +324,8 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 - **`GripperOpenTo`**：调用 `/<gripper>/percentage`，`percentage = opening_m / 0.0965`，截断到 [0, 1]。开口与百分比并非严格线性，但 0.25（24 mm）实测可用。
 - **`GripperCloseCheck`**：调用 `/<gripper>/close`，应答 0.3 s 后读 `/<gripper>/position`，按窗口判断。接了 `object_width_m` 时窗口由物体宽度和压缩量算出，`min_position`/`max_position` 不再起作用；没接时仍用这两个固定值。`grasp_check` 服务会把提前停住误报为夹住，所以不用它。`max_squeeze_ratio`（默认 0 = 关闭）把压缩量上限再限制到物体宽度的这个比例；`require_torque`（默认 true）在 `/close` 应答以 `close: position` 开头时直接失败，不看读数。2026-12-11 第一次整棵树实跑：两次夹颈停在 7215、7241，按换算指间距约 14.7 mm、几乎没压缩，现场看到是下降时指尖蹭到插头、插头偏了，软指垫再一变形，没有夹正；这种情况仍判为没夹住。
 - **`RememberAvoidPosition`**：把 `position`（`x,y,z`）追加到 `list` 指向的黑板键（`x,y,z;x,y,z`，键不存在视为空表）。`position` 为空（dry run）时不改动。`DetectPose6dTarget` 的 `avoid_positions` 读同一个键，放进 goal 的 `avoid_positions_m`；pose6d 对原点（基座系）落在任一点 `avoid_radius_m` 内的实例不做抓取筛选，原因记为「跳过：……之前抓取失败」。
+
+- **`OBJECT_OUTSIDE_WORKSPACE`**：物体原点在 `workspace_m` 外的实例在抓取筛选前跳过，不参与推拨规划、不计入"看到物体"（`instance_count`）；若全部实例均在工作区外，结果为 `no_object`（`belt_empty` 条件照常成立）。背景：2026-12-17 已放进料箱的插头仍被当作带面插头送入筛选；缩小 `workspace_m` 的 y 上限后，这些实例在筛选前即被排除。
 
 位置窗口只对这款插头标定过；换物体前先手动闭合几次，看夹住时停在哪里，再改 XML 里的 `min_position` / `max_position`。
 
@@ -422,21 +424,24 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 每轮：
   1. 若上轮规划了推拨 (nudge_available=true)：执行 NudgePile
   2. 视点 Fallback（依次尝试，只要一个找到抓取就跳出）：
-     a. 默认视点 25.99,28.98,105.06,5.48,38.98,-13.19（plan_nudge=true）
-     b. 左视点  40.99,28.98,105.06,5.48,38.98,-13.19（J1 +15°，待实测替换）
-     c. 右视点  10.99,28.98,105.06,5.48,38.98,-13.19（J1 −15°，待实测替换）
+     a. 正上方 P  40.35,29.55,98.97,-4.26,50.20,-118.80（plan_nudge=true）
+     b. 之前的采集位 25.99,28.98,105.06,5.48,38.98,-13.19
+     c. 左视点  40.99,28.98,105.06,5.48,38.98,-13.19（J1 +15°，待实测替换）
+     d. 右视点  10.99,28.98,105.06,5.48,38.98,-13.19（J1 −15°，待实测替换）
      每个视点先试 strict，再试 relaxed；任一方案命中即该视点成功
 ```
+
+每轮最多 4 次识别。第 60–113 次实跑中，旧采集位（现为视点 b）共拍了 77 次，找到目标 34 次；正上方 P 覆盖料堆更完整，补足剩余位置的缺口。
 
 每个视点被 `CheckBool key="policy_fault" expected="false"` 守护：一旦发生硬失败（见下文），后续视点和轮次全部跳过。
 
 **3 轮都未找到抓取**（`nothing_to_pick`）：先判定结束原因并置位 `policy_fault`，再回采集位（推拨失败后不回），所以回采集位的 MoveJ 失败也不会让 `RetryUnlessFault` 重新开始搜索：
 
-- **`belt_empty`**（**SUCCESS**）：最后一轮 3 个视点都实际跑了识别且都没见到物体（`seen_default`、`seen_left`、`seen_right` 都为 `false`），没有硬失败，并且已回到采集位。`seen_*` 每轮开始置 `true`，只有真正运行的识别（开始时写 `objects_seen=false`）才能把它清掉；视点 MoveJ 失败的视点算"见到了物体"，不会误报空带。
+- **`belt_empty`**（**SUCCESS**）：最后一轮 4 个视点都实际跑了识别且都没见到物体（`seen_default`、`seen_left`、`seen_right`、`seen_p` 都为 `false`），没有硬失败，并且已回到采集位。`seen_*` 每轮开始置 `true`，只有真正运行的识别（开始时写 `objects_seen=false`）才能把它清掉；视点 MoveJ 失败的视点算"见到了物体"，不会误报空带。
 - **`no_graspable_object`**（FAILURE）：见到了物体但所有轮次都没有可抓候选，已回到采集位。
 - **`stopped_on_fault`**（FAILURE）：搜索中发生了硬失败（识别硬错误，或推拨运动失败——此时臂停在原处，不回采集位）。回采集位的 MoveJ 本身失败时撤销 `belt_empty`，同样以 FAILURE 结束（节点名 `capture_move_failed`），因为臂不在采集位。
 
-**最大检测次数**：3 轮 × 3 视点 = 9 次。每次拾取尝试最多 2 次推拨（第 2、3 轮各一次），`nudge_available` 在每次尝试开始时重置。
+**最大检测次数**：3 轮 × 4 视点 = 12 次。每次拾取尝试最多 2 次推拨（第 2、3 轮各一次），`nudge_available` 在每次尝试开始时重置。
 
 ### 停止条件（policy_fault）
 
@@ -459,7 +464,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 `drop_joint_degrees`：可选，六个关节角（度），须在 `ik.joint_limits_degrees` 内；放料位。配置后识别结果里带回这个值（`ok` result `drop_joint_degrees`），行为树叶子用它执行放料动作；同时把「过渡位 → 放料位 → 采集位」的返回路径也纳入臂间距检查。
 
-`workspace_m` 是该臂的工作区 AABB，`[[xmin,ymin,zmin],[xmax,ymax,zmax]]`，在该 profile 的 `base_frame` 下，单位 m，必填。准备位 TCP 和张开的夹爪本体（半径 = `max_opening_m / 2 + finger_thickness_m`，再加 `collision_margin_m`）都必须在盒内，否则该抓取位以 `PREPARE_WORKSPACE_INVALID` 淘汰。左右臂的传送带在各自基座系的两侧（右臂在 −y，左臂在 +y），所以每臂一个盒子：右臂向 −y 放宽到 −0.33，左臂向 +y 放宽到 +0.35，两臂 z 下界都是 −0.21（插头中心约在 z −0.18 至 −0.19）。这些值由 2026-12-08 SJD 实测识别结果推出，尚未用 TCP 实际点测传送带四角，现场改动前应先点测。旧的全局 `grasp_target.workspace_m` 已删除；配置（包括 `pose6d_perception.local.yaml`）里仍有它时节点拒绝启动，以免它被静默忽略。
+`workspace_m` 是该臂的工作区 AABB，`[[xmin,ymin,zmin],[xmax,ymax,zmax]]`，在该 profile 的 `base_frame` 下，单位 m，必填。准备位 TCP 和张开的夹爪本体（半径 = `max_opening_m / 2 + finger_thickness_m`，再加 `collision_margin_m`）都必须在盒内，否则该抓取位以 `PREPARE_WORKSPACE_INVALID` 淘汰。左右臂的传送带在各自基座系的两侧（右臂在 −y，左臂在 +y），所以每臂一个盒子：右臂向 −y 放宽到 −0.33，左臂向 +y 放宽到 +0.35，两臂 z 下界都是 −0.21（插头中心约在 z −0.18 至 −0.19）。这些值由 2026-12-08 SJD 实测识别结果推出，尚未用 TCP 实际点测传送带四角，现场改动前应先点测。right_wrist y 上限 2026-12-17 由 0.213348 收紧至 0.08（导轨中线）；深度剖面：带面 y < 0.07、导轨 0.07–0.09、料箱从 0.09 起，箱底 z 约 −0.22 至 −0.24。旧的全局 `grasp_target.workspace_m` 已删除；配置（包括 `pose6d_perception.local.yaml`）里仍有它时节点拒绝启动，以免它被静默忽略。
 
 ### 运动路径检查 (motion_plan)
 

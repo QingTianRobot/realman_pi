@@ -495,7 +495,10 @@ def plan_nudge(obs, rows, settings, planner, avoid_positions_m, avoid_radius_m, 
     plane_info = _fit_belt_plane(obs, minimum_depth)
     if plane_info is None:
         return None
-    clouds = instance_clouds_base(obs)
+    outside = {str(row.get("instance_id")) for row in rows
+               if row.get("selection_reason") == "OBJECT_OUTSIDE_WORKSPACE"}
+    # Plugs outside the workspace box (the drop bin) are neither pushed nor part of the pile.
+    clouds = {iid: cloud for iid, cloud in instance_clouds_base(obs).items() if str(iid) not in outside}
     points = {iid: np.median(cloud, axis=0) for iid, cloud in clouds.items()}
     half_along, half_across = closed_jaw_half_extents(settings.gripper)
     margin = config["start_margin_m"]

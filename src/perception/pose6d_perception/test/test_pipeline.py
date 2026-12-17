@@ -140,7 +140,7 @@ def test_unreliable_pose_is_no_candidate():
 
 def test_prepare_pose_is_checked_against_the_profile_workspace():
     cramped = settings()
-    cramped.profile["workspace_m"] = [[-.01, -.01, -.01], [.01, .01, .01]]
+    cramped.profile["workspace_m"] = [[-.01, -.01, .49], [.01, .01, .51]]
     trace = {}
     outcome = detect(frame(), "plug", cramped, FakeVision(), ik(), trace=trace)
     assert outcome.reason == "no_candidate" and "workspace" in outcome.message
@@ -680,3 +680,27 @@ def test_an_ok_result_carries_the_profiles_drop_pose():
 def test_without_a_drop_pose_the_result_field_is_empty():
     outcome = detect(frame(), "plug", settings(), FakeVision(), ik())
     assert outcome.reason == "ok" and outcome.drop_joint_degrees == []
+
+
+# 2026-12-17 SJD r: plugs already in the drop bin were screened like belt plugs. FakeVision's object origin is at
+# base (0, 0, 0.5).
+def test_outside_workspace_is_none_inside_and_inclusive_on_the_bounds():
+    from pose6d_perception.pipeline import outside_workspace
+    pose = np.eye(4)
+    pose[:3, 3] = [0.0, 0.08, 0.5]
+    assert outside_workspace(pose, [[-1, -1, -1], [1, 0.08, 1]]) is None
+    pose[1, 3] = 0.081
+    assert outside_workspace(pose, [[-1, -1, -1], [1, 0.08, 1]]) == "x=0.000, y=0.081, z=0.500"
+
+
+def test_an_object_outside_the_workspace_is_skipped_and_is_no_object():
+    boxed = settings()
+    boxed.profile["workspace_m"] = [[-1, -1, -1], [1, 1, 0.4]]     # origin z 0.5 is above the box
+    trace = {}
+    outcome = detect(frame(), "plug", boxed, FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "no_object" and outcome.instance_count == 0
+    [row] = trace["rows"]
+    assert row["selection_status"] == "unavailable"
+    assert row["selection_reason"] == "OBJECT_OUTSIDE_WORKSPACE"
+    assert row["grasp_block_reason"] == "物体原点在工作区外（x=0.000, y=0.000, z=0.500）"
+    assert "工作区外" in outcome.message

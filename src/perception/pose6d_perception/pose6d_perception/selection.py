@@ -56,6 +56,8 @@ def batch_rejection_summary(results):
                 reason = f"抓取表不可用（{item.get('grasp_block_reason') or '原因未知'}）"
             elif reason_code == "AVOIDED":
                 reason = f"跳过：{item.get('grasp_block_reason') or '在避开位置附近'}"
+            elif reason_code == "OBJECT_OUTSIDE_WORKSPACE":
+                reason = f"跳过：{item.get('grasp_block_reason') or '物体在工作区外'}"
             elif reason_code == "GRASP_TABLE_FAILED":
                 reason = (f"抓取表不可用或筛选出错（{item.get('grasp_block_reason') or '原因未知'}），"
                           "已配置料箱，不回退到接触圆盘")

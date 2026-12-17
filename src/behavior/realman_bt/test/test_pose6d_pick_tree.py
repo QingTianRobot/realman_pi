@@ -33,7 +33,7 @@ def test_all_detect_leaves_require_a_drop_pose():
         [d.attrib["name"] for d in detects if d.attrib.get("require_drop_pose") != "true"])
 
 
-def test_detect_left_and_right_have_no_nudge_ports():
+def test_only_detect_default_has_nudge_ports():
     """detect_left and detect_right must not remap any nudge_* port: unremapped setOutput calls
     would otherwise resolve to the shared blackboard keys and silently erase detect_default's plan."""
     detects = _detects(_trees()["FindTarget"])

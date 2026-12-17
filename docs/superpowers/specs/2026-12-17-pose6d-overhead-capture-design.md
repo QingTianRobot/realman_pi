@@ -62,6 +62,14 @@ not count toward `candidate_count` and do not count as objects seen: when every 
 result is `no_object`, so a cleared belt next to a full bin still ends as `belt_empty`, not
 `no_graspable_object`. They are also left out of nudge planning (not pushed, not treated as pile).
 
+Review follow-up (2026-12-17): (1) instances without a reliable pose (pose failed or `within_group` below the
+threshold) have no trustworthy origin, so they are judged by the per-axis median of their base-frame depth cloud
+instead (`grasp_block_reason` "物体点云中位点在工作区外（…）", pose fields kept; no usable cloud -> not judged).
+The recorded data had 28 such bin plugs and 6 detections where they would have blocked `belt_empty`. The clouds
+are built only when such a row exists. (2) Outside instances are left out of `instance_count` in every outcome
+after screening (`ok`, `no_candidate`, `ik_unavailable`), not only in the all-outside `no_object` case
+(`instance_count` 0 there); `vision_failed` and `tool_mismatch` happen before screening and keep the usable count.
+
 ### 4. `right_wrist.workspace_m` y upper bound 0.213348 -> 0.08
 
 The rail centre. With change 3 this keeps bin plugs (y >= 0.12, origin below z -0.21 as well) out. It also

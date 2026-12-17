@@ -325,7 +325,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 - **`GripperCloseCheck`**：调用 `/<gripper>/close`，应答 0.3 s 后读 `/<gripper>/position`，按窗口判断。接了 `object_width_m` 时窗口由物体宽度和压缩量算出，`min_position`/`max_position` 不再起作用；没接时仍用这两个固定值。`grasp_check` 服务会把提前停住误报为夹住，所以不用它。`max_squeeze_ratio`（默认 0 = 关闭）把压缩量上限再限制到物体宽度的这个比例；`require_torque`（默认 true）在 `/close` 应答以 `close: position` 开头时直接失败，不看读数。2026-12-11 第一次整棵树实跑：两次夹颈停在 7215、7241，按换算指间距约 14.7 mm、几乎没压缩，现场看到是下降时指尖蹭到插头、插头偏了，软指垫再一变形，没有夹正；这种情况仍判为没夹住。
 - **`RememberAvoidPosition`**：把 `position`（`x,y,z`）追加到 `list` 指向的黑板键（`x,y,z;x,y,z`，键不存在视为空表）。`position` 为空（dry run）时不改动。`DetectPose6dTarget` 的 `avoid_positions` 读同一个键，放进 goal 的 `avoid_positions_m`；pose6d 对原点（基座系）落在任一点 `avoid_radius_m` 内的实例不做抓取筛选，原因记为「跳过：……之前抓取失败」。
 
-- **`OBJECT_OUTSIDE_WORKSPACE`**：物体原点在 `workspace_m` 外的实例在抓取筛选前跳过，不参与推拨规划、不计入"看到物体"（`instance_count`）；若全部实例均在工作区外，结果为 `no_object`（`belt_empty` 条件照常成立）（`selection_status` 为 `unavailable`，与 `AVOIDED` 相同）。背景：2026-12-17 已放进料箱的插头仍被当作带面插头送入筛选。料箱里的插头原点 z 约 −0.22 至 −0.24，低于 `workspace_m` 的 z 下界 −0.21，本来就在框外，以前只是没有按物体原点检查；现在由这项检查在筛选前排除。right_wrist 的 y 上限收紧到 0.08 是额外余量。
+- **`OBJECT_OUTSIDE_WORKSPACE`**：物体原点在 `workspace_m` 外的实例在抓取筛选前跳过，不参与推拨规划；没有可靠位姿的实例（位姿失败或 `within_group` 低于阈值）没有可信的原点，改用该实例深度点云（基座系）的逐轴中位点判断，原因文字为「物体点云中位点在工作区外（x=…）」，位姿相关字段保留；没有可用点云的实例不判断。工作区外的实例在所有结果（`ok`、`no_candidate`、`ik_unavailable`）里都不计入"看到物体"（`instance_count`）；若全部实例均在工作区外，结果为 `no_object`、`instance_count` 为 0（`belt_empty` 条件照常成立）（`selection_status` 为 `unavailable`，与 `AVOIDED` 相同）。背景：2026-12-17 已放进料箱的插头仍被当作带面插头送入筛选。料箱里的插头原点 z 约 −0.22 至 −0.24，低于 `workspace_m` 的 z 下界 −0.21，本来就在框外，以前只是没有按物体原点检查；现在由这项检查在筛选前排除。right_wrist 的 y 上限收紧到 0.08 是额外余量。
 
 位置窗口只对这款插头标定过；换物体前先手动闭合几次，看夹住时停在哪里，再改 XML 里的 `min_position` / `max_position`。
 
@@ -431,13 +431,13 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
      每个视点先试 strict，再试 relaxed；任一方案命中即该视点成功
 ```
 
-每轮最多 4 次识别。第 60–113 次实跑中，旧采集位（现为视点 b）共拍了 77 次，找到目标 34 次；正上方 P 覆盖料堆更完整，补足剩余位置的缺口。
+每轮最多 4 次识别。第 60–113 次实跑中，旧采集位（现为视点 b）共拍了 77 次，找到目标 34 次；正上方 P 预期覆盖料堆更完整、补足剩余位置的缺口——这只是一次测试识别的结果，有待实跑确认（对比旧采集位的 34/77）。
 
 每个视点被 `CheckBool key="policy_fault" expected="false"` 守护：一旦发生硬失败（见下文），后续视点和轮次全部跳过。
 
 **3 轮都未找到抓取**（`nothing_to_pick`）：先判定结束原因并置位 `policy_fault`，再回采集位（推拨失败后不回），所以回采集位的 MoveJ 失败也不会让 `RetryUnlessFault` 重新开始搜索：
 
-- **`belt_empty`**（**SUCCESS**）：最后一轮 4 个视点都实际跑了识别且都没见到物体（`seen_default`、`seen_left`、`seen_right`、`seen_p` 都为 `false`），没有硬失败，并且已回到采集位。`seen_*` 每轮开始置 `true`，只有真正运行的识别（开始时写 `objects_seen=false`）才能把它清掉；视点 MoveJ 失败的视点算"见到了物体"，不会误报空带。
+- **`belt_empty`**（**SUCCESS**）：最后一轮 4 个视点都实际跑了识别且都没见到物体（`seen_default`、`seen_previous`、`seen_left`、`seen_right` 都为 `false`），没有硬失败，并且已回到采集位。`seen_*` 每轮开始置 `true`，只有真正运行的识别（开始时写 `objects_seen=false`）才能把它清掉；视点 MoveJ 失败的视点算"见到了物体"，不会误报空带。
 - **`no_graspable_object`**（FAILURE）：见到了物体但所有轮次都没有可抓候选，已回到采集位。
 - **`stopped_on_fault`**（FAILURE）：搜索中发生了硬失败（识别硬错误，或推拨运动失败——此时臂停在原处，不回采集位）。回采集位的 MoveJ 本身失败时撤销 `belt_empty`，同样以 FAILURE 结束（节点名 `capture_move_failed`），因为臂不在采集位。
 

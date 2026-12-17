@@ -156,6 +156,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `transit_quaternion_wxyz` | `float64[4]` | 过渡位 TCP 姿态（同准备位） |
 | `transit_joint_degrees` | `float64[6]` | 过渡位关节角（`/solve_ik`，种子为准备位解） |
 | `arm_clearance_m` | `float64` | 整条路径上本臂与其他机械臂之间的最小间隙（胶囊体表面距离，m） |
+| `drop_joint_degrees` | `float64[]` | 配置了 profiles.&lt;profile&gt;.drop_joint_degrees 时在 ok 结果里带回放料位关节角（度），否则为空；过渡位 → 放料位 → 采集位已做间隙检查 |
 
 ### Feedback 字段
 
@@ -218,6 +219,8 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `nudge_down_pose` | out | `string` | | 推拨起点 TCP，`x,y,z,qw,qx,qy,qz`（m，基座系），MoveL 格式 |
 | `nudge_end_pose` | out | `string` | | 推拨终点 TCP，同格式 |
 | `nudge_up_pose` | out | `string` | | 推拨终点上方 TCP，同格式 |
+| `drop_joint_degrees` | out | `string` | | MoveJ 格式；没有放料位时为空 |
+| `require_drop_pose` | in | `bool` | `false` | true 时 ok 结果没有放料位就失败，reason=no_drop_pose，不动手臂；pose6d_pick.xml 设为 true |
 
 **`fault`・`objects_seen`・nudge 输出的语义：**
 `fault` 只在需要人工介入的硬错误（服务不可用、超时、视觉/标定/工具/IK 错误，以及端口配置错误）时写 `true`；叶子**从不把它写回 `false`**，所以它一旦在黑板上置位就持续存在，让 `RetryUnlessFault` 能在任意后续检测后立刻放弃重试。`no_object` / `no_candidate` 是正常的"扫了一圈没找到"，不设此位。
@@ -280,7 +283,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 ## 行为树抓取 pose6d_pick.xml
 
-`config/behavior-trees/pose6d_pick.xml` 把 2026-12-10 在 SJD 上手动执行的流程写成一棵树，只用 `r` 臂（采集位关节角和夹爪位置窗口都是在 `r` 上测的）。它抓起一个物体、确认夹住，带回采集位，再到示教的放料位张开夹爪放下（2026-12-17 之前是放回原处）。
+`config/behavior-trees/pose6d_pick.xml` 把 2026-12-10 在 SJD 上手动执行的流程写成一棵树，只用 `r` 臂（采集位关节角和夹爪位置窗口都是在 `r` 上测的）。它抓起一个物体、确认夹住，夹住后经过渡位直接到放料位（关节角来自 pose6d 配置 profiles.right_wrist.drop_joint_degrees），松开后回采集位。
 
 | 步骤 | 节点 | 说明 |
 |---|---|---|
@@ -452,7 +455,9 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 **`served_profiles`**：一个 `pose6d_perception` 节点同时服务的 profile（当前 `[right_wrist, left_wrist]`，即右臂和左臂）。goal 按 `arm_id` 选用对应 profile 的相机、关节话题、`/<arm>/coordinates/state` 工具检查和 `/<arm>/solve_ik`；识别仍一次只跑一个（两臂共用 YOLO / SAM2 / WAPR 服务），另一臂的 goal 在此期间会被拒绝。必须包含 `default_profile`，每只臂最多一个 profile；省略时只服务 `default_profile`。每个 profile 的手眼标定独立检查，某只臂未标定只影响该臂的 goal（`calibration_unavailable`）。
 
-**`profiles`**：腕部相机 profile。每个 profile 包含 RGB/深度话题名称、坐标系名称、关节话题、`flange_frame`（法兰坐标系）、`calibration`（`camera_extrinsics.yaml` 中的 calibration key）和 `workspace_m`。
+**`profiles`**：腕部相机 profile。每个 profile 包含 RGB/深度话题名称、坐标系名称、关节话题、`flange_frame`（法兰坐标系）、`calibration`（`camera_extrinsics.yaml` 中的 calibration key）、`workspace_m` 和可选的 `drop_joint_degrees`。
+
+`drop_joint_degrees`：可选，六个关节角（度），须在 `ik.joint_limits_degrees` 内；放料位。配置后识别结果里带回这个值（`ok` result `drop_joint_degrees`），行为树叶子用它执行放料动作；同时把「过渡位 → 放料位 → 采集位」的返回路径也纳入臂间距检查。
 
 `workspace_m` 是该臂的工作区 AABB，`[[xmin,ymin,zmin],[xmax,ymax,zmax]]`，在该 profile 的 `base_frame` 下，单位 m，必填。准备位 TCP 和张开的夹爪本体（半径 = `max_opening_m / 2 + finger_thickness_m`，再加 `collision_margin_m`）都必须在盒内，否则该抓取位以 `PREPARE_WORKSPACE_INVALID` 淘汰。左右臂的传送带在各自基座系的两侧（右臂在 −y，左臂在 +y），所以每臂一个盒子：右臂向 −y 放宽到 −0.33，左臂向 +y 放宽到 +0.35，两臂 z 下界都是 −0.21（插头中心约在 z −0.18 至 −0.19）。这些值由 2026-12-08 SJD 实测识别结果推出，尚未用 TCP 实际点测传送带四角，现场改动前应先点测。旧的全局 `grasp_target.workspace_m` 已删除；配置（包括 `pose6d_perception.local.yaml`）里仍有它时节点拒绝启动，以免它被静默忽略。
 

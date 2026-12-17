@@ -77,6 +77,7 @@ class DetectPose6dTargetNode final : public bt_core::ActionNode {
   Client::SharedPtr client_;
   Action::Goal goal_;
   bool require_motion_check_{true};
+  bool require_drop_pose_{false};
   double timeout_sec_{0.0};  // timeout_sec port value of the current run
   int retries_left_{0};                  // transient resends left in the current run
   double goal_response_timeout_sec_{5.0};

@@ -43,6 +43,8 @@ float64[3] transit_position_m        # prepare TCP raised transit_lift_m along b
 float64[4] transit_quaternion_wxyz
 float64[6] transit_joint_degrees     # /solve_ik seeded from the prepare solution
 float64 arm_clearance_m              # smallest body-capsule gap to the other arms along the whole path
+float64[] drop_joint_degrees         # profiles.<profile>.drop_joint_degrees on "ok" (empty: none configured): carry a
+                                     # held object here (MoveJ from transit) and open; transit -> drop -> capture checked
 string screening_profile             # profile that produced the candidate (or the last one tried)
 # Nudge plan, filled only for no_candidate when plan_nudge was set and a checked push exists. Execution:
 # close the gripper, MoveJ capture pose -> nudge_transit_joint_degrees -> nudge_above_joint_degrees, MoveL down,

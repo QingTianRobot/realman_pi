@@ -122,12 +122,12 @@ class DetectStub final : public bt_core::ActionNode {
   using bt_core::ActionNode::ActionNode;
   static bt_core::PortsList providedPorts() {
     return stringPorts({"arm_id", "dry_run", "timeout_sec", "transient_retries", "goal_response_timeout_sec",
-                        "screening_profiles", "plan_nudge", "objects_seen",
+                        "screening_profiles", "plan_nudge", "require_drop_pose", "objects_seen",
                         "fault", "nudge_available", "nudge_executed", "nudge_transit_joint_degrees",
                         "nudge_above_joint_degrees",
                         "nudge_down_pose", "nudge_end_pose", "nudge_up_pose", "avoid_positions",
                         "object_position", "transit_joint_degrees", "prepare_joint_degrees", "prepare_pose",
-                        "grasp_pose", "required_opening_m", "grasp_width_m"});
+                        "grasp_pose", "required_opening_m", "grasp_width_m", "drop_joint_degrees"});
   }
   NodeStatus tick() override {
     const bool plans = getInput<std::string>("plan_nudge").value_or("false") == "true";
@@ -307,11 +307,12 @@ void testBackOffWaitsForTheDriverToComeBack() {
   assert(w.delays == 4);
   assert(count(w.motions, "skip_next_time") == 1);
   assert(count(w.motions, "descend") == 2);   // the second attempt picked
-  // Only the attempt that holds the object drops it at the taught pose, after the return to the capture pose.
+  // Only the attempt that holds the object drops it, straight from transit_back; the backed-off one went back to
+  // the capture pose instead.
   assert(count(w.motions, "drop_pose") == 1);
-  const std::vector<std::string> tail(w.motions.end() - 5, w.motions.end());
-  assert((tail == std::vector<std::string>{"transit_back", "capture_back", "drop_pose", "drop_release",
-                                           "capture_after_drop"}));
+  assert(count(w.motions, "capture_back") == 1);
+  const std::vector<std::string> tail(w.motions.end() - 4, w.motions.end());
+  assert((tail == std::vector<std::string>{"transit_back", "drop_pose", "drop_release", "capture_after_drop"}));
 }
 
 // A back-off that never gets up is a fault: the run stops where the arm is, with no viewpoint, return or
@@ -329,10 +330,10 @@ void testBackOffThatNeverGetsUpStopsTheRun() {
   assert(r.failed_ends == std::vector<std::string>{"stopped_on_motion_fault"});
 }
 
-// Any other motion failure after the target was found (the return moves, the drop at the taught pose) stops the
+// Any other motion failure after the target was found (the return moves, the drop pose from the detection) stops the
 // run the same way.
 void testFailedPickMotionStopsTheRun() {
-  for (const char* motion : {"open_to_width", "transit", "prepare", "transit_back", "capture_back", "drop_pose",
+  for (const char* motion : {"open_to_width", "transit", "prepare", "transit_back", "drop_pose",
                              "drop_release", "capture_after_drop"}) {
     World w;
     w.failing_motions = {motion};
@@ -344,6 +345,19 @@ void testFailedPickMotionStopsTheRun() {
     assert(w.detections.size() == 1);
     assert(r.failed_ends == std::vector<std::string>{"stopped_on_motion_fault"});
   }
+}
+
+// A backed-off attempt that cannot get back to the capture pose stops the run too.
+void testFailedCaptureBackAfterABackOffStopsTheRun() {
+  World w;
+  w.failing_motions = {"descend", "capture_back"};
+  w.detect = [](const std::string&, int) { return DetectResult{true, false, false, true}; };
+  const Run r = run(w);
+  assert(r.status == NodeStatus::FAILURE);
+  assert(r.policy_fault);
+  assert(w.motions.back() == "capture_back");
+  assert(count(w.motions, "drop_pose") == 0);
+  assert(r.failed_ends == std::vector<std::string>{"stopped_on_motion_fault"});
 }
 
 }  // namespace
@@ -359,6 +373,7 @@ int main() {
   testBackOffWaitsForTheDriverToComeBack();
   testBackOffThatNeverGetsUpStopsTheRun();
   testFailedPickMotionStopsTheRun();
-  std::cout << "test_pose6d_pick_end: 10 scenarios passed\n";
+  testFailedCaptureBackAfterABackOffStopsTheRun();
+  std::cout << "test_pose6d_pick_end: 11 scenarios passed\n";
   return 0;
 }

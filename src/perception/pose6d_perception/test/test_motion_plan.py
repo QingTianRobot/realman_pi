@@ -167,3 +167,53 @@ def test_the_wrist_margin_defaults_to_ten_degrees_and_must_be_non_negative():
     assert validate_motion_plan_config({**raw, "layout_file": "ros/three_robots.yaml"})["wrist_singularity_margin_deg"] == 10.0
     with pytest.raises(ValueError, match="wrist_singularity_margin_deg"):
         validate_motion_plan_config({**raw, "wrist_singularity_margin_deg": -1})
+
+
+import pose6d_perception.motion_plan as motion_plan_module
+
+DROP = [-58.58, 27.72, 102.91, -4.16, 49.57, -11.98]
+
+
+def _recording_clearance(monkeypatch, gaps):
+    """path_clearance stub: answers gaps[i] for the i-th call and records each checked path."""
+    calls = []
+
+    def fake(scene, path, config):
+        calls.append([list(map(float, q)) for q in path])
+        gap = gaps[len(calls) - 1]
+        return {"clearance_m": gap, "own_part": "wrist", "obstacle": "fence:rail", "segment": 1,
+                "joint_degrees": list(path[-1]), "checked_poses": 10}
+    monkeypatch.setattr(motion_plan_module, "path_clearance", fake)
+    return calls
+
+
+def drop_planner(ik, drop):
+    cfg = config()
+    scene = ArmScene.from_layout(LAYOUT, "l", {"r": {"joint_degrees": R_PARKED, "age_sec": .1}}, cfg)
+    return MotionPlanner(cfg, scene, ik, np.eye(4), from_pose([0, 0, .212], [1, 0, 0, 0]), START, LIMITS,
+                         drop_joint_degrees=drop)
+
+
+def test_with_a_drop_pose_the_return_path_is_checked_too(monkeypatch):
+    calls = _recording_clearance(monkeypatch, [0.10, 0.08])
+    prepare, grasp = poses()
+    plan, reason, _ = drop_planner(ChainIk(), DROP).plan(prepare, grasp, CHAIN[0])
+    assert reason is None and plan["return_checked"] is True
+    assert len(calls) == 2
+    assert np.allclose(calls[1], [TRANSIT, DROP, START])
+    assert plan["arm_clearance_m"] == 0.08 and plan["checked_poses"] == 20
+
+
+def test_a_blocked_return_path_rejects_the_grasp(monkeypatch):
+    _recording_clearance(monkeypatch, [0.10, 0.001])
+    prepare, grasp = poses()
+    plan, reason, details = drop_planner(ChainIk(), DROP).plan(prepare, grasp, CHAIN[0])
+    assert plan is None and reason == "ARM_PATH_COLLISION"
+    assert details["return_path"] is True and details["obstacle"] == "fence:rail"
+
+
+def test_without_a_drop_pose_only_the_approach_is_checked(monkeypatch):
+    calls = _recording_clearance(monkeypatch, [0.10])
+    prepare, grasp = poses()
+    plan, reason, _ = drop_planner(ChainIk(), None).plan(prepare, grasp, CHAIN[0])
+    assert reason is None and plan["return_checked"] is False and len(calls) == 1

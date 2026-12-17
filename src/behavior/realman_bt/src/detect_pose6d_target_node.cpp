@@ -1,10 +1,12 @@
 #include "realman_bt/detect_pose6d_target_node.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <sstream>
 #include <optional>
 #include <stdexcept>
+#include <vector>
 
 #include "realman_bt/policy_task_blackboard.hpp"
 
@@ -71,6 +73,15 @@ std::string formatPose(const std::array<double, 3>& position, const std::array<d
 
 std::string formatJoints(const std::array<double, 6>& joints) { return join(joints); }
 
+std::string formatJointList(const std::vector<double>& joints) {
+  std::string text;
+  for (std::size_t i = 0; i < joints.size(); ++i) {
+    std::array<double, 1> one{joints[i]};
+    text += (i ? "," : "") + join(one);
+  }
+  return text;
+}
+
 bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
   return bt_core::makePorts(
       bt_core::InputPort<std::string>("arm_id", "r", "Arm whose wrist camera and gripper tool (tcpgrip) are used: l, m or r"),
@@ -84,6 +95,8 @@ bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
                                  "A sent goal not accepted or rejected within this long counts as lost (transient)"),
       bt_core::InputPort<bool>("require_motion_check", "true",
                                "Fail (motion_unchecked) unless pose6d checked transit, approach and arm clearance"),
+      bt_core::InputPort<bool>("require_drop_pose", "false",
+                               "Fail (no_drop_pose) on an ok result with empty drop_joint_degrees; does not move the arm"),
       bt_core::InputPort<std::string>("avoid_positions", "",
                                       "x,y,z;x,y,z in base (m): skip objects whose origin is near one (failed grasps)"),
       bt_core::InputPort<double>("avoid_radius_m", "0", "Skip radius around each avoid position (m); 0 = pose6d default 0.025"),
@@ -96,6 +109,9 @@ bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
       bt_core::OutputPort<std::string>("object_position", "Selected object's origin x,y,z in base (m)"),
       bt_core::OutputPort<std::string>("transit_pose", "Transit TCP pose above the prepare pose, x,y,z,qw,qx,qy,qz in base (m)"),
       bt_core::OutputPort<std::string>("transit_joint_degrees", "Transit joints a,b,c,d,e,f (deg): MoveJ here first"),
+      bt_core::OutputPort<std::string>("drop_joint_degrees",
+                                       "Drop joints a,b,c,d,e,f (deg): MoveJ here holding the object, then open; "
+                                       "empty when the pose6d profile has no drop pose"),
       bt_core::OutputPort<std::string>("arm_clearance_m", "Smallest gap to the other arms along the checked path (m)"),
       bt_core::OutputPort<std::string>("prepare_pose", "Prepare TCP pose x,y,z,qw,qx,qy,qz in base (m)"),
       bt_core::OutputPort<std::string>("prepare_joint_degrees", "Prepare joints a,b,c,d,e,f (deg), MoveJ format"),
@@ -147,6 +163,7 @@ bt_core::NodeStatus DetectPose6dTargetNode::start() {
   // leaves stale values from a previous run. fault is never cleared (true-only flag).
   writeOutputs("", "", "", "", "");
   setOutput<std::string>("object_position", "");
+  setOutput<std::string>("drop_joint_degrees", "");
   setOutput<std::string>("reason", "");
   setOutput<std::string>("screening_profile", "");
   setOutput<bool>("objects_seen", false);
@@ -189,6 +206,11 @@ bt_core::NodeStatus DetectPose6dTargetNode::start() {
     return fail("require_motion_check must be true or false");
   }
   require_motion_check_ = getInput<bool>("require_motion_check").value_or(true);
+  const auto drop_literal = config().port_values.find("require_drop_pose");
+  if (drop_literal != config().port_values.end() && !isBoolLiteral(drop_literal->second)) {
+    return fail("require_drop_pose must be true or false");
+  }
+  require_drop_pose_ = getInput<bool>("require_drop_pose").value_or(false);
   const auto arm = getInput<std::string>("arm_id").value_or("r");
   if (arm != "l" && arm != "m" && arm != "r") return fail("arm_id must be l, m or r");
   const auto timeout = getInput<double>("timeout_sec");
@@ -283,6 +305,10 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
         return fail("motion_unchecked: pose6d returned " + result.instance_id + " / " + result.grasp_id +
                     " without the transit/arm-clearance check (motion_plan disabled?)");
       }
+      if (require_drop_pose_ && result.drop_joint_degrees.empty()) {
+        setOutput<std::string>("reason", "no_drop_pose");
+        return fail("no_drop_pose: pose6d profile has no drop_joint_degrees; set profiles.<profile>.drop_joint_degrees");
+      }
       setOutput<std::string>("reason", result.reason);
       writeOutputs(formatPose(result.prepare_position_m, result.prepare_quaternion_wxyz),
                    formatJoints(result.prepare_joint_degrees),
@@ -292,6 +318,7 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
                    result.motion_checked ? formatJoints(result.transit_joint_degrees) : "",
                    result.motion_checked ? join(std::array<double, 1>{result.arm_clearance_m}) : "",
                    join(std::array<double, 1>{result.required_opening_m}));
+      setOutput<std::string>("drop_joint_degrees", formatJointList(result.drop_joint_degrees));
       setOutput<std::string>("object_position",
                              join(std::array<double, 3>{result.t_base_object[3], result.t_base_object[7],
                                                         result.t_base_object[11]}));

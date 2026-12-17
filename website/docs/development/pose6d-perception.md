@@ -156,6 +156,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `transit_quaternion_wxyz` | `float64[4]` | 过渡位 TCP 姿态（同准备位） |
 | `transit_joint_degrees` | `float64[6]` | 过渡位关节角（`/solve_ik`，种子为准备位解） |
 | `arm_clearance_m` | `float64` | 整条路径上本臂与其他机械臂之间的最小间隙（胶囊体表面距离，m） |
+| `drop_joint_degrees` | `float64[]` | 配置了 profiles.&lt;profile&gt;.drop_joint_degrees 时在 ok 结果里带回放料位关节角（度），否则为空；过渡位 → 放料位 → 采集位已做间隙检查 |
 
 ### Feedback 字段
 
@@ -218,6 +219,8 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `nudge_down_pose` | out | `string` | | 推拨起点 TCP，`x,y,z,qw,qx,qy,qz`（m，基座系），MoveL 格式 |
 | `nudge_end_pose` | out | `string` | | 推拨终点 TCP，同格式 |
 | `nudge_up_pose` | out | `string` | | 推拨终点上方 TCP，同格式 |
+| `drop_joint_degrees` | out | `string` | | MoveJ 格式；没有放料位时为空 |
+| `require_drop_pose` | in | `bool` | `false` | true 时 ok 结果没有放料位就失败，reason=no_drop_pose，不动手臂；pose6d_pick.xml 设为 true |
 
 **`fault`・`objects_seen`・nudge 输出的语义：**
 `fault` 只在需要人工介入的硬错误（服务不可用、超时、视觉/标定/工具/IK 错误，以及端口配置错误）时写 `true`；叶子**从不把它写回 `false`**，所以它一旦在黑板上置位就持续存在，让 `RetryUnlessFault` 能在任意后续检测后立刻放弃重试。`no_object` / `no_candidate` 是正常的"扫了一圈没找到"，不设此位。
@@ -280,24 +283,24 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 ## 行为树抓取 pose6d_pick.xml
 
-`config/behavior-trees/pose6d_pick.xml` 把 2026-12-10 在 SJD 上手动执行的流程写成一棵树，只用 `r` 臂（采集位关节角和夹爪位置窗口都是在 `r` 上测的）。它抓起一个物体、确认夹住，带回采集位，再到示教的放料位张开夹爪放下（2026-12-17 之前是放回原处）。
+`config/behavior-trees/pose6d_pick.xml` 把 2026-12-10 在 SJD 上手动执行的流程写成一棵树，只用 `r` 臂（采集位关节角和夹爪位置窗口都是在 `r` 上测的）。它抓起一个物体、确认夹住，夹住后经过渡位直接到放料位（关节角来自 pose6d 配置 profiles.right_wrist.drop_joint_degrees），松开后回采集位。
 
 | 步骤 | 节点 | 说明 |
 |---|---|---|
 | 1 | `MoveJ capture_pose` | 采集位 `25.99,28.98,105.06,5.48,38.98,-13.19`，腕部相机俯视带面 |
 | 2 | `SubTree FindTarget` | 识别并检查路径，写出过渡位、准备位、抓取位、`required_opening_m` 和物体原点 `object_position`；跳过 `failed_positions` 中各点 25 mm 内的物体；找不到抓取时按[没有可抓取时的自动策略](#没有可抓取时的自动策略)换视点、推拨，最后以 `belt_empty`、`no_graspable_object` 或 `stopped_on_fault` 结束 |
 | 3 | `GripperOpenTo open_to_width` | 只张开到 `required_opening_m`，不全开（见上文「夹爪的弧形行程」） |
-| 4 | `MoveJ transit`、`MoveJ prepare` | 先过渡位再准备位（25 % 速度） |
-| 5 | `MoveL descend_fast`、`MoveL descend` | 20 % 速度直线下到抓取位前 30 mm（`offset_tool_z_m="-0.03"`），再以 10 % 走完最后 30 mm |
+| 4 | `MoveJ transit`、`MoveJ prepare` | 先过渡位再准备位（40 % 速度） |
+| 5 | `MoveL descend_fast`、`MoveL descend` | 30 % 速度直线下到抓取位前 30 mm（`offset_tool_z_m="-0.03"`），再以 10 % 走完最后 30 mm |
 | 6 | `GripperCloseCheck close_on_object` | 闭合后读数须落在按这次抓取的物体宽度 `grasp_width_m` 算出的窗口里：软指垫把物体压缩 3–12 mm（`min_squeeze_m`、`max_squeeze_m`）后的指间距，按夹爪驱动的开口换算（原始值 = 8500 − 间距 / 0.0965 × 8450）。14 mm 插头颈约为 7537–8325（2026-12-10 夹好的为 7700–7950；空夹约 8500，夹到角上提前停住约 6700），40 mm 本体约为 5260–6048（2026-12-11 实测 5842）。树里还设了 `max_squeeze_ratio="0.75"`：压缩量上限同时不超过物体宽度的 75%，薄的抓取合得太紧（只捏住了边缘）也算没夹住。9 mm 的底座圆盘窗口因此是 7975–8303（2026-12-12 夹住的为 7979、7996、8244，提起就掉的为 8399、8416）；14 mm 颈部为 7537–8194，40 mm 本体不变。夹爪应答是 `close: position`（走到闭合位才停、没有出现力矩停止，说明两指之间没有东西）时一律判为没夹住（`require_torque`，默认 true）：2026-12-12 第 17 次提起后读数 8450 落在 9 mm 窗口里，实际是空夹 |
-| 7 | `MoveL lift_clear`、`MoveL lift`、`GripperCloseCheck still_held` | 先以 10 % 沿原路抬起 30 mm，再以 20 % 直线抬回准备位，再闭合一次确认没掉（掉了会合到约 8500，应答为 `close: position`，由 `require_torque` 判失败）。这一步不设 `max_squeeze_ratio`，窗口上限回到默认的 12 mm 压缩（14 mm 颈部 8325，9 mm 圆盘到 8500）：提起后再闭合会再压紧一些，2026-12-14 第 22、26 次两次都是力矩停止在 8347、8244，却被 0.75 的上限判成掉了，白白多试一次 |
-| 8 | `MoveJ transit_back`、`MoveJ capture_back` | 夹着物体经过渡位回采集位 |
-| 9 | `Fallback drop_if_held`：`MoveJ drop_pose`、`GripperOpenTo drop_release`、`MoveJ capture_after_drop` | 只有夹着物体（`pose6d_pick_ok` 为 true）时执行：25 % 关节运动到放料位 `drop_joint_degrees`，张开到 `required_opening_m` 放下，再回采集位。`back_off` 过的尝试什么也没夹，跳过这一步 |
+| 7 | `MoveL lift_clear`、`MoveL lift`、`GripperCloseCheck still_held` | 先以 20 % 沿原路抬起 30 mm，再以 30 % 直线抬回准备位，再闭合一次确认没掉（掉了会合到约 8500，应答为 `close: position`，由 `require_torque` 判失败）。这一步不设 `max_squeeze_ratio`，窗口上限回到默认的 12 mm 压缩（14 mm 颈部 8325，9 mm 圆盘到 8500）：提起后再闭合会再压紧一些，2026-12-14 第 22、26 次两次都是力矩停止在 8347、8244，却被 0.75 的上限判成掉了，白白多试一次 |
+| 8 | `MoveJ transit_back`；`Fallback capture_if_not_held` | 经过渡位后，没夹东西时 `MoveJ capture_back` 回采集位 |
+| 9 | `Fallback drop_if_held`：`MoveJ drop_pose`（关节角来自识别结果 `drop_joint_degrees`）、`GripperOpenTo drop_release`、`MoveJ capture_after_drop` | 夹着物体时从过渡位直接去放料位，不再先回采集位；张开到 `required_opening_m` 放下，再回采集位。`back_off` 过的尝试什么也没夹，跳过这一步 |
 | 10 | `CheckBool` | `pose6d_pick_ok` 决定整棵树成功或失败 |
 
-放料位在树开头用 `SetBlackboard drop_joint_degrees` 设一次：`-58.58,27.72,102.91,-4.16,49.57,-11.98`，2026-12-17 在 SJD 的 `r` 臂上手动示教（`r` 基座系下 TCP 约在 x −0.129、y 0.247、z −0.013 m，爪尖朝下）。从采集位过去基本只转 J1（26° → −58.6°）。换放料位时改这一行即可。
+放料位在 `config/ros/pose6d_perception.yaml` 的 `profiles.right_wrist.drop_joint_degrees`（2026-12-17 在 SJD `r` 上手动示教：`-58.58,27.72,102.91,-4.16,49.57,-11.98`）。识别时把"过渡位 → 放料位 → 采集位"这段返回路径也做手臂间隙检查，走不通的抓取被拒（`ARM_PATH_COLLISION`，`return_path: true`），结果里带回 `drop_joint_degrees`，树直接用它。没有配置放料位时检查和结果与以前相同。
 
-速度（2026-12-16）：离物体 30 mm 以外的直线运动用 20 %，贴近物体的 30 mm（下降、夹住后抬起）用 10 %，所有关节运动用 25 %。第一版（第 60–62 次实跑，3/3 成功，每次 33.5–36.8 s）这 30 mm 还是 5 %，带面电流峰值远低于限值（J3 最高 2603 / 4500 mA），因此同日提到 10 %。之前直线运动全程 5 %、关节运动 10 %，一次顺利的抓取约 58 s，其中四段直线运动约 37 s。`offset_tool_z_m` 把目标沿该位姿自身的工具 z 轴平移，负值即沿接近方向退回；准备位就是抓取位沿工具 z 轴退回 `prepare_distance_m`、姿态相同（当天 22 次成功识别，偏离该轴不超过 1e-8 m），所以快慢两段都在识别检查过的同一条直线上。`back_off_up`（失败后退回）仍是 5 %。
+速度（2026-12-17）：自由空间的关节运动（过渡、准备、回程、放料、换视点）用 40 %，离物体 30 mm 以外的直线运动用 30 %（夹住后先抬的 30 mm 用 20 %），贴近物体的最后 30 mm 仍是 10 %，推拨运动不变。此前为 25 % / 20 % / 10 %，一次默认视点就成功的抓取约 25 s。第一版（第 60–62 次实跑，3/3 成功，每次 33.5–36.8 s）这 30 mm 还是 5 %，带面电流峰值远低于限值（J3 最高 2603 / 4500 mA），因此同日提到 10 %。之前直线运动全程 5 %、关节运动 10 %，一次顺利的抓取约 58 s，其中四段直线运动约 37 s。`offset_tool_z_m` 把目标沿该位姿自身的工具 z 轴平移，负值即沿接近方向退回；准备位就是抓取位沿工具 z 轴退回 `prepare_distance_m`、姿态相同（当天 22 次成功识别，偏离该轴不超过 1e-8 m），所以快慢两段都在识别检查过的同一条直线上。`back_off_up`（失败后退回）仍是 5 %。
 
 步骤 5–7 任一步失败时，`Fallback` 执行 `back_off`：张开到 `required_opening_m`，直线回准备位，再用 `RememberAvoidPosition` 把这个物体的位置追加到 `failed_positions`，然后照常经过渡位回采集位，`CheckBool` 让这次尝试失败。直线回到准备位是安全的，因为下降走的就是这条线。回准备位的 `back_off_up` 被拒绝时每 5 s 重试一次，最多 12 次（约 1 分钟）：控制器碰撞急停后驱动会断线再重连，重连之前的运动都会被拒。
 
@@ -307,7 +310,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 2026-12-11 第 3 次实跑在下降时碰到了机械臂底座，最后由控制器自己的碰撞检测急停。树里现在也看电流：过渡位、准备位、步骤 5–7 的直线运动和推拨的各段运动都带 `current_limits_ma="{current_limits_ma}"`，运动进行中只要任一关节电流（`/r/joint_currents`，mA，取绝对值，约 30 Hz）持续 `current_sustain_sec`（树里设为 0.05 s，约两个采样）超过限值，就取消这次运动并以 overcurrent 失败。返回运动（`transit_back`、`capture_back`、`capture_after_search`、`nudge_from_capture`）从 2026-12-14 起也带保护，放料的 `drop_pose`、`capture_after_drop` 也带；±15° 的换视角运动不带（它失败只会跳过该视角）。步骤 5–7 的超限按上面的 `back_off` 处理：直线抬回准备位、跳过这个物体、换下一个，不算故障；其他运动超限按运动故障停下。`back_off_up` 不带保护：刚因接触停下时关节还在受力，带保护会马上再次超限。
 
-限值在树开头用 `SetBlackboard` 设一次：`2500,6000,7000,2500,3000,2500`，约为 SJD r 臂 2026-12-11/14 第 1–23 次实跑 428 次正常运动最高峰值（`1375,3739,4664,1287,1700,1234` mA）的 1.5–1.8 倍。之前用的是 `config/ros/policy_task.yaml` 中 `current_guard` 的 `4000,7000,8000,6000,7500,3000`、持续 0.2 s：2026-12-14 第 23 次实跑过渡位 MoveJ 中 r 小臂撞上单元中间的柱子，J1 电流 0.8 → 5.3 → 7.1 → 21.5 A 后保护才停下，r 控制器随后掉线，需要重新上电。用现在的限值和持续时间回放这段电流，会在 7.1 A 那个采样停下。每次真实运动结束都会记一条 `currents` 事件和日志，给出这次运动各关节的电流峰值（例如 `peak |current| mA 70,1448,9000,...`）。
+限值在树开头用 `SetBlackboard` 设一次：`2500,6000,7000,2500,3000,2500`，约为 SJD r 臂 2026-12-11/14 第 1–23 次实跑 428 次正常运动最高峰值（`1375,3739,4664,1287,1700,1234` mA）的 1.5–1.8 倍。之前用的是 `config/ros/policy_task.yaml` 中 `current_guard` 的 `4000,7000,8000,6000,7500,3000`、持续 0.2 s：2026-12-14 第 23 次实跑过渡位 MoveJ 中 r 小臂撞上单元中间的柱子，J1 电流 0.8 → 5.3 → 7.1 → 21.5 A 后保护才停下，r 控制器随后掉线，需要重新上电。用现在的限值和持续时间回放这段电流，会在 7.1 A 那个采样停下。每次真实运动结束都会记一条 `currents` 事件和日志，给出这次运动各关节的电流峰值（例如 `peak |current| mA 70,1448,9000,...`）。2026-12-17 提速后限值暂不变，按第一批实跑的峰值重新核对（正常峰值超过限值 80% 的关节改为新峰值的 1.5 倍，不超过 4000,7000,8000,6000,7500,3000）。
 
 朝带面去的直线运动（`descend_fast`、`descend`、`nudge_down_fast`、`nudge_down`、`nudge_push`）改用更紧的 `current_limits_belt_ma`：`1500,4000,4500,1500,2000,1500`（J5 在 2026-12-14 由 1500 放宽到 2000：持续时间缩到 0.05 s 后，第 13–23 次下降的 J5 正常峰值 1582 mA 会误停）。取值是 SJD 2026-12-11 第 5–8 次完整抓取中这四段的最高正常峰值（`840,2686,3125,881,961,998` mA）的约 1.5 倍；其他运动的正常峰值高得多（过渡位 MoveJ 的 J3 可到约 4480 mA），仍用宽松限值。紧限值还没有遇到过真实碰撞；如果误停，只会抬起、跳过这个物体。采集位静止时 `r` 的电流约为 `-70,-1448,-1441,-239,0,92` mA。
 
@@ -452,7 +455,9 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 **`served_profiles`**：一个 `pose6d_perception` 节点同时服务的 profile（当前 `[right_wrist, left_wrist]`，即右臂和左臂）。goal 按 `arm_id` 选用对应 profile 的相机、关节话题、`/<arm>/coordinates/state` 工具检查和 `/<arm>/solve_ik`；识别仍一次只跑一个（两臂共用 YOLO / SAM2 / WAPR 服务），另一臂的 goal 在此期间会被拒绝。必须包含 `default_profile`，每只臂最多一个 profile；省略时只服务 `default_profile`。每个 profile 的手眼标定独立检查，某只臂未标定只影响该臂的 goal（`calibration_unavailable`）。
 
-**`profiles`**：腕部相机 profile。每个 profile 包含 RGB/深度话题名称、坐标系名称、关节话题、`flange_frame`（法兰坐标系）、`calibration`（`camera_extrinsics.yaml` 中的 calibration key）和 `workspace_m`。
+**`profiles`**：腕部相机 profile。每个 profile 包含 RGB/深度话题名称、坐标系名称、关节话题、`flange_frame`（法兰坐标系）、`calibration`（`camera_extrinsics.yaml` 中的 calibration key）、`workspace_m` 和可选的 `drop_joint_degrees`。
+
+`drop_joint_degrees`：可选，六个关节角（度），须在 `ik.joint_limits_degrees` 内；放料位。配置后识别结果里带回这个值（`ok` result `drop_joint_degrees`），行为树叶子用它执行放料动作；同时把「过渡位 → 放料位 → 采集位」的返回路径也纳入臂间距检查。
 
 `workspace_m` 是该臂的工作区 AABB，`[[xmin,ymin,zmin],[xmax,ymax,zmax]]`，在该 profile 的 `base_frame` 下，单位 m，必填。准备位 TCP 和张开的夹爪本体（半径 = `max_opening_m / 2 + finger_thickness_m`，再加 `collision_margin_m`）都必须在盒内，否则该抓取位以 `PREPARE_WORKSPACE_INVALID` 淘汰。左右臂的传送带在各自基座系的两侧（右臂在 −y，左臂在 +y），所以每臂一个盒子：右臂向 −y 放宽到 −0.33，左臂向 +y 放宽到 +0.35，两臂 z 下界都是 −0.21（插头中心约在 z −0.18 至 −0.19）。这些值由 2026-12-08 SJD 实测识别结果推出，尚未用 TCP 实际点测传送带四角，现场改动前应先点测。旧的全局 `grasp_target.workspace_m` 已删除；配置（包括 `pose6d_perception.local.yaml`）里仍有它时节点拒绝启动，以免它被静默忽略。
 
@@ -468,7 +473,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 1. **直线接近**：在准备位到抓取位的直线上取 `approach_steps` 个点，逐点 `/solve_ik`，每点的种子是上一点的解。相邻两解任一关节变化超过 `approach_max_joint_step_deg` 视为换了 IK 分支（`APPROACH_BRANCH_JUMP`）；无解为 `APPROACH_IK_UNREACHABLE`；准备位与抓取位姿态不同为 `APPROACH_NOT_LINEAR`。链的终点作为返回的 `grasp_joint_degrees`，所以抓取位与准备位在同一分支上。同一条接近链上 J5 必须离 0° 至少 `wrist_singularity_margin_deg`（默认 10°），相邻两解之间 J5 变号也算经过 0°，否则淘汰（`APPROACH_WRIST_SINGULARITY`，消息为「直线接近经过腕部奇异点（J5 接近 0°）」）。J5 = 0° 是 RM65 的腕部奇异点：末端要走直线，J4、J6 就得快速反向转动，控制器会自己判定轨迹失败并停下（控制器的避奇异模式是关的）。2026-12-16 SJD `r` 臂第 63、64 次实抓就是这样：J5 从 21.0° 到 3.2°、从 16.9° 到 −2.8°，控制器分别在抬起和下降时终止；第 64 次停在 J5 ≈ 0° 附近，退回又连续被拒 8 次。当天 20 次成功识别里离 0° 最近的其余目标是 13°。推拨路径的每段直线（`WAYPOINT_WRIST_SINGULARITY`）做同样的检查。
 2. **过渡位**：准备位 TCP 沿 BASE +z 抬高 `transit_lift_m`（0.15 m），种子为准备位解；无解为 `TRANSIT_IK_UNREACHABLE`。从采集位到过渡位的大幅摆动因此发生在工作面上方。
-3. **机械臂间隙**：沿「采集位 → 过渡位 → 准备位 → 接近链」的关节插值（每个关节每步不超过 `path_step_deg`），用 `dh` 正解出本臂的胶囊体（底座、大臂、小臂、腕部、夹爪到指尖 0.242 m、腕部相机球），与其他臂的胶囊体求最小距离。其他臂用节点订阅的 `/<arm>/joint_states`（不超过 `maximum_arm_state_age_sec`）；没有关节状态的臂当作基座上的立柱（`unknown_arm_column`）。`ignore_arms` 里的臂完全不参与检查（既不按关节状态，也不按立柱）：中间的 `m` 臂不上电、不使用（2026-12-10 决定），它的立柱曾挡掉 r 臂朝单元中间的全部抓取，所以配置为 `ignore_arms: [m]`。注意 `m` 仍装在原位，被忽略后检查不再保护它。间隙小于 `minimum_clearance_m` 淘汰为 `ARM_PATH_COLLISION`，消息写明哪个部件碰到哪只臂的哪个部件，例如「路径上腕部相机碰到 r 臂夹爪」。
+3. **机械臂间隙**：沿「采集位 → 过渡位 → 准备位 → 接近链」的关节插值（每个关节每步不超过 `path_step_deg`），用 `dh` 正解出本臂的胶囊体（底座、大臂、小臂、腕部、夹爪到指尖 0.242 m、腕部相机球），与其他臂的胶囊体求最小距离。其他臂用节点订阅的 `/<arm>/joint_states`（不超过 `maximum_arm_state_age_sec`）；没有关节状态的臂当作基座上的立柱（`unknown_arm_column`）。`ignore_arms` 里的臂完全不参与检查（既不按关节状态，也不按立柱）：中间的 `m` 臂不上电、不使用（2026-12-10 决定），它的立柱曾挡掉 r 臂朝单元中间的全部抓取，所以配置为 `ignore_arms: [m]`。注意 `m` 仍装在原位，被忽略后检查不再保护它。间隙小于 `minimum_clearance_m` 淘汰为 `ARM_PATH_COLLISION`，消息写明哪个部件碰到哪只臂的哪个部件，例如「路径上腕部相机碰到 r 臂夹爪」。配置了 `profiles.<name>.drop_joint_degrees` 时，检查路径延伸到「过渡位 → 放料位 → 采集位」：走不通的候选以 `ARM_PATH_COLLISION`（`return_path: true`）淘汰，结果里带回 `drop_joint_degrees`，树直接用它。
 
 **电子围栏 `fences`**：world 系（`layout_file` 的坐标系）中的禁入长方体，每个写 `name`、`min_m`、`max_m`。本臂除底座立柱外的所有胶囊体（大臂、小臂、腕部、夹爪、腕部相机）整条路径上都要与围栏保持 `minimum_clearance_m`，否则以 `ARM_PATH_COLLISION` 淘汰，消息如「路径上小臂碰到电子围栏 rail」。2026-12-10 `l` 臂从采集位 `MoveJ` 到过渡位时（J1 从 +12° 转到 −42°）撞上两臂中间的栏杆，当时的模型里没有它；`rail` 目前是偏大的临时估计，连 12-09 成功的那条路径也会被它拦下，实测接触点后再缩小。
 

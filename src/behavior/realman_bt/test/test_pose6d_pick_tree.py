@@ -23,6 +23,14 @@ def test_three_viewpoints_each_with_its_own_seen_flag_and_the_fault_flag():
     assert [d.attrib.get("plan_nudge", "false") for d in detects] == ["true", "false", "false"]
 
 
+def test_all_detect_leaves_require_a_drop_pose():
+    """Every DetectPose6dTarget in pose6d_pick.xml must have require_drop_pose="true" so a profile
+    without drop_joint_degrees fails early (no_drop_pose) instead of silently moving to an empty pose."""
+    detects = _detects(_trees()["FindTarget"])
+    assert all(d.attrib.get("require_drop_pose") == "true" for d in detects), (
+        [d.attrib["name"] for d in detects if d.attrib.get("require_drop_pose") != "true"])
+
+
 def test_detect_left_and_right_have_no_nudge_ports():
     """detect_left and detect_right must not remap any nudge_* port: unremapped setOutput calls
     would otherwise resolve to the shared blackboard keys and silently erase detect_default's plan."""
@@ -176,7 +184,7 @@ GUARDED = {"transit", "prepare", "descend_fast", "descend", "lift_clear", "lift"
            "nudge_transit", "nudge_above", "nudge_down_fast", "nudge_down", "nudge_push", "nudge_up", "nudge_transit_back",
            # return moves, guarded since the 2026-12-14 middle-column hit
            "transit_back", "capture_back", "capture_after_search", "nudge_from_capture",
-           # the drop at the taught pose (2026-12-17)
+           # the drop pose from the detection (2026-12-17)
            "drop_pose", "capture_after_drop"}
 
 
@@ -221,7 +229,7 @@ def test_a_motion_failure_after_the_target_was_found_is_a_fault():
     stop = attempt.find("Fallback[@name='pick_or_stop']")
     names = [c.attrib.get("name") for c in stop.find("Sequence[@name='pick_motion']")]
     assert names[:3] == ["open_to_width", "transit", "prepare"]
-    assert names[-3:] == ["transit_back", "capture_back", "drop_if_held"]
+    assert names[-3:] == ["transit_back", "capture_if_not_held", "drop_if_held"]
     fault = stop.find("Sequence[@name='motion_fault']")
     assert fault[0].attrib == {"key": "policy_fault", "value": "true"}
     assert fault[1].attrib["name"] == "stopped_on_motion_fault"
@@ -236,41 +244,45 @@ def test_only_the_first_close_caps_the_squeeze_and_both_need_torque():
 
 
 def test_straight_moves_are_fast_except_the_last_30_mm_at_the_object():
-    """2026-12-16: free-space straight moves run at 20 %; the 30 mm next to the object (offset_tool_z_m -0.03,
-    back along the approach line) runs at 10 % (5 % in the first version) going down and coming up. MoveJ runs at 25 %."""
+    """2026-12-17: straight moves 30 % (lift_clear 20 %) except the 30 mm next to the object at 10 %;
+    free-space MoveJ 40 % (nudge moves 25 %)."""
     pick = _trees()["MainTree"].find(".//Sequence[@name='pick_and_hold']")
     moves = [(m.attrib["name"], m.attrib["pose"], m.attrib.get("offset_tool_z_m"), m.attrib.get("offset_z_m"),
               m.attrib["velocity_percent"]) for m in pick if m.tag == "MoveL"]
     assert moves == [
-        ("descend_fast", "{grasp_pose}", "-0.03", None, "20"),
+        ("descend_fast", "{grasp_pose}", "-0.03", None, "30"),
         ("descend", "{grasp_pose}", None, None, "10"),
-        ("lift_clear", "{grasp_pose}", "-0.03", None, "10"),
-        ("lift", "{prepare_pose}", None, None, "20"),
+        ("lift_clear", "{grasp_pose}", "-0.03", None, "20"),
+        ("lift", "{prepare_pose}", None, None, "30"),
     ]
     # The grasp check closes right after the slow descend, and lift_clear comes straight after the close.
     names = [c.attrib.get("name") for c in pick]
     assert names[names.index("descend") + 1] == "close_on_object"
     assert names[names.index("close_on_object") + 1] == "lift_clear"
-    assert {m.attrib["velocity_percent"] for m in ET.parse(TREE).getroot().iter("MoveJ")} == {"25"}
+    speeds = {m.attrib["name"]: m.attrib["velocity_percent"] for m in ET.parse(TREE).getroot().iter("MoveJ")}
+    fast = {"transit", "prepare", "transit_back", "capture_back", "drop_pose", "capture_after_drop",
+            "capture_after_search", "view_default_pose", "view_left_pose", "view_right_pose"}
+    assert {name: speeds[name] for name in fast} == {name: "40" for name in fast}
+    assert {speed for name, speed in speeds.items() if name not in fast} == {"25"}   # the nudge moves
 
 
-def test_a_held_object_is_dropped_at_the_taught_pose_after_the_return_to_capture():
-    """2026-12-17: the object is no longer set back down where it was picked. Holding it, the arm returns to the
-    capture pose as before, moves to the taught drop pose, opens and goes back to the capture pose; a run that
-    backed off holds nothing and skips the drop."""
+def test_a_held_object_goes_straight_to_the_drop_pose():
+    """2026-12-17: holding the object, the arm goes transit_back -> drop pose (from the detection) without
+    capture_back; nothing held (a back-off) returns transit_back -> capture_back and skips the drop."""
     main = _trees()["MainTree"]
-    assert main.find(".//*[@name='set_down']") is None and main.find(".//*[@name='leave']") is None
+    assert not [c for c in main.iter("SetBlackboard") if c.attrib["output_key"] == "drop_joint_degrees"]
     pick_motion = main.find(".//Sequence[@name='pick_motion']")
-    names = [c.attrib.get("name") for c in pick_motion]
-    assert names[-3:] == ["transit_back", "capture_back", "drop_if_held"]
-    drop_if_held = pick_motion[-1]
-    assert drop_if_held.tag == "Fallback"
-    skip, drop = list(drop_if_held)
-    assert (skip.tag, skip.attrib["key"], skip.attrib["expected"]) == ("CheckBool", "pose6d_pick_ok", "false")
+    capture_if, drop_if = pick_motion[-2], pick_motion[-1]
+    held, capture = list(capture_if)
+    assert (capture_if.tag, held.tag, held.attrib["key"], held.attrib["expected"]) == (
+        "Fallback", "CheckBool", "pose6d_pick_ok", "true")
+    assert (capture.tag, capture.attrib["name"]) == ("MoveJ", "capture_back")
+    skip, drop = list(drop_if)
+    assert (drop_if.tag, skip.tag, skip.attrib["key"], skip.attrib["expected"]) == ("Fallback", "CheckBool", "pose6d_pick_ok", "false")
     assert [(c.tag, c.attrib["name"]) for c in drop] == [
         ("MoveJ", "drop_pose"), ("GripperOpenTo", "drop_release"), ("MoveJ", "capture_after_drop")]
     assert drop[0].attrib["joint_degrees"] == "{drop_joint_degrees}"
-    taught = [c.attrib["value"] for c in main.iter("SetBlackboard") if c.attrib["output_key"] == "drop_joint_degrees"]
-    assert len(taught) == 1 and len(taught[0].split(",")) == 6
-    capture = pick_motion.find("MoveJ[@name='capture_back']").attrib["joint_degrees"]
-    assert drop[2].attrib["joint_degrees"] == capture
+    assert drop[2].attrib["joint_degrees"] == capture.attrib["joint_degrees"]
+    root = ET.parse(TREE).getroot()
+    for detect in root.iter("DetectPose6dTarget"):
+        assert detect.attrib.get("drop_joint_degrees") == "{drop_joint_degrees}", detect.attrib["name"]

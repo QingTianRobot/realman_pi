@@ -310,3 +310,30 @@ def test_a_never_relaxed_key_in_a_profile_fails_loading(tmp_path):
         "order": ["bad"], "profiles": {"bad": {"grasp_collision": {"support_clearance_m": 0.0}}}}))
     with pytest.raises(ValueError, match="never relaxed"):
         load_settings(root, model_root=models)
+
+
+DROP = [-58.58, 27.72, 102.91, -4.16, 49.57, -11.98]
+
+
+def test_the_right_wrist_drop_pose_is_loaded(tmp_path):
+    root, models, _ = config_tree(tmp_path)
+    settings = load_settings(root, model_root=models)
+    assert settings.profile["drop_joint_degrees"] == DROP
+
+
+def test_a_profile_without_a_drop_pose_loads_none(tmp_path):
+    root, models, _ = config_tree(tmp_path, mutate=lambda s: s["profiles"]["right_wrist"].pop("drop_joint_degrees"))
+    assert load_settings(root, model_root=models).profile["drop_joint_degrees"] is None
+
+
+@pytest.mark.parametrize("value, message", [
+    (DROP[:5], "six finite"),
+    (DROP[:5] + [float("nan")], "six finite"),
+    (DROP[:1] + [200.0] + DROP[2:], "outside ik.joint_limits_degrees"),
+    ("home", "six finite"),
+])
+def test_an_invalid_drop_pose_is_rejected(tmp_path, value, message):
+    root, models, _ = config_tree(tmp_path,
+                                  mutate=lambda s: s["profiles"]["right_wrist"].update(drop_joint_degrees=value))
+    with pytest.raises(ValueError, match=message):
+        load_settings(root, model_root=models)

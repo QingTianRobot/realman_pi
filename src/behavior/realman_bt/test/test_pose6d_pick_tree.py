@@ -71,9 +71,12 @@ def test_nudge_closes_the_jaws_pushes_slowly_and_stops_the_run_if_a_motion_fails
     assert tags[:2] == [("MoveJ", "nudge_from_capture"), ("GripperOpenTo", "close_for_nudge")]
     assert ok.find("GripperOpenTo").attrib["opening_m"] == "0.001"
     moves = [c for c in ok if c.tag == "MoveL"]
-    assert [m.attrib["pose"] for m in moves] == ["{nudge_down_pose}", "{nudge_end_pose}", "{nudge_up_pose}"]
-    # At the belt slowly; the way back up is free space.
-    assert [m.attrib["velocity_percent"] for m in moves] == ["5", "5", "20"]
+    # 2026-12-17: down fast to 30 mm above the push start, the last 30 mm and the push slower, back up fast.
+    assert [(m.attrib["name"], m.attrib["pose"], m.attrib.get("offset_tool_z_m"), m.attrib["velocity_percent"])
+            for m in moves] == [("nudge_down_fast", "{nudge_down_pose}", "-0.03", "20"),
+                                ("nudge_down", "{nudge_down_pose}", None, "10"),
+                                ("nudge_push", "{nudge_end_pose}", None, "15"),
+                                ("nudge_up", "{nudge_up_pose}", None, "20")]
     assert any(c.tag == "SetBool" and c.attrib == {"key": "policy_fault", "value": "true"} for c in failed)
     # nudge_failed=true must be set so nothing_to_pick can skip the capture return move.
     assert any(c.tag == "SetBool" and c.attrib == {"key": "nudge_failed", "value": "true"} for c in failed)
@@ -170,7 +173,7 @@ def test_only_an_executed_push_becomes_the_previous_direction():
 
 
 GUARDED = {"transit", "prepare", "descend_fast", "descend", "lift_clear", "lift", "set_down_fast", "set_down", "leave",
-           "nudge_transit", "nudge_above", "nudge_down", "nudge_push", "nudge_up", "nudge_transit_back",
+           "nudge_transit", "nudge_above", "nudge_down_fast", "nudge_down", "nudge_push", "nudge_up", "nudge_transit_back",
            # return moves, guarded since the 2026-12-14 middle-column hit
            "transit_back", "capture_back", "capture_after_search", "nudge_from_capture"}
 
@@ -180,7 +183,7 @@ def _all_moves():
     return [m for tag in ("MoveJ", "MoveL") for m in root.iter(tag)]
 
 
-AT_THE_BELT = {"descend_fast", "descend", "set_down_fast", "set_down", "nudge_down", "nudge_push"}
+AT_THE_BELT = {"descend_fast", "descend", "set_down_fast", "set_down", "nudge_down_fast", "nudge_down", "nudge_push"}
 
 
 def test_moves_near_the_belt_carry_the_shared_current_limit_settings():

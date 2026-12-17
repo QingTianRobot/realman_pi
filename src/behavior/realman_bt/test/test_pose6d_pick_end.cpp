@@ -307,6 +307,11 @@ void testBackOffWaitsForTheDriverToComeBack() {
   assert(w.delays == 4);
   assert(count(w.motions, "skip_next_time") == 1);
   assert(count(w.motions, "descend") == 2);   // the second attempt picked
+  // Only the attempt that holds the object drops it at the taught pose, after the return to the capture pose.
+  assert(count(w.motions, "drop_pose") == 1);
+  const std::vector<std::string> tail(w.motions.end() - 5, w.motions.end());
+  assert((tail == std::vector<std::string>{"transit_back", "capture_back", "drop_pose", "drop_release",
+                                           "capture_after_drop"}));
 }
 
 // A back-off that never gets up is a fault: the run stops where the arm is, with no viewpoint, return or
@@ -324,9 +329,11 @@ void testBackOffThatNeverGetsUpStopsTheRun() {
   assert(r.failed_ends == std::vector<std::string>{"stopped_on_motion_fault"});
 }
 
-// Any other motion failure after the target was found (here the return move) stops the run the same way.
+// Any other motion failure after the target was found (the return moves, the drop at the taught pose) stops the
+// run the same way.
 void testFailedPickMotionStopsTheRun() {
-  for (const char* motion : {"open_to_width", "transit", "prepare", "transit_back", "capture_back"}) {
+  for (const char* motion : {"open_to_width", "transit", "prepare", "transit_back", "capture_back", "drop_pose",
+                             "drop_release", "capture_after_drop"}) {
     World w;
     w.failing_motions = {motion};
     w.detect = [](const std::string&, int) { return DetectResult{true, false, false, true}; };

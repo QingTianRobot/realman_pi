@@ -15,24 +15,25 @@
         back to capture (skipped after a failed nudge; a failed return withdraws belt_empty), then end with
         stopped_on_fault / no_graspable_object / stop_search.
      3. If FindTarget succeeded: GripperOpenTo, MoveJ transit+prepare, Fallback pick_or_back_off.
-        4. MoveL descend, GripperCloseCheck, MoveL lift, GripperCloseCheck, MoveL set_down, GripperOpenTo release,
-           MoveL leave: picks and puts back; sets pose6d_pick_ok.
+        4. MoveL descend, GripperCloseCheck, MoveL lift, GripperCloseCheck: picks and holds; sets pose6d_pick_ok.
         Any failure from step 4 on runs back_off: open, MoveL up to prepare (retried every 5 s for about a
         minute, so a driver that lost its link after a controller collision stop can reconnect first),
         remember position. A pick that backed off is a failed attempt, not a fault.
-     5. MoveJ transit_back, MoveJ capture_back, CheckBool pose6d_pick_ok.
+     5. MoveJ transit_back, MoveJ capture_back; then, holding the object (drop_if_held): MoveJ drop_pose to the
+        taught drop_joint_degrees, GripperOpenTo drop_release, MoveJ capture_after_drop; CheckBool pose6d_pick_ok.
+        Until 2026-12-17 the object was set back down where it was picked (set_down, release, leave).
      Any other motion failure after FindTarget (open, transit, prepare, a back-off that never got up, the
      return moves) sets policy_fault and ends the run at stopped_on_motion_fault: the arm is in an unknown
      place, so it must not go on to the viewpoints.
 
      Joint-current guard: every MoveJ/MoveL near the belt (transit, prepare, the pick moves and the nudge
      moves) carries current_limits_ma (set once below, mA, absolute, per joint; the slow moves at the belt -
-     descend, set_down, nudge_down_fast, nudge_down, nudge_push - use the tighter current_limits_belt_ma): a joint
+     descend, nudge_down_fast, nudge_down, nudge_push - use the tighter current_limits_belt_ma): a joint
      held over its limit for current_sustain_sec="0.05" on each guarded move (node default 0.2 s; the
      currents arrive at ~30 Hz, so about two samples; a literal because SetBlackboard stores strings and the
      port reads a double) stops that motion with an overcurrent failure, which
-     the pick moves turn into a back-off. The return moves (transit_back, capture_back, capture_after_search,
-     nudge_from_capture) are guarded too and a stop there is a motion fault. back_off_up has no guard: right
+     the pick moves turn into a back-off. The return and drop moves (transit_back, capture_back, drop_pose,
+     capture_after_drop, capture_after_search, nudge_from_capture) are guarded too and a stop there is a motion fault. back_off_up has no guard: right
      after a stop on contact the joints are still loaded. The ±15° viewpoint moves stay unguarded: a failed
      viewpoint move only skips that viewpoint, so a stop there would not end the run.
      Every live motion logs its joint peak currents ("currents" events), the data the limits are tuned from.
@@ -68,11 +69,14 @@
            during a transit and J1 went 0.8 -> 5.3 -> 7.1 -> 21.5 A before the 4 A x 0.2 s guard stopped it,
            and the r controller then dropped off the network until it was powered again. -->
       <SetBlackboard output_key="current_limits_ma" value="2500,6000,7000,2500,3000,2500"/>
-      <!-- Tighter limits for the slow moves at the belt (descend, set_down, nudge_down_fast, nudge_down, nudge_push), where a
+      <!-- Tighter limits for the slow moves at the belt (descend, nudge_down_fast, nudge_down, nudge_push), where a
            hit on the base or the pile must stop the arm before the controller's own collision stop: about 1.5x
            the highest normal peak of SJD runs 5-8 (2026-12-11: 840,2686,3125,881,961,998 mA). -->
       <!-- J5 2000 since 2026-12-14: with the 0.05 s sustain a descend peak of 1582 mA (runs 13-23) would trip 1500. -->
       <SetBlackboard output_key="current_limits_belt_ma" value="1500,4000,4500,1500,2000,1500"/>
+      <!-- Drop pose: where the picked object is let go, taught by hand on SJD r on 2026-12-17 (TCP at about
+           x -0.129, y 0.247, z -0.013 m in r's base, jaws down). Reached by MoveJ from the capture pose. -->
+      <SetBlackboard output_key="drop_joint_degrees" value="-58.58,27.72,102.91,-4.16,49.57,-11.98"/>
       <Fallback name="pick_or_report">
         <RetryUnlessFault name="pose6d_pick" num_attempts="3">
           <Sequence name="pick_attempt">
@@ -92,7 +96,7 @@
                 <MoveJ name="prepare" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{prepare_joint_degrees}"
                        velocity_percent="25" blend_radius_percent="0" timeout_sec="120"/>
                 <Fallback name="pick_or_back_off">
-                  <Sequence name="pick_and_put_back">
+                  <Sequence name="pick_and_hold">
                     <!-- Speeds (2026-12-16): straight moves run at 20% except the 30 mm next to the object, which
                          stays at 10% (offset_tool_z_m = -0.03 is 30 mm back along the approach line, so both
                          segments stay on the path the detection checked). Free-space MoveJ moves run at 25%. -->
@@ -107,12 +111,6 @@
                          rejected holds. require_torque still fails an empty close (it ends at 8450 on position). -->
                     <GripperCloseCheck name="still_held" arm_id="r" dry_run="{dry_run}"
                                        object_width_m="{grasp_width_m}" close_position="{held_position}"/>
-                    <MoveL name="set_down_fast" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" offset_z_m="0.003"
-                           offset_tool_z_m="-0.03" velocity_percent="20" timeout_sec="60"/>
-                    <MoveL name="set_down" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" offset_z_m="0.003"
-                           velocity_percent="10" timeout_sec="60"/>
-                    <GripperOpenTo name="release" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
-                    <MoveL name="leave" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" pose="{prepare_pose}" velocity_percent="20" timeout_sec="60"/>
                     <SetBool key="pose6d_pick_ok" value="true"/>
                   </Sequence>
                   <Sequence name="back_off">
@@ -134,6 +132,19 @@
                 <MoveJ name="capture_back" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05"
                        joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
                        velocity_percent="25" blend_radius_percent="0" timeout_sec="120"/>
+                <!-- Holding the object: carry it to the taught drop pose, open, come back. A failed move here is a
+                     motion fault (no straight back-off this far from the pick). -->
+                <Fallback name="drop_if_held">
+                  <CheckBool name="nothing_held" key="pose6d_pick_ok" expected="false"/>
+                  <Sequence name="drop">
+                    <MoveJ name="drop_pose" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{drop_joint_degrees}"
+                           velocity_percent="25" blend_radius_percent="0" timeout_sec="120"/>
+                    <GripperOpenTo name="drop_release" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
+                    <MoveJ name="capture_after_drop" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05"
+                           joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
+                           velocity_percent="25" blend_radius_percent="0" timeout_sec="120"/>
+                  </Sequence>
+                </Fallback>
               </Sequence>
               <Sequence name="motion_fault">
                 <SetBool key="policy_fault" value="true"/>

@@ -193,6 +193,30 @@ if ! curl -fsS "http://127.0.0.1:${BT_SERVER_PORT}/api/health" >/dev/null 2>&1; 
   exit 1
 fi
 
+# Waits until an Action server for $1 is visible, polling every $3 s for at
+# most $2 s. An action server always publishes <name>/_action/status.
+action_server_ready() {
+  python3 - "$1" "$2" "$3" <<'PY'
+import sys
+import time
+
+import rclpy
+
+name, timeout_sec, poll_sec = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+rclpy.init()
+node = rclpy.create_node("bt_start_action_wait")
+try:
+    deadline = time.monotonic() + timeout_sec
+    while node.count_publishers(f"{name}/_action/status") < 1:
+        if time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(poll_sec)
+finally:
+    node.destroy_node()
+    rclpy.try_shutdown()
+PY
+}
+
 IFS="," read -r -a required_arms <<<"$BT_REQUIRED_ARMS"
 IFS="," read -r -a required_actions <<<"$BT_REQUIRED_ACTIONS"
 for arm_id in "${required_arms[@]}"; do
@@ -203,15 +227,14 @@ for arm_id in "${required_arms[@]}"; do
       *) echo "[bt-start] invalid action name: $action" >&2; exit 2 ;;
     esac
     action_name="/${arm_id}/${action}"
-    deadline=$((SECONDS + BT_ACTION_TIMEOUT_SEC))
     echo "[bt-start] waiting for ${action_name} (timeout ${BT_ACTION_TIMEOUT_SEC}s)"
-    until ros2 action info "$action_name" 2>/dev/null | grep -Eq 'Action servers:[[:space:]]*[1-9][0-9]*'; do
-      if (( SECONDS >= deadline )); then
-        echo "[bt-start] Action ${action_name} is not ready; behavior tree not started" >&2
-        exit 1
-      fi
-      sleep "$BT_ACTION_POLL_SEC"
-    done
+    # Read the DDS graph directly: `ros2 action info` goes through the ros2
+    # daemon, and a wedged daemon (`!rclpy.ok()`) made every start time out
+    # while the arm Action server was up.
+    if ! action_server_ready "$action_name" "$BT_ACTION_TIMEOUT_SEC" "$BT_ACTION_POLL_SEC"; then
+      echo "[bt-start] Action ${action_name} is not ready; behavior tree not started" >&2
+      exit 1
+    fi
   done
 done
 

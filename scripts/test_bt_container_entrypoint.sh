@@ -22,7 +22,10 @@ nounset_line="$(grep -nF 'set -u' "$ENTRYPOINT" | tail -n1 | cut -d: -f1)"
 grep -Fq 'IFS="," read -r -a required_arms <<<"$BT_REQUIRED_ARMS"' "$ENTRYPOINT"
 grep -Fq 'IFS="," read -r -a required_actions <<<"$BT_REQUIRED_ACTIONS"' "$ENTRYPOINT"
 grep -Fq 'action_name="/${arm_id}/${action}"' "$ENTRYPOINT"
-grep -Fq 'ros2 action info "$action_name"' "$ENTRYPOINT"
+grep -Fq 'action_server_ready "$action_name" "$BT_ACTION_TIMEOUT_SEC" "$BT_ACTION_POLL_SEC"' "$ENTRYPOINT"
+grep -Fq 'node.count_publishers(f"{name}/_action/status")' "$ENTRYPOINT"
+# The readiness check must not depend on the ros2 daemon.
+if grep -Eq '^[^#]*ros2 action info' "$ENTRYPOINT"; then exit 1; fi
 grep -Fq 'Action ${action_name} is not ready; behavior tree not started' "$ENTRYPOINT"
 grep -Fq '"$BT_TREE_WORKSPACE" in' "$ENTRYPOINT"
 grep -Fq '/tmp/realman-bt-workspace*' "$ENTRYPOINT"

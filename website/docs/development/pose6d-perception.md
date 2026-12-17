@@ -129,6 +129,8 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `timeout_sec` | `float64` | 整个识别流程的时限（秒） |
 | `avoid_positions_m` | `float64[]` | 基座系 x,y,z 三元组（m），原点落在任一点 `avoid_radius_m` 内的实例直接跳过（不做抓取筛选），用于避开已抓取失败的物体；空表不跳过。长度不是 3 的倍数或含非有限值时 `invalid_goal` |
 | `avoid_radius_m` | `float64` | 跳过半径（m），0 = 0.025；负数 `invalid_goal` |
+| `plan_start_joint_degrees` | `float64[]` | 空 = 拍照时的关节；6 个值（抓取循环发放料位姿）时路径检查从该位姿出发并回到该位姿，关节行程也从它算；不是 6 个有限值时 `invalid_goal` |
+| `holding_object` | `bool` | 夹爪正拿着物体：原点距拍照时夹爪中心 `held_object_exclusion_m` 内的实例跳过，原因「跳过：夹爪正拿着的物体（距夹爪中心 N mm）」；没有手眼标定（`T_flange_color`）时 `invalid_goal` |
 
 ### Result 字段
 
@@ -498,7 +500,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 **`wapr_reliability`**：`minimum_within_group`——WAPR within-group 分数阈值，低于此值的位姿直接舍弃。
 
-**`grasp_selection`**：`maximum_down_angle_deg`——允许夹爪接近方向与重力方向的最大夹角；`preferred_down_angle_deg`（20°）——跨物体选择时，只要有物体的抓取离竖直不超过这个角度，就只在这些物体里按“最高者优先”挑，更斜（到 `maximum_down_angle_deg` 为止）的抓取只作后备。2026-12-17 起由用户决定加入：SJD 第 133 次实跑，最高的插头只剩 39° 的 14 mm 颈部抓取，而低 16 mm 的另一个插头有 1° 的 40 mm 抓取；按旧规则选了 39° 的那个，提起时 `r` 的手腕撞到自己的底座立柱（J3 10.7 A，电流保护停下）。离线重放当天 46 次识别：11 次换了物体，所选抓取的倾角中位数从 13.1° 降到 6.4°，超过 20° 的从 19 次降到 8 次；`joint_travel_weights`——IK 解加权关节行程（选夹爪朝向和平局时用于排序）。
+**`grasp_selection`**：`maximum_down_angle_deg`——允许夹爪接近方向与重力方向的最大夹角；`preferred_down_angle_deg`（20°）——跨物体选择时，只要有物体的抓取离竖直不超过这个角度，就只在这些物体里按”最高者优先”挑，更斜（到 `maximum_down_angle_deg` 为止）的抓取只作后备。2026-12-17 起由用户决定加入：SJD 第 133 次实跑，最高的插头只剩 39° 的 14 mm 颈部抓取，而低 16 mm 的另一个插头有 1° 的 40 mm 抓取；按旧规则选了 39° 的那个，提起时 `r` 的手腕撞到自己的底座立柱（J3 10.7 A，电流保护停下）。离线重放当天 46 次识别：11 次换了物体，所选抓取的倾角中位数从 13.1° 降到 6.4°，超过 20° 的从 19 次降到 8 次；`joint_travel_weights`——IK 解加权关节行程（选夹爪朝向和平局时用于排序）；`held_object_exclusion_m`（默认 0.08 m，须 > 0）——抓取循环中拍照时夹爪正拿着上一个物体；原点距拍照时夹爪中心（工具 TCP 位置，由手眼标定 `T_flange_color` 推出）不超过此距离的实例以 `HELD_OBJECT` 跳过，不做抓取筛选。
 
 **`grasp_collision`**：夹爪接近通道碰撞检查参数：通道起止距离（`start_distance_m` / `end_distance_m`）、深度容差（`depth_tolerance_m`）、最小聚簇像素数（`minimum_cluster_pixels`）等；通道直径 = 张开的夹爪跨度（`max_opening_m + 2 × finger_thickness_m`）。
 

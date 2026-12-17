@@ -234,3 +234,11 @@ def test_a_rotated_tool_offset_is_applied_after_the_grasp_frame():
     grasps, _ = screen(obs, motion, collision, annotation, vertices, reachable_ik())
     tcp = np.asarray(grasps[0]["T_camera_grasp_tcp"])
     assert np.isclose(abs(tcp[1, 0]), 1.0)  # jaws (object Y) now lie along TCP X
+
+
+def test_held_object_exclusion_defaults_to_8_cm_and_must_be_positive():
+    assert validate_grasp_selection_config({})["held_object_exclusion_m"] == 0.08
+    assert validate_grasp_selection_config({"held_object_exclusion_m": 0.05})["held_object_exclusion_m"] == 0.05
+    for bad in (0, -0.01, float("nan"), "0.1"):
+        with pytest.raises(ValueError, match="held_object_exclusion_m"):
+            validate_grasp_selection_config({"held_object_exclusion_m": bad})

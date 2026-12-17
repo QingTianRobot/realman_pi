@@ -105,6 +105,9 @@ grasp_selection:
   # decision): a 39 deg neck grasp on the top object beat a 1 deg grasp on one 16 mm lower and r hit itself.
   preferred_down_angle_deg: 20.0
   joint_travel_weights: [0.001, 0.001, 0.001, 0.001, 0.001, 1.0]
+  # Pick loop (2026-12-17): the next photo is taken holding the last object at its transit pose; an object whose
+  # origin lies within this distance (m) of the pad centre is that held object and is never a target.
+  held_object_exclusion_m: 0.08
 
 # Collision checks on the frozen depth frame only (no arm links).
 # Grasp-table objects: the finger, palm and wrist boxes, each stretched back along the approach to the

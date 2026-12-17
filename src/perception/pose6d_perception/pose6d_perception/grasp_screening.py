@@ -21,7 +21,7 @@ JAW_ROLLS_DEGREES = (0, 180)
 
 def validate_grasp_selection_config(config=None):
     values = {"maximum_down_angle_deg": 60.0, "preferred_down_angle_deg": None,
-              "joint_travel_weights": [1.0] * 6, **(config or {})}
+              "joint_travel_weights": [1.0] * 6, "held_object_exclusion_m": 0.08, **(config or {})}
     maximum_angle = values["maximum_down_angle_deg"]
     weights = np.asarray(values["joint_travel_weights"], dtype=np.float64)
     if (type(maximum_angle) not in (int, float) or not math.isfinite(maximum_angle)
@@ -36,6 +36,10 @@ def validate_grasp_selection_config(config=None):
                 or not 0 <= preferred <= maximum_angle):
             raise ValueError("grasp_selection.preferred_down_angle_deg must be in 0..maximum_down_angle_deg degrees")
         values["preferred_down_angle_deg"] = float(preferred)
+    held = values["held_object_exclusion_m"]
+    if type(held) not in (int, float) or not math.isfinite(held) or held <= 0:
+        raise ValueError("grasp_selection.held_object_exclusion_m must be a positive distance in metres")
+    values["held_object_exclusion_m"] = float(held)
     values["joint_travel_weights"] = weights.tolist()
     return values
 

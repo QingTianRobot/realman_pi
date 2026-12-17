@@ -343,7 +343,8 @@ class Pose6dPerceptionNode(Node):
                               screening_profiles=list(goal.screening_profiles),
                               plan_nudge=bool(goal.plan_nudge),
                               previous_nudge_direction=previous or None,
-                              plan_start_joint_degrees=start or None)
+                              plan_start_joint_degrees=start or None,
+                              holding_object=bool(goal.holding_object))
             except Canceled:
                 return DetectionOutcome("canceled", "detection canceled")
             except TimeoutError as error:

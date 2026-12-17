@@ -841,3 +841,37 @@ def test_a_given_plan_start_drives_the_plan_and_the_joint_travel():
     default = {}
     detect(motion_frame(), "plug", motion_settings(), FakeVision(), ik(), trace=default)
     assert all(c["joint_travel_score_deg"] > 0 for cs in default["candidates"].values() for c in cs)
+
+
+# 2026-12-17 pick loop: the photo for the next pick is taken holding the last object; FakeVision's object sits at
+# base (0, 0, 0.5) and the camera at base (0, 0, 1) looking down. With T_flange_tcp = I the pad centre is the
+# flange origin, T_flange_color 0.45 m behind the flange puts it at base z 0.55 (5 cm from the object).
+def _holding(behind_m):
+    value = settings()
+    value.T_flange_color = np.array([[1., 0, 0, 0], [0, 1., 0, 0], [0, 0, 1., -behind_m], [0, 0, 0, 1.]])
+    return value
+
+
+def test_the_held_object_is_skipped():
+    trace = {}
+    outcome = detect(frame(), "plug", _holding(0.45), FakeVision(), ik(), trace=trace, holding_object=True)
+    assert outcome.reason == "no_candidate"
+    assert trace["rows"][0]["selection_reason"] == "HELD_OBJECT"
+    assert "夹爪正拿着" in outcome.message
+
+
+def test_an_object_away_from_the_pads_is_kept_while_holding():
+    trace = {}
+    outcome = detect(frame(), "plug", _holding(0.30), FakeVision(), ik(), trace=trace, holding_object=True)
+    assert outcome.reason == "ok", outcome.message
+    assert trace["rows"][0]["selection_status"] == "eligible"
+
+
+def test_not_holding_never_skips_the_object_at_the_pads():
+    outcome = detect(frame(), "plug", _holding(0.45), FakeVision(), ik())
+    assert outcome.reason == "ok", outcome.message
+
+
+def test_holding_without_a_hand_eye_calibration_is_an_invalid_goal():
+    outcome = detect(frame(), "plug", settings(), FakeVision(), ik(), holding_object=True)
+    assert outcome.reason == "invalid_goal" and "T_flange_color" in outcome.message

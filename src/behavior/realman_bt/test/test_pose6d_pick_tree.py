@@ -223,12 +223,13 @@ def _all_moves():
 
 
 AT_THE_BELT = {"descend_fast", "descend", "nudge_down_fast", "nudge_down", "nudge_push"}
+DROP_MOVES = {"transit_back", "drop_pose", "capture_after_drop"}   # 60 % since 2026-12-17, J2 limit 7500
 
 
 def test_moves_near_the_belt_carry_the_shared_current_limit_settings():
     main = _trees()["MainTree"]
     values = {}
-    for key in ("current_limits_ma", "current_limits_belt_ma"):
+    for key in ("current_limits_ma", "current_limits_belt_ma", "current_limits_drop_ma"):
         found = [c for c in main.iter("SetBlackboard") if c.attrib["output_key"] == key]
         assert len(found) == 1
         values[key] = [float(v) for v in found[0].attrib["value"].split(",")]
@@ -238,7 +239,11 @@ def test_moves_near_the_belt_carry_the_shared_current_limit_settings():
     guarded = {m.attrib["name"]: m.attrib["current_limits_ma"] for m in _all_moves() if "current_limits_ma" in m.attrib}
     assert set(guarded) == GUARDED
     for name, value in guarded.items():
-        assert value == ("{current_limits_belt_ma}" if name in AT_THE_BELT else "{current_limits_ma}"), name
+        expected = ("{current_limits_belt_ma}" if name in AT_THE_BELT else
+                    "{current_limits_drop_ma}" if name in DROP_MOVES else "{current_limits_ma}")
+        assert value == expected, name
+    # The drop limits differ only on J2 (7500 for the 60 % moves; 4647 mA at 40 % holding a plug, 2026-12-17).
+    assert values["current_limits_drop_ma"] == [values["current_limits_ma"][0], 7500.0] + values["current_limits_ma"][2:]
     # Every guarded move stops after the shared short sustain (0.05 s) instead of the 0.2 s node default.
     # A literal: a SetBlackboard value is a string and the port reads a double (the dry run rejects the goal).
     assert all(m.attrib.get("current_sustain_sec") == "0.05" for m in _all_moves() if "current_limits_ma" in m.attrib)
@@ -293,11 +298,12 @@ def test_straight_moves_are_fast_except_the_last_30_mm_at_the_object():
     assert names[names.index("descend") + 1] == "close_on_object"
     assert names[names.index("close_on_object") + 1] == "lift_clear"
     speeds = {m.attrib["name"]: m.attrib["velocity_percent"] for m in ET.parse(TREE).getroot().iter("MoveJ")}
-    fast = {"transit", "prepare", "transit_back", "capture_back", "drop_pose", "capture_after_drop",
+    assert {name: speeds[name] for name in DROP_MOVES} == {name: "60" for name in DROP_MOVES}
+    fast = {"transit", "prepare", "capture_back",
             "capture_after_search", "view_default_pose", "view_left_pose", "view_right_pose",
             "view_previous_pose"}
     assert {name: speeds[name] for name in fast} == {name: "40" for name in fast}
-    assert {speed for name, speed in speeds.items() if name not in fast} == {"25"}   # the nudge moves
+    assert {speed for name, speed in speeds.items() if name not in fast | DROP_MOVES} == {"25"}   # the nudge moves
 
 
 def test_a_held_object_goes_straight_to_the_drop_pose():

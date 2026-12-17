@@ -12,6 +12,10 @@ def _trees():
     return {bt.attrib["ID"]: bt for bt in ET.parse(TREE).getroot().findall("BehaviorTree")}
 
 
+def _pick():
+    return _trees()["PickOne"]
+
+
 def _detects(tree):
     return list(tree.iter("DetectPose6dTarget"))
 
@@ -78,7 +82,7 @@ def test_viewpoints_start_overhead_then_the_previous_capture_pose_then_left_and_
 def test_every_return_to_the_capture_pose_goes_to_p():
     moves = {m.attrib["name"]: m.attrib.get("joint_degrees") for m in ET.parse(TREE).getroot().iter("MoveJ")}
     for name in ("capture_back", "capture_after_drop", "capture_after_search", "nudge_from_capture",
-                 "view_default_pose"):
+                 "view_default_pose", "park_at_capture"):
         assert moves[name] == CAPTURE, name
 
 
@@ -86,7 +90,7 @@ def test_nudge_available_and_nudge_failed_reset_per_pick_attempt():
     """nudge_available and nudge_failed must be reset inside pick_attempt (not just at MainTree start)
     so a nudge plan from attempt N never bleeds into attempt N+1."""
     main = _trees()["MainTree"]
-    attempt = main.find(".//Sequence[@name='pick_attempt']")
+    attempt = _pick().find(".//Sequence[@name='pick_attempt']")
     set_bools = {c.attrib["key"]: c.attrib["value"] for c in attempt if c.tag == "SetBool"}
     assert set_bools.get("nudge_available") == "false", "nudge_available must be reset in pick_attempt"
     assert set_bools.get("nudge_failed") == "false", "nudge_failed must be reset in pick_attempt"
@@ -205,7 +209,7 @@ def test_only_an_executed_push_becomes_the_previous_direction():
     assert _detects(trees["FindTarget"])[0].attrib["nudge_executed"] == "{nudge_executed}"
     ok = trees["NudgePile"].find("Fallback/Sequence[@name='nudge']")
     assert ok[-1].attrib == {"key": "nudge_executed", "value": "true"}
-    attempt = trees["MainTree"].find(".//Sequence[@name='pick_attempt']")
+    attempt = trees["PickOne"].find(".//Sequence[@name='pick_attempt']")
     assert {"key": "nudge_executed", "value": "false"} in [c.attrib for c in attempt if c.tag == "SetBool"]
 
 
@@ -214,7 +218,10 @@ GUARDED = {"transit", "prepare", "descend_fast", "descend", "lift_clear", "lift"
            # return moves, guarded since the 2026-12-14 middle-column hit
            "transit_back", "capture_back", "capture_after_search", "nudge_from_capture",
            # the drop pose from the detection (2026-12-17)
-           "drop_pose", "capture_after_drop"}
+           "drop_pose", "capture_after_drop",
+           # the pick loop (2026-12-17): drop pose -> next transit, and P after the 30-pick cap
+           "next_transit", "park_at_capture"}
+DROP_MOVES = {"transit_back", "drop_pose", "capture_after_drop", "park_at_capture"}   # 60 %, J2 limit 7500
 
 
 def _all_moves():
@@ -223,7 +230,6 @@ def _all_moves():
 
 
 AT_THE_BELT = {"descend_fast", "descend", "nudge_down_fast", "nudge_down", "nudge_push"}
-DROP_MOVES = {"transit_back", "drop_pose", "capture_after_drop"}   # 60 % since 2026-12-17, J2 limit 7500
 
 
 def test_moves_near_the_belt_carry_the_shared_current_limit_settings():
@@ -250,7 +256,7 @@ def test_moves_near_the_belt_carry_the_shared_current_limit_settings():
 
 
 def test_back_off_retries_with_a_wait_and_is_not_guarded():
-    back_off = _trees()["MainTree"].find(".//Sequence[@name='back_off']")
+    back_off = _pick().find(".//Sequence[@name='back_off']")
     retry = back_off.find("Retry[@name='back_off_up_retry']")
     up = retry.find(".//MoveL[@name='back_off_up']")
     assert "current_limits_ma" not in up.attrib
@@ -263,10 +269,10 @@ def test_back_off_retries_with_a_wait_and_is_not_guarded():
 
 
 def test_a_motion_failure_after_the_target_was_found_is_a_fault():
-    attempt = _trees()["MainTree"].find(".//Sequence[@name='pick_attempt']")
+    attempt = _pick().find(".//Sequence[@name='pick_attempt']")
     stop = attempt.find("Fallback[@name='pick_or_stop']")
     names = [c.attrib.get("name") for c in stop.find("Sequence[@name='pick_motion']")]
-    assert names[:3] == ["open_to_width", "transit", "prepare"]
+    assert names[:4] == ["next_transit_if_used", "open_to_width", "transit", "prepare"]
     assert names[-3:] == ["transit_back", "capture_if_not_held", "drop_if_held"]
     fault = stop.find("Sequence[@name='motion_fault']")
     assert fault[0].attrib == {"key": "policy_fault", "value": "true"}
@@ -274,7 +280,7 @@ def test_a_motion_failure_after_the_target_was_found_is_a_fault():
 
 
 def test_only_the_first_close_caps_the_squeeze_and_both_need_torque():
-    checks = {c.attrib["name"]: c.attrib for c in _trees()["MainTree"].iter("GripperCloseCheck")}
+    checks = {c.attrib["name"]: c.attrib for c in _pick().iter("GripperCloseCheck")}
     assert checks["close_on_object"].get("max_squeeze_ratio") == "0.75"
     # The re-close after the lift squeezes further on a held object (2026-12-14: 8107 -> 8244 on torque).
     assert "max_squeeze_ratio" not in checks["still_held"]
@@ -284,7 +290,7 @@ def test_only_the_first_close_caps_the_squeeze_and_both_need_torque():
 def test_straight_moves_are_fast_except_the_last_30_mm_at_the_object():
     """2026-12-17: straight moves 30 % (lift_clear 20 %) except the 30 mm next to the object at 10 %;
     free-space MoveJ 40 % (nudge moves 25 %)."""
-    pick = _trees()["MainTree"].find(".//Sequence[@name='pick_and_hold']")
+    pick = _pick().find(".//Sequence[@name='pick_and_hold']")
     moves = [(m.attrib["name"], m.attrib["pose"], m.attrib.get("offset_tool_z_m"), m.attrib.get("offset_z_m"),
               m.attrib["velocity_percent"]) for m in pick if m.tag == "MoveL"]
     assert moves == [
@@ -303,29 +309,49 @@ def test_straight_moves_are_fast_except_the_last_30_mm_at_the_object():
             "capture_after_search", "view_default_pose", "view_left_pose", "view_right_pose",
             "view_previous_pose"}
     assert {name: speeds[name] for name in fast} == {name: "40" for name in fast}
-    assert {speed for name, speed in speeds.items() if name not in fast | DROP_MOVES} == {"25"}   # the nudge moves
+    assert speeds["next_transit"] == "60"
+    assert {speed for name, speed in speeds.items() if name not in fast | DROP_MOVES | {"next_transit"}} == {"25"}
 
 
-def test_a_held_object_goes_straight_to_the_drop_pose():
-    """2026-12-17: holding the object, the arm goes transit_back -> drop pose (from the detection) without
-    capture_back; nothing held (a back-off) returns transit_back -> capture_back and skips the drop."""
-    main = _trees()["MainTree"]
-    assert not [c for c in main.iter("SetBlackboard") if c.attrib["output_key"] == "drop_joint_degrees"]
-    pick_motion = main.find(".//Sequence[@name='pick_motion']")
+def test_a_held_object_is_dropped_while_the_next_target_is_detected():
+    """2026-12-17 pick loop: holding the object, transit_back -> Parallel(detect_next, wait for the photo -> drop
+    pose -> release); without a next target the arm returns to P, with one it stays at the drop pose."""
+    pick = _pick()
+    assert not [c for c in _trees()["MainTree"].iter("SetBlackboard") if c.attrib["output_key"] == "drop_joint_degrees"]
+    pick_motion = pick.find(".//Sequence[@name='pick_motion']")
     capture_if, drop_if = pick_motion[-2], pick_motion[-1]
     held, capture = list(capture_if)
-    assert (capture_if.tag, held.tag, held.attrib["key"], held.attrib["expected"]) == (
-        "Fallback", "CheckBool", "pose6d_pick_ok", "true")
-    assert (capture.tag, capture.attrib["name"]) == ("MoveJ", "capture_back")
+    assert (held.attrib["key"], held.attrib["expected"], capture.attrib["name"]) == ("pose6d_pick_ok", "true", "capture_back")
     skip, drop = list(drop_if)
-    assert (drop_if.tag, skip.tag, skip.attrib["key"], skip.attrib["expected"]) == ("Fallback", "CheckBool", "pose6d_pick_ok", "false")
-    assert [(c.tag, c.attrib["name"]) for c in drop] == [
-        ("MoveJ", "drop_pose"), ("GripperOpenTo", "drop_release"), ("MoveJ", "capture_after_drop")]
-    assert drop[0].attrib["joint_degrees"] == "{drop_joint_degrees}"
-    assert drop[2].attrib["joint_degrees"] == capture.attrib["joint_degrees"]
-    root = ET.parse(TREE).getroot()
-    for detect in root.iter("DetectPose6dTarget"):
-        assert detect.attrib.get("drop_joint_degrees") == "{drop_joint_degrees}", detect.attrib["name"]
+    assert (skip.attrib["key"], skip.attrib["expected"]) == ("pose6d_pick_ok", "false")
+    assert [(c.tag, c.attrib.get("key"), c.attrib.get("value")) for c in drop[:2]] == [
+        ("SetBool", "next_captured", "false"), ("SetBool", "next_done", "false")]
+    parallel = drop.find("Parallel[@name='drop_and_look']")
+    assert parallel.attrib == {"name": "drop_and_look", "success_count": "-1", "failure_count": "1"}
+    look, drop_now = list(parallel)
+    assert (look.attrib["name"], drop_now.attrib["name"]) == ("look_next", "drop_now")
+    detect = look.find(".//DetectPose6dTarget")
+    assert detect.attrib["name"] == "detect_next"
+    assert detect.attrib["plan_start_joint_degrees"] == "{drop_joint_degrees}"
+    assert detect.attrib["holding_object"] == "true"
+    assert detect.attrib.get("plan_nudge", "false") == "false"
+    assert detect.attrib["captured"] == "{next_captured}" and detect.attrib["fault"] == "{next_fault}"
+    assert detect.attrib["screening_profiles"] == "strict,relaxed" and detect.attrib["require_drop_pose"] == "true"
+    for port in ("object_position", "transit_joint_degrees", "prepare_joint_degrees", "prepare_pose", "grasp_pose",
+                 "required_opening_m", "grasp_width_m", "drop_joint_degrees"):
+        assert detect.attrib[port] == "{next_" + port + "}", port
+    assert look[-1].attrib == {"key": "next_done", "value": "true"}
+    wait = drop_now[0]
+    assert wait.tag == "ForceSuccess" and wait[0].tag == "Retry"
+    checks = [c.attrib for c in wait.iter("CheckBool")]
+    assert checks == [{"key": "next_captured", "expected": "true"}, {"key": "next_done", "expected": "true"}]
+    assert [(c.tag, c.attrib["name"]) for c in drop_now[1:]] == [("MoveJ", "drop_pose"), ("GripperOpenTo", "drop_release")]
+    assert drop_now[1].attrib["joint_degrees"] == "{drop_joint_degrees}"
+    no_next = drop.find("Fallback[@name='capture_if_no_next']")
+    assert no_next[0].attrib == {"key": "have_next", "expected": "true"}
+    assert no_next[1].attrib["name"] == "capture_after_drop" and no_next[1].attrib["joint_degrees"] == CAPTURE
+    for found in _trees()["FindTarget"].iter("DetectPose6dTarget"):
+        assert found.attrib.get("drop_joint_degrees") == "{drop_joint_degrees}", found.attrib["name"]
 
 
 def test_a_round_that_saw_nothing_ends_the_search():
@@ -362,3 +388,48 @@ def test_the_executor_registers_parallel_and_force_success():
 def test_the_executor_registers_every_node_the_pick_tree_uses():
     used = {node.tag for node in ET.parse(TREE).getroot().iter()} - {"root", "BehaviorTree", "SubTree"}
     assert used <= _registered_node_types(), sorted(used - _registered_node_types())
+
+
+def test_the_run_repeats_one_pick_until_the_belt_is_empty_or_30_picks():
+    main = _trees()["MainTree"]
+    report = main.find(".//Fallback[@name='pick_or_report']")
+    loop_and_park, belt = list(report)
+    repeat = loop_and_park.find("Repeat[@name='pick_loop']")
+    assert repeat.attrib["num_cycles"] == "30"
+    assert [(c.tag, c.attrib.get("ID")) for c in repeat] == [("SubTree", "PickOne")]
+    park = loop_and_park.find("Fallback[@name='park_after_cap']")
+    assert park[0].attrib == {"key": "have_next", "expected": "false"}
+    assert park[1].attrib["name"] == "park_at_capture" and park[1].attrib["joint_degrees"] == CAPTURE
+    assert belt.attrib == {"name": "belt_empty", "key": "belt_empty", "expected": "true"}
+    top = {c.attrib["key"]: c.attrib["value"] for c in main.find("Sequence[@name='pose6d_pick_run']") if c.tag == "SetBool"}
+    assert top["have_next"] == "false"
+
+
+def test_a_next_target_is_used_once_and_moved_to_from_the_drop_pose():
+    attempt = _pick().find(".//Sequence[@name='pick_attempt']")
+    resets = {c.attrib["key"]: c.attrib["value"] for c in attempt if c.tag == "SetBool"}
+    assert resets["next_used"] == "false" and resets["next_fault"] == "false"
+    choose = attempt.find("Fallback[@name='target_or_search']")
+    use, search = list(choose)
+    assert use.attrib["name"] == "use_next_target" and (search.tag, search.attrib["ID"]) == ("SubTree", "FindTarget")
+    assert use[0].attrib == {"key": "have_next", "expected": "true"}
+    assert use[1].attrib == {"key": "have_next", "value": "false"}
+    copies = {c.attrib["output_key"]: c.attrib["value"] for c in use if c.tag == "SetBlackboard"}
+    assert copies == {k: "{next_" + k + "}" for k in ("transit_joint_degrees", "prepare_joint_degrees", "prepare_pose",
+                                                     "grasp_pose", "required_opening_m", "grasp_width_m",
+                                                     "object_position")}
+    assert use[-1].attrib == {"key": "next_used", "value": "true"}
+    first = attempt.find(".//Sequence[@name='pick_motion']")[0]
+    assert first.attrib["name"] == "next_transit_if_used"
+    assert first[0].attrib == {"key": "next_used", "expected": "false"}
+    assert first[1].attrib["name"] == "next_transit" and first[1].attrib["joint_degrees"] == "{transit_joint_degrees}"
+
+
+def test_a_failed_next_detection_ends_the_run_after_the_drop():
+    attempt = _pick().find(".//Sequence[@name='pick_attempt']")
+    names = [c.attrib.get("name") for c in attempt]
+    assert names[-2:] == [None, "next_detection_ok"]   # CheckBool pose6d_pick_ok, then the fault check
+    check = attempt.find("Fallback[@name='next_detection_ok']")
+    assert check[0].attrib == {"key": "next_fault", "expected": "false"}
+    assert [c.attrib for c in check[1]] == [{"key": "policy_fault", "value": "true"},
+                                           {"name": "stopped_on_fault", "key": "policy_fault", "expected": "false"}]

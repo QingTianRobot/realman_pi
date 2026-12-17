@@ -172,10 +172,12 @@ def test_only_an_executed_push_becomes_the_previous_direction():
     assert {"key": "nudge_executed", "value": "false"} in [c.attrib for c in attempt if c.tag == "SetBool"]
 
 
-GUARDED = {"transit", "prepare", "descend_fast", "descend", "lift_clear", "lift", "set_down_fast", "set_down", "leave",
+GUARDED = {"transit", "prepare", "descend_fast", "descend", "lift_clear", "lift",
            "nudge_transit", "nudge_above", "nudge_down_fast", "nudge_down", "nudge_push", "nudge_up", "nudge_transit_back",
            # return moves, guarded since the 2026-12-14 middle-column hit
-           "transit_back", "capture_back", "capture_after_search", "nudge_from_capture"}
+           "transit_back", "capture_back", "capture_after_search", "nudge_from_capture",
+           # the drop at the taught pose (2026-12-17)
+           "drop_pose", "capture_after_drop"}
 
 
 def _all_moves():
@@ -183,7 +185,7 @@ def _all_moves():
     return [m for tag in ("MoveJ", "MoveL") for m in root.iter(tag)]
 
 
-AT_THE_BELT = {"descend_fast", "descend", "set_down_fast", "set_down", "nudge_down_fast", "nudge_down", "nudge_push"}
+AT_THE_BELT = {"descend_fast", "descend", "nudge_down_fast", "nudge_down", "nudge_push"}
 
 
 def test_moves_near_the_belt_carry_the_shared_current_limit_settings():
@@ -219,7 +221,7 @@ def test_a_motion_failure_after_the_target_was_found_is_a_fault():
     stop = attempt.find("Fallback[@name='pick_or_stop']")
     names = [c.attrib.get("name") for c in stop.find("Sequence[@name='pick_motion']")]
     assert names[:3] == ["open_to_width", "transit", "prepare"]
-    assert names[-2:] == ["transit_back", "capture_back"]
+    assert names[-3:] == ["transit_back", "capture_back", "drop_if_held"]
     fault = stop.find("Sequence[@name='motion_fault']")
     assert fault[0].attrib == {"key": "policy_fault", "value": "true"}
     assert fault[1].attrib["name"] == "stopped_on_motion_fault"
@@ -235,8 +237,8 @@ def test_only_the_first_close_caps_the_squeeze_and_both_need_torque():
 
 def test_straight_moves_are_fast_except_the_last_30_mm_at_the_object():
     """2026-12-16: free-space straight moves run at 20 %; the 30 mm next to the object (offset_tool_z_m -0.03,
-    back along the approach line) runs at 10 % (5 % in the first version) going down, coming up and setting down. MoveJ runs at 25 %."""
-    pick = _trees()["MainTree"].find(".//Sequence[@name='pick_and_put_back']")
+    back along the approach line) runs at 10 % (5 % in the first version) going down and coming up. MoveJ runs at 25 %."""
+    pick = _trees()["MainTree"].find(".//Sequence[@name='pick_and_hold']")
     moves = [(m.attrib["name"], m.attrib["pose"], m.attrib.get("offset_tool_z_m"), m.attrib.get("offset_z_m"),
               m.attrib["velocity_percent"]) for m in pick if m.tag == "MoveL"]
     assert moves == [
@@ -244,12 +246,31 @@ def test_straight_moves_are_fast_except_the_last_30_mm_at_the_object():
         ("descend", "{grasp_pose}", None, None, "10"),
         ("lift_clear", "{grasp_pose}", "-0.03", None, "10"),
         ("lift", "{prepare_pose}", None, None, "20"),
-        ("set_down_fast", "{grasp_pose}", "-0.03", "0.003", "20"),
-        ("set_down", "{grasp_pose}", None, "0.003", "10"),
-        ("leave", "{prepare_pose}", None, None, "20"),
     ]
     # The grasp check closes right after the slow descend, and lift_clear comes straight after the close.
     names = [c.attrib.get("name") for c in pick]
     assert names[names.index("descend") + 1] == "close_on_object"
     assert names[names.index("close_on_object") + 1] == "lift_clear"
     assert {m.attrib["velocity_percent"] for m in ET.parse(TREE).getroot().iter("MoveJ")} == {"25"}
+
+
+def test_a_held_object_is_dropped_at_the_taught_pose_after_the_return_to_capture():
+    """2026-12-17: the object is no longer set back down where it was picked. Holding it, the arm returns to the
+    capture pose as before, moves to the taught drop pose, opens and goes back to the capture pose; a run that
+    backed off holds nothing and skips the drop."""
+    main = _trees()["MainTree"]
+    assert main.find(".//*[@name='set_down']") is None and main.find(".//*[@name='leave']") is None
+    pick_motion = main.find(".//Sequence[@name='pick_motion']")
+    names = [c.attrib.get("name") for c in pick_motion]
+    assert names[-3:] == ["transit_back", "capture_back", "drop_if_held"]
+    drop_if_held = pick_motion[-1]
+    assert drop_if_held.tag == "Fallback"
+    skip, drop = list(drop_if_held)
+    assert (skip.tag, skip.attrib["key"], skip.attrib["expected"]) == ("CheckBool", "pose6d_pick_ok", "false")
+    assert [(c.tag, c.attrib["name"]) for c in drop] == [
+        ("MoveJ", "drop_pose"), ("GripperOpenTo", "drop_release"), ("MoveJ", "capture_after_drop")]
+    assert drop[0].attrib["joint_degrees"] == "{drop_joint_degrees}"
+    taught = [c.attrib["value"] for c in main.iter("SetBlackboard") if c.attrib["output_key"] == "drop_joint_degrees"]
+    assert len(taught) == 1 and len(taught[0].split(",")) == 6
+    capture = pick_motion.find("MoveJ[@name='capture_back']").attrib["joint_degrees"]
+    assert drop[2].attrib["joint_degrees"] == capture

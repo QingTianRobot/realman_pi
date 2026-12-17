@@ -23,9 +23,9 @@ robots:
         pose:
           # Tool origin in metres; Euler angles are intentionally not authoritative.
           # Gripper pad centre (the grasp point pose6d plans for); the fingertips are pose6d's
-          # motion_plan.gripper.tip_beyond_tcp_m further out. 0.200 m on all three arms since 2026-12-16 (the
-          # reworked gripper mechanism): r was tuned to 0.200 by its tool calibration and grasp runs on 2026-12-15/16
-          # (descent short at 0.210); l was 0.212 (URDF pad centre + 14 mm mount) and m 0.25 before.
+          # motion_plan.gripper.tip_beyond_tcp_m further out. 0.200 m on l and m since 2026-12-16 (the reworked
+          # gripper mechanism, same as r); l was 0.212 (URDF pad centre + 14 mm mount) and m 0.25 before. r is 0.190
+          # since 2026-12-17 (see r below).
           xyz_m: [0.0, 0.0, 0.200]
           # Unit quaternion in w, x, y, z order; loader normalizes valid input.
           quaternion_wxyz: [1.0, 0.0, 0.0, 0.0]
@@ -78,8 +78,10 @@ robots:
         ros_frame_id: r/tool/tcpgrip
         pose:
           # Pad centre: 0.231 from a 2026-12-10 ruler check (fingertips ~260 mm), 0.210 then 0.200 from the tool
-          # calibration and grasp runs on 2026-12-15 (descent short at 0.210, -10 mm); kept with the reworked gripper.
-          xyz_m: [0.0, 0.0, 0.200]
+          # calibration and grasp runs on 2026-12-15 (descent short at 0.210, -10 mm), kept with the reworked gripper.
+          # 0.190 since 2026-12-17 (user decision): 14 mm neck grasps closed but slipped out on the lift at 0.200
+          # (5 of 6 that day), so the pads go 10 mm deeper.
+          xyz_m: [0.0, 0.0, 0.190]
           quaternion_wxyz: [1.0, 0.0, 0.0, 0.0]
         payload_kg: 0.80
         center_of_mass_m: [0.0, 0.0, 0.060]

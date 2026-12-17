@@ -118,6 +118,14 @@ ros2 service call /l/coordinates/select_work realman_msgs/srv/SelectFrame "{name
 后可以再次运行。最终快照在 `logs/behavior-trees/<run-id>/runtime.json`，halt 后 `root_status` 可能为
 `IDLE`，应结合 `tick_stats` 和 `events` 判断本次结果。
 
+启动日志停在 `Action /<arm>/execute_motion is not ready; behavior tree not started`（:8765 上表现为
+一直显示“等待机械臂 Action 就绪…”，最后报启动失败）时，入口最多等待 `BT_ACTION_TIMEOUT_SEC`（默认
+30 s），直接读取 DDS 图，检查 `/<arm>/execute_motion/_action/status` 有没有发布者，不经过 ros2 daemon。
+因此这条报错表示该臂的 driver 确实没有提供 Action：先看该臂的 `joint_states` 和 driver 日志。手动排查时，如果
+`ros2 action info` 抛出 `!rclpy.ok()`，说明是容器里的 ros2 daemon 卡住了，与 driver 无关；执行
+`ros2 daemon stop && ros2 daemon start` 后再查。2026-12-17 之前的入口依赖 daemon，所以 daemon 卡住时，
+即使 driver 正常，每次启动也都会这样超时。
+
 客户端收到 `UNKNOWN`、driver 却报告 `SUCCEEDED` 时，在实际 driver 容器中检查
 `/l|m|r/execute_motion` 的 Action Server 数量。同一 ROS domain 中存在多套同名 driver 会干扰结果路由，
 需要隔离运行图；仅释放叶节点 client 或将 UNKNOWN 当作成功无法解决问题。检查命令、其他可能原因和

@@ -342,7 +342,9 @@ Replay 的 Pika 会话上限就是 `pika_velocity` 的当前值：`0.25 m/s` 线
 单臂启动器会先在容器内启动只读监视器网页，再等待所选 `/l|m|r/execute_motion` Action Server；
 `three` 模式会等待 `/l/execute_motion`、`/m/execute_motion`、`/r/execute_motion` 三路 Action Server
 就绪；因此驱动尚未完成 ROS 图发现时，网页也能立即打开并显示等待状态，而执行器仍不会在
-Action 未就绪时启动。可视化网页由同一容器在宿主网络监听 `0.0.0.0:8080`，地址为
+Action 未就绪时启动。就绪判断在入口脚本 `action_server_ready` 中用 rclpy 直接读取 DDS 图（`<action>/_action/status`
+至少有一个发布者），不使用依赖 ros2 daemon 的 `ros2 action info`，因此容器里的 daemon 卡住时不会误报
+未就绪。可视化网页由同一容器在宿主网络监听 `0.0.0.0:8080`，地址为
 `http://<host>:8080/`。这是运行监视器，不是行为树编辑器：页面从 `GET /api/runtime`
 读取执行器原子写入的快照，不提供加载、保存、Tick 或 Run 控件，也不会向 ROS Action
 发送请求。容器以 `BT_READ_ONLY=true` 启动 `bt_server`，所有 `/api/` 写入请求都会返回

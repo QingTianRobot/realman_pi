@@ -129,6 +129,15 @@ def test_selection_config_defaults_to_sdk_equal_joint_weights():
     assert weighted_joint_travel([10, 0, 0, 0, 0, 0], [0] * 6, [2, 1, 1, 1, 1, 1]) == 20.
 
 
+def test_preferred_down_angle_is_optional_and_within_the_maximum():
+    assert validate_grasp_selection_config()["preferred_down_angle_deg"] is None
+    assert validate_grasp_selection_config({"maximum_down_angle_deg": 40, "preferred_down_angle_deg": 20}
+                                           )["preferred_down_angle_deg"] == 20.
+    for bad in (-1, 41, float("nan"), "20", True):
+        with pytest.raises(ValueError, match="preferred_down_angle_deg"):
+            validate_grasp_selection_config({"maximum_down_angle_deg": 40, "preferred_down_angle_deg": bad})
+
+
 def test_wapr_reliability_classification_marks_low_poses_deprecated_first():
     source = [{"status": "ok", "within_group": 10.0},
               {"status": "ok", "within_group": 9.99}, {"status": "failed"}]

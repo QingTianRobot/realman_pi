@@ -100,6 +100,10 @@ wapr_reliability:
 
 grasp_selection:
   maximum_down_angle_deg: 40.0
+  # Across objects, only grasps at most this far from vertical take part while any object has one (then highest
+  # object first as before); steeper grasps up to maximum_down_angle_deg are the fallback. 2026-12-17 (user
+  # decision): a 39 deg neck grasp on the top object beat a 1 deg grasp on one 16 mm lower and r hit itself.
+  preferred_down_angle_deg: 20.0
   joint_travel_weights: [0.001, 0.001, 0.001, 0.001, 0.001, 1.0]
 
 # Collision checks on the frozen depth frame only (no arm links).

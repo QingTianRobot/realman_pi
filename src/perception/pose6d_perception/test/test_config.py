@@ -59,8 +59,8 @@ def test_repo_config_has_the_documented_sections():
         assert key in settings, key
     assert settings["grasp_target"]["tool_name"] == "tcpgrip"
     robots = read_yaml(REPO_CONFIG / "ros/realman_coordinates.yaml")["robots"]
-    # Pad centre at flange +0.200 m since the reworked gripper (2026-12-16); r 0.190 since 2026-12-17.
-    tcp_length = {"l": 0.2, "m": 0.2, "r": 0.19}
+    # Pad centre at flange +0.200 m since the reworked gripper (2026-12-16); r 0.195 since 2026-12-17.
+    tcp_length = {"l": 0.2, "m": 0.2, "r": 0.195}
     for arm, robot in robots.items():
         assert robot["default_tool"] == "tcpgrip", arm
         assert robot["tools"]["tcpgrip"]["pose"]["xyz_m"] == [0.0, 0.0, tcp_length[arm]], arm
@@ -74,7 +74,7 @@ def test_loads_models_profile_and_tool(tmp_path):
     assert settings.models["eu_plug"]["model_sha256"] == digest
     assert settings.models["eu_plug"]["annotation"]["grasps"][0]["grasp_id"] == "top"
     assert settings.tool_name == "tcpgrip"
-    assert np.allclose(settings.T_flange_tcp[:3, 3], [0, 0, .19])   # r tcpgrip (2026-12-17)
+    assert np.allclose(settings.T_flange_tcp[:3, 3], [0, 0, .195])   # r tcpgrip (2026-12-17)
     assert settings.models["eu_plug"]["vertices_obj"].shape == (8, 3)
     assert settings.gripper["closing_axis"] == "y"
     assert np.asarray(settings.profile["workspace_m"]).shape == (2, 3)

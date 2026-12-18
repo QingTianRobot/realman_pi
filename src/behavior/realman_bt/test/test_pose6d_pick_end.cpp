@@ -48,7 +48,8 @@ struct DetectResult {
   bool seen{true};
   bool fault{false};
   bool nudge{false};
-  bool found{false};   // a graspable target: the detection succeeds
+  bool found{false};         // a graspable target: the detection succeeds
+  std::string object_position;  // written to object_position port on success (empty = do not write)
 };
 
 // What the stubs do in one scenario, and what they saw.
@@ -59,8 +60,9 @@ struct World {
   int delays{0};                                           // Delay leaves ticked (instant in this test)
   std::function<DetectResult(const std::string& name, int call)> detect =
       [](const std::string&, int) { return DetectResult{}; };
-  std::vector<std::string> motions;     // motion/gripper leaves ticked, in order
-  std::vector<std::string> detections;  // detection leaves ticked, in order
+  std::vector<std::string> motions;             // motion/gripper leaves ticked, in order
+  std::vector<std::string> detections;          // detection leaves ticked, in order
+  std::vector<std::string> avoid_positions_seen; // avoid_positions each detection saw, in order
 };
 
 World* world = nullptr;
@@ -126,6 +128,16 @@ struct DelayStub final : bt_core::ActionNode {
 struct RememberAvoidPositionStub final : MotionStub {
   using MotionStub::MotionStub;
   static bt_core::PortsList providedPorts() { return stringPorts({"position", "list"}); }
+  NodeStatus tick() override {
+    const NodeStatus base = MotionStub::tick();
+    if (base != NodeStatus::SUCCESS) return base;
+    const std::string position = getInput<std::string>("position").value_or("");
+    if (!position.empty()) {
+      const std::string list = getInput<std::string>("list").value_or("");
+      setOutput<std::string>("list", list.empty() ? position : list + ";" + position);
+    }
+    return NodeStatus::SUCCESS;
+  }
 };
 
 // Writes its outputs the way DetectPose6dTargetNode does on a no_object / no_candidate / error result.
@@ -147,6 +159,7 @@ class DetectStub final : public bt_core::ActionNode {
     setOutput<bool>("objects_seen", false);
     if (plans) setOutput<bool>("nudge_available", false);
     world->detections.push_back(name());
+    world->avoid_positions_seen.push_back(getInput<std::string>("avoid_positions").value_or(""));
     if (config().port_remap.count("captured")) setOutput<bool>("captured", true);
     const DetectResult result = world->detect(name(), static_cast<int>(world->detections.size()));
     if (result.fault) {
@@ -155,6 +168,7 @@ class DetectStub final : public bt_core::ActionNode {
     }
     setOutput<bool>("objects_seen", result.seen);
     if (plans && result.nudge) setOutput<bool>("nudge_available", true);
+    if (result.found && !result.object_position.empty()) setOutput<std::string>("object_position", result.object_position);
     return result.found ? NodeStatus::SUCCESS : NodeStatus::FAILURE;  // else no_object / no_candidate
   }
 };
@@ -482,6 +496,40 @@ void testThirtyPicksEndAtTheCapturePose() {
   assert(r.failed_ends.empty());
 }
 
+// Pick 1 attempt 1 fails (back-off), remembers the object position in failed_positions; that
+// position is visible to remaining attempts inside pick 1 (same PickOne). Pick 2 starts a new
+// PickOne, so pick_one_reset clears failed_positions to "" before RetryUnlessFault, meaning the
+// backed-off position from pick 1 is NOT in avoid_positions for pick 2's detection.
+void testFailedPositionsResetBetweenPicks() {
+  static const std::string kObjectPos = "0.42,0.0,0.05";
+  World w;
+  // Two objects at the same representative position: pick 1 backs off (descend fails on call 1),
+  // then succeeds on call 2; pick 2 also succeeds; the final drop finds no next target.
+  w.detect = [](const std::string& name, int) {
+    const bool left = static_cast<int>(count(world->motions, "lift")) < 2;
+    return DetectResult{left, false, false, left, left ? kObjectPos : ""};
+  };
+  // descend fails on call 1 (pick 1 attempt 1 -> back-off); succeeds on call 2 (pick 1 attempt 2).
+  w.fail_calls = {{"descend", {1}}};
+  const Run r = run(w);
+  assert(r.status == NodeStatus::SUCCESS);
+  assert(r.belt_empty);
+  // skip_next_time ran once (the back-off in pick 1 attempt 1 set failed_positions to kObjectPos).
+  assert(count(w.motions, "skip_next_time") == 1);
+  // Within pick 1 attempt 2, avoid_positions is still kObjectPos (not yet reset for pick 1).
+  // After pick 1 completes (pick_one_reset fires before pick 2's RetryUnlessFault), pick 2's
+  // detect_default sees avoid_positions="" — the key assertion of this test.
+  // detections[0]: detect_default, pick 1 attempt 1 → avoid_positions="" (before back-off)
+  // detections[1]: detect_default, pick 1 attempt 2 → avoid_positions=kObjectPos (from back-off)
+  // detections[2]: detect_next, pick 1 drop    → avoid_positions=kObjectPos
+  // detections[3]: detect_next, pick 2 drop    → avoid_positions="" (pick 2 reset at start)
+  // detections[4..7]: full search for pick 3   → avoid_positions="" (pick 3 reset at start)
+  assert(w.avoid_positions_seen[0].empty());                       // pick 1 attempt 1 starts fresh
+  assert(w.avoid_positions_seen[1] == kObjectPos);                 // pick 1 attempt 2 sees back-off
+  assert(w.avoid_positions_seen[3].empty());                       // pick 2 reset clears it
+  assert(r.failed_ends == std::vector<std::string>{"stop_search"});
+}
+
 }  // namespace
 
 int main() {
@@ -502,6 +550,7 @@ int main() {
   testFailedPickOfANextTargetSearchesAgain();
   testDetectionErrorWhileDroppingStopsAfterTheDrop();
   testThirtyPicksEndAtTheCapturePose();
-  std::cout << "test_pose6d_pick_end: 17 scenarios passed\n";
+  testFailedPositionsResetBetweenPicks();
+  std::cout << "test_pose6d_pick_end: 18 scenarios passed\n";
   return 0;
 }

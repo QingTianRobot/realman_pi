@@ -354,6 +354,22 @@ def test_a_held_object_is_dropped_while_the_next_target_is_detected():
         assert found.attrib.get("drop_joint_degrees") == "{drop_joint_degrees}", found.attrib["name"]
 
 
+def test_wait_for_photo_bound_is_20_s_at_20_hz_with_no_delay():
+    """wait_for_photo: Retry(400) over Fallback{CheckBool next_captured, CheckBool next_done, AlwaysFailure}.
+    No Delay inside the Fallback: DelayNode returns RUNNING on its first tick, which would make each attempt
+    cost two ticks (~100 ms at 20 Hz) and push the bound to ~80 s. Without it, one tick per attempt gives
+    400 ticks ÷ 20 Hz ≈ 20 s. 20 Hz is the executor's default tick_rate_hz (src/realman_bt_executor_node.cpp
+    declare_parameter default; bt-start passes no YAML override for pose6d_pick runs)."""
+    retry = _trees()["PickOne"].find(".//Retry[@name='wait_for_photo']")
+    assert retry.attrib["num_attempts"] == "400"
+    fallback = retry[0]
+    assert fallback.tag == "Fallback"
+    # No Delay child anywhere inside wait_for_photo (would double the ticks per attempt).
+    assert fallback.find(".//Delay") is None
+    # The fallback's children: two CheckBool gates and AlwaysFailure to consume the attempt.
+    assert [c.tag for c in fallback] == ["CheckBool", "CheckBool", "AlwaysFailure"]
+
+
 def test_a_round_that_saw_nothing_ends_the_search():
     """2026-12-17: an empty belt used to be looked at for all 3 rounds (~20 s more). mark_empty_round sets
     empty_round only when no fault happened and every viewpoint ran its detection and saw nothing; the next
@@ -403,6 +419,29 @@ def test_the_run_repeats_one_pick_until_the_belt_is_empty_or_30_picks():
     assert belt.attrib == {"name": "belt_empty", "key": "belt_empty", "expected": "true"}
     top = {c.attrib["key"]: c.attrib["value"] for c in main.find("Sequence[@name='pose6d_pick_run']") if c.tag == "SetBool"}
     assert top["have_next"] == "false"
+    assert top["max_picks_reached"] == "false"
+
+
+def test_max_picks_reached_is_logged_after_the_cap():
+    """max_picks_reached: a SetBool (registered, always succeeds) placed after the Repeat(30) in
+    pick_until_empty. It fires only when the safety cap is hit, so the run log distinguishes the
+    30-pick cap from a belt-empty exit (belt_empty check in pick_or_report)."""
+    main = _trees()["MainTree"]
+    seq = main.find(".//Sequence[@name='pick_until_empty']")
+    children = list(seq)
+    # children[0] = Repeat, children[1] = SetBool max_picks_reached, children[2] = Fallback park_after_cap
+    assert children[1].tag == "SetBool" and children[1].attrib["name"] == "max_picks_reached"
+    assert children[1].attrib == {"name": "max_picks_reached", "key": "max_picks_reached", "value": "true"}
+
+
+def test_failed_positions_reset_at_start_of_each_pick():
+    """failed_positions is reset to "" before RetryUnlessFault in every PickOne so a position that
+    backed off in pick N is not permanently skipped in pick N+1."""
+    pick = _trees()["PickOne"]
+    root = list(pick)[0]
+    assert root.tag == "Sequence" and root.attrib.get("name") == "pick_one_reset"
+    assert root[0].tag == "SetBlackboard" and root[0].attrib == {"output_key": "failed_positions", "value": ""}
+    assert root[1].tag == "RetryUnlessFault" and root[1].attrib.get("name") == "pose6d_pick"
 
 
 def test_a_next_target_is_used_once_and_moved_to_from_the_drop_pose():
@@ -417,7 +456,7 @@ def test_a_next_target_is_used_once_and_moved_to_from_the_drop_pose():
     copies = {c.attrib["output_key"]: c.attrib["value"] for c in use if c.tag == "SetBlackboard"}
     assert copies == {k: "{next_" + k + "}" for k in ("transit_joint_degrees", "prepare_joint_degrees", "prepare_pose",
                                                      "grasp_pose", "required_opening_m", "grasp_width_m",
-                                                     "object_position")}
+                                                     "drop_joint_degrees", "object_position")}
     assert use[-1].attrib == {"key": "next_used", "value": "true"}
     first = attempt.find(".//Sequence[@name='pick_motion']")[0]
     assert first.attrib["name"] == "next_transit_if_used"

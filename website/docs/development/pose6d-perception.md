@@ -315,13 +315,21 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 ### 抓取循环（2026-12-17）
 
-一次运行抓到料带为空（或故障、连续 3 次失败、30 次上限）；拿着物体回到过渡位后，下一次识别（`detect_next`，`plan_start_joint_degrees` = 放料位姿，`holding_object=true`，不规划推拨）与放料并行，放料等拍照完成（`captured`）再走；有下一个目标时从放料位姿直接 `next_transit`（MoveJ，60 %，`current_limits_ma`）跳到它的过渡位，没有就 `park_at_capture`（MoveJ，60 %，`current_limits_drop_ma`）回 P 走原来的四视点搜索；`detect_next` 出错时放完料回 P 后以 `stopped_on_fault` 结束；`pick_series` 和 :8765 启动按钮现在每次都会清空整条料带；dry run 时每次识别都"找到"目标，会跑满 30 次。
+一次运行抓到料带为空（或故障、一个物体推拨 2 轮后仍抓不到、30 次上限）；拿着物体回到过渡位后，下一次识别（`detect_next`，`plan_start_joint_degrees` = 放料位姿，`holding_object=true`，不规划推拨）与放料并行，放料等拍照完成（`captured`）再走；有下一个目标时从放料位姿直接 `next_transit`（MoveJ，60 %，`current_limits_ma`）跳到它的过渡位，没有就 `park_at_capture`（MoveJ，60 %，`current_limits_drop_ma`）回 P 走原来的四视点搜索；`detect_next` 出错时放完料回 P 后以 `stopped_on_fault` 结束；`pick_series` 和 :8765 启动按钮现在每次都会清空整条料带；dry run 时每次识别都"找到"目标，会跑满 30 次。
 
 每次 PickOne 开始时 `failed_positions` 重置为空，因此一个物体的回退记录不会屏蔽下一个物体（同一次 PickOne 的三次重试仍共享同一份列表）。
 
 放料后等待 `detect_next` 拍照完成用 `Retry num_attempts="400"` 轮询 `CheckBool`，不加 `Delay` 节点：每次尝试一个执行器 tick；以默认 20 Hz 计，等待上限约 400 ÷ 20 = 20 s（早期版本有 `Delay delay_ms="50"`，`DelayNode` 第一个 tick 返回 RUNNING、到时后返回 SUCCESS，再由 `AlwaysFailure` 失败，每次尝试消耗 2–3 个 tick，实际上限约 40–60 s）。
 
 30 次抓取到上限时 `Repeat` 成功退出，树随即置 `max_picks_reached=true`，日志里能区分上限退出（`max_picks_reached`）和料带为空退出（`belt_empty`）。之后若 `have_next=true`（`detect_next` 已经找到了下一个目标），仍需 `park_at_capture` 把手臂送回 P；`park_at_capture` 和 `capture_after_drop` 走同一条 P 点路径，但都是固定关节角（不经过识别路径检查）。
+
+#### 卡住的物体推拨后再试（2026-12-18）
+
+一个物体用完 3 次尝试（3 次抓取失败，或失败后搜索在所有视点都找不到可抓的）且没有故障时，`PickOne` 置 `object_stuck=true` 后失败；外层 `PickWithPush` 这时先推一次料堆，再完整地重跑一次 `PickOne`（3 次尝试、清空回避列表），最多 2 轮（用户决定）。只看"没有故障"：运动失败或过流、识别出错、拍照失败、推拨失败都照旧以故障结束，料带为空也照旧成功结束，不会推。
+
+推拨每次都在 P 重新识别一次来规划（`detect_push_plan`，`plan_nudge=true`，回避列表还是这个物体的失败位置，所以规划器先推失败过的物体，原因 `failed_object`）：失败的抓取会在回退时碰动物体，之前的推拨计划可能已经过时。这次识别若直接找到可抓的目标就不推，直接重跑 `PickOne`；既没有目标也没有推拨计划时以 `stopped_no_push_plan` 结束。2 轮之后仍卡住时整棵树失败（不是料带为空）。
+
+第 150 次实跑（2026-12-18）就是这种情况：两次 9 mm 抓取没夹住，回避列表屏蔽了它们，第三次尝试的三轮搜索都没有可抓的目标；最后一轮 P 点识别其实已经规划好推拨失败物体，但搜索轮数已用完，推拨没有执行，整次运行在只抓到 1 个物体后失败。
 
 ### 关节电流保护
 

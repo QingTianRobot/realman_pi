@@ -319,7 +319,7 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 每次 PickOne 开始时 `failed_positions` 重置为空，因此一个物体的回退记录不会屏蔽下一个物体（同一次 PickOne 的三次重试仍共享同一份列表）。
 
-放料后等待 `detect_next` 拍照完成用 `Retry num_attempts="400"` 轮询 `CheckBool`，不加 `Delay` 节点：每次尝试一个执行器 tick；以默认 20 Hz 计，等待上限约 400 ÷ 20 = 20 s（早期版本有 `Delay delay_ms="50"`，`DelayNode` 第一个 tick 返回 RUNNING、第二个才返回 FAILURE，每次尝试消耗两个 tick，实际上限约 80 s）。
+放料后等待 `detect_next` 拍照完成用 `Retry num_attempts="400"` 轮询 `CheckBool`，不加 `Delay` 节点：每次尝试一个执行器 tick；以默认 20 Hz 计，等待上限约 400 ÷ 20 = 20 s（早期版本有 `Delay delay_ms="50"`，`DelayNode` 第一个 tick 返回 RUNNING、到时后返回 SUCCESS，再由 `AlwaysFailure` 失败，每次尝试消耗 2–3 个 tick，实际上限约 40–60 s）。
 
 30 次抓取到上限时 `Repeat` 成功退出，树随即置 `max_picks_reached=true`，日志里能区分上限退出（`max_picks_reached`）和料带为空退出（`belt_empty`）。之后若 `have_next=true`（`detect_next` 已经找到了下一个目标），仍需 `park_at_capture` 把手臂送回 P；`park_at_capture` 和 `capture_after_drop` 走同一条 P 点路径，但都是固定关节角（不经过识别路径检查）。
 

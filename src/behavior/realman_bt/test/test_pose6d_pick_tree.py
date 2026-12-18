@@ -357,7 +357,7 @@ def test_a_held_object_is_dropped_while_the_next_target_is_detected():
 def test_wait_for_photo_bound_is_20_s_at_20_hz_with_no_delay():
     """wait_for_photo: Retry(400) over Fallback{CheckBool next_captured, CheckBool next_done, AlwaysFailure}.
     No Delay inside the Fallback: DelayNode returns RUNNING on its first tick, which would make each attempt
-    cost two ticks (~100 ms at 20 Hz) and push the bound to ~80 s. Without it, one tick per attempt gives
+    cost 2-3 ticks (~100-150 ms at 20 Hz) and push the bound to ~40-60 s. Without it, one tick per attempt gives
     400 ticks ÷ 20 Hz ≈ 20 s. 20 Hz is the executor's default tick_rate_hz (src/realman_bt_executor_node.cpp
     declare_parameter default; bt-start passes no YAML override for pose6d_pick runs)."""
     retry = _trees()["PickOne"].find(".//Retry[@name='wait_for_photo']")

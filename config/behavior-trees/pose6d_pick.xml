@@ -243,10 +243,9 @@
                     </Sequence>
                     <Sequence name="drop_now">
                       <ForceSuccess>
-                        <!-- 400 ticks ÷ 20 Hz ≈ 20 s. DelayNode returns RUNNING on its first tick
-                             so a Delay here would double the ticks per attempt to ~2 (100 ms wall
-                             time each at 20 Hz), giving ~80 s — far beyond the detection timeout.
-                             Without Delay, one tick per attempt keeps the bound at ~20 s. -->
+                        <!-- 400 ticks ÷ 20 Hz ≈ 20 s: one tick per attempt. A Delay here would make
+                             each attempt cost 2-3 ticks (DelayNode returns RUNNING on its first tick),
+                             i.e. ~40-60 s instead of 20 s. -->
                         <Retry name="wait_for_photo" num_attempts="400">
                           <Fallback>
                             <CheckBool key="next_captured" expected="true"/>

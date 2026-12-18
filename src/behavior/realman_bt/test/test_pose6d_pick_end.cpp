@@ -187,7 +187,8 @@ struct Run {
 };
 
 const std::set<std::string> kEnds = {"stopped_on_fault", "no_graspable_object", "stop_search",
-                                     "capture_move_failed", "nudge_motion_failed", "stopped_on_motion_fault"};
+                                     "capture_move_failed", "nudge_motion_failed", "stopped_on_motion_fault",
+                                     "stopped_no_push_plan"};
 
 Run run(World& scenario) {
   world = &scenario;
@@ -262,15 +263,19 @@ void testEmptyRoundAfterObjectsEndsTheSearch() {
   assert(w.motions.back() == "capture_after_search");
 }
 
-// Objects seen but nothing graspable: FAILURE ending at no_graspable_object, no second search.
+// Objects seen but nothing graspable: the search ends at no_graspable_object, the object is stuck, one more
+// detection at P plans a push (2026-12-18); with no push plan either the run ends at stopped_no_push_plan.
 void testObjectsSeenEndAtNoGraspableObject() {
   World w;
   const Run r = run(w);
   assert(r.status == NodeStatus::FAILURE);
   assert(!r.belt_empty && r.policy_fault);
-  assert(w.detections.size() == 12);
-  assert(w.motions.back() == "capture_after_search");
-  assert(r.failed_ends == std::vector<std::string>{"no_graspable_object"});
+  assert(w.detections.size() == 13);
+  assert(w.detections.back() == "detect_push_plan");
+  assert(w.motions.back() == "push_view_pose");
+  assert(count(w.motions, "capture_after_search") == 1);
+  assert(count(w.motions, "nudge_push") == 0);
+  assert((r.failed_ends == std::vector<std::string>{"no_graspable_object", "stopped_no_push_plan"}));
 }
 
 // A failed nudge motion: stopped_on_fault, and no capture move after the push stopped.
@@ -324,26 +329,103 @@ void testFailedViewpointMoveIsNotAnEmptyBelt() {
   const Run r = run(w);
   assert(r.status == NodeStatus::FAILURE);
   assert(!r.belt_empty);
-  assert(w.detections.size() == 3);   // detect_default once per round
-  assert(r.failed_ends == std::vector<std::string>{"no_graspable_object"});
+  assert(w.detections.size() == 4);   // detect_default once per round, then the push-planning detection
+  assert(w.detections.back() == "detect_push_plan");
+  assert(count(w.motions, "nudge_push") == 0);   // it saw nothing to push
+  assert((r.failed_ends == std::vector<std::string>{"no_graspable_object", "stopped_no_push_plan"}));
 }
 
 // A pick move stopped on contact (e.g. the joint-current guard on descend): back off, skip that object, try
 // again; three such attempts end without a fault (no stopped_on_motion_fault), never cycling the viewpoints
-// after a motion fault.
+// after a motion fault. The object is then stuck: 2 push rounds (2026-12-18), each planned at P; here the
+// planning detection finds a graspable target, so nothing is pushed and PickOne simply runs again.
 void testStoppedDescendBacksOffAndTriesAgain() {
   World w;
   w.failing_motions = {"descend"};
   w.detect = [](const std::string&, int) { return DetectResult{true, false, false, true}; };
   const Run r = run(w);
   assert(r.status == NodeStatus::FAILURE);
-  assert(!r.policy_fault);
-  assert(count(w.motions, "descend") == 3);
-  assert(count(w.motions, "back_off_up") == 3);
-  assert(count(w.motions, "skip_next_time") == 3);
-  assert(count(w.motions, "capture_back") == 3);
-  assert(w.detections == std::vector<std::string>(3, "detect_default"));
+  assert(!r.policy_fault && !r.belt_empty);
+  assert(count(w.motions, "descend") == 9);
+  assert(count(w.motions, "back_off_up") == 9);
+  assert(count(w.motions, "skip_next_time") == 9);
+  assert(count(w.motions, "capture_back") == 9);
+  assert(count(w.motions, "push_view_pose") == 2);
+  assert(count(w.motions, "nudge_push") == 0);
+  std::vector<std::string> expected(3, "detect_default");
+  expected.push_back("detect_push_plan");
+  expected.insert(expected.end(), 3, "detect_default");
+  expected.push_back("detect_push_plan");
+  expected.insert(expected.end(), 3, "detect_default");
+  assert(w.detections == expected);
   assert(r.failed_ends.empty());
+}
+
+// 2026-12-18: three failed grasps on one object, then one push planned at P (failed_object), then PickOne again
+// picks it; the belt is then empty.
+void testStuckObjectIsPushedAndPickedAgain() {
+  World w;
+  w.fail_calls = {{"descend", {1, 2, 3}}};
+  w.detect = [](const std::string& name, int) {
+    if (name == "detect_push_plan") return DetectResult{true, false, true, false};
+    const bool left = count(world->motions, "lift") < 1;
+    return DetectResult{left, false, false, left, "0.1,0.2,0.3"};
+  };
+  const Run r = run(w);
+  assert(r.status == NodeStatus::SUCCESS);
+  assert(r.belt_empty);
+  assert(count(w.detections, "detect_push_plan") == 1);
+  assert(count(w.motions, "nudge_push") == 1);
+  assert(count(w.motions, "descend") == 4);
+  assert(count(w.motions, "drop_pose") == 1);
+  // The push comes after the third back-off and before the fourth descend.
+  const auto push = std::find(w.motions.begin(), w.motions.end(), "nudge_push");
+  assert(std::count(w.motions.begin(), push, "back_off_up") == 3);
+  assert(std::count(w.motions.begin(), push, "descend") == 3);
+  // The push is planned with the object's failed positions (pushed first); the retried PickOne starts with an
+  // empty avoid list again.
+  const auto plan = std::find(w.detections.begin(), w.detections.end(), "detect_push_plan");
+  const auto index = static_cast<std::size_t>(plan - w.detections.begin());
+  assert(w.avoid_positions_seen[index] == "0.1,0.2,0.3;0.1,0.2,0.3;0.1,0.2,0.3");
+  assert(w.avoid_positions_seen[index + 1].empty());
+}
+
+// The object stays stuck through both push rounds: exactly 2 pushes, then the run ends FAILURE (no fault,
+// not an empty belt).
+void testObjectStuckAfterTwoPushesEndsTheRun() {
+  World w;
+  w.failing_motions = {"descend"};
+  w.detect = [](const std::string& name, int) {
+    return name == "detect_push_plan" ? DetectResult{true, false, true, false} : DetectResult{true, false, false, true};
+  };
+  const Run r = run(w);
+  assert(r.status == NodeStatus::FAILURE);
+  assert(!r.belt_empty && !r.policy_fault);
+  assert(count(w.detections, "detect_push_plan") == 2);
+  assert(count(w.motions, "nudge_push") == 2);
+  assert(count(w.motions, "descend") == 9);
+  assert(count(w.motions, "drop_pose") == 0);
+}
+
+// Nothing graspable anywhere (no_graspable, not a fault): pushed, then the object is picked.
+void testNothingGraspableIsPushedAndPicked() {
+  World w;
+  w.detect = [](const std::string& name, int) {
+    if (name == "detect_push_plan") return DetectResult{true, false, true, false};
+    const bool left = count(world->motions, "lift") < 1;
+    const bool pushed = count(world->motions, "nudge_push") > 0;
+    return DetectResult{left, false, false, left && pushed};
+  };
+  const Run r = run(w);
+  assert(r.status == NodeStatus::SUCCESS);
+  assert(r.belt_empty);
+  assert(count(w.detections, "detect_push_plan") == 1);
+  assert(count(w.motions, "nudge_push") == 1);
+  assert(count(w.motions, "drop_pose") == 1);
+  assert(count(w.motions, "back_off_up") == 0);
+  // The first search ran its 3 rounds (12 detections) before the push was planned.
+  const auto plan = std::find(w.detections.begin(), w.detections.end(), "detect_push_plan");
+  assert(plan - w.detections.begin() == 12);
 }
 
 // The back-off move is rejected while the driver reconnects (controller collision stop): it waits and tries
@@ -399,6 +481,7 @@ void testFailedPickMotionStopsTheRun() {
     assert(w.motions.back() == c.motion);
     assert(w.detections.size() == c.detections);
     assert(r.failed_ends == std::vector<std::string>{"stopped_on_motion_fault"});
+    assert(count(w.detections, "detect_push_plan") == 0);  // a fault never pushes
   }
 }
 
@@ -551,6 +634,9 @@ int main() {
   testDetectionErrorWhileDroppingStopsAfterTheDrop();
   testThirtyPicksEndAtTheCapturePose();
   testFailedPositionsResetBetweenPicks();
-  std::cout << "test_pose6d_pick_end: 18 scenarios passed\n";
+  testStuckObjectIsPushedAndPickedAgain();
+  testObjectStuckAfterTwoPushesEndsTheRun();
+  testNothingGraspableIsPushedAndPicked();
+  std::cout << "test_pose6d_pick_end: 21 scenarios passed\n";
   return 0;
 }

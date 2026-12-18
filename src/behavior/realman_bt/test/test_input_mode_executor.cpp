@@ -231,12 +231,13 @@ void testMoveJHasNoModeInterfaces() {
 }
 
 // pose6d_pick.xml loads with every node registered and a dry run reaches SUCCESS, although its poses and the
-// gripper opening only exist after a live detection.
+// gripper opening only exist after a live detection. Every dry-run detection finds a next target, so the run
+// goes through all 30 picks of the loop (about one 20 Hz tick each, ~1.5 s) before it succeeds.
 void testPose6dPickTreeDryRunSucceeds() {
   Fixture f;
   f.load(readFile(std::filesystem::path(BT_TEST_CONFIG_DIR) / "pose6d_pick.xml"));
   f.start();
-  require(f.until([&] { return f.snapshot().find("\"success\":1") != std::string::npos; }),
+  require(f.until([&] { return f.snapshot().find("\"success\":1") != std::string::npos; }, 10s),
           "pose6d_pick dry run did not succeed");
 }
 

@@ -1,6 +1,7 @@
 <?xml version="1.0"?>
-<!-- One pose6d pick session on the right arm: Repeat(30) × PickOne clears the whole belt; PickOne fails
-     (belt_empty, fault, or 3 failed attempts) to end the loop early. After transit_back holding the object
+<!-- One pose6d pick session on the right arm: Repeat(30) × PickWithPush clears the whole belt; it fails
+     (belt_empty, fault, or an object still stuck after 2 push-and-retry rounds of PickOne, each 3 attempts)
+     to end the loop early. After transit_back holding the object
      the next detection (detect_next: photo at the transit pose, plan from the drop pose, held object skipped)
      runs in parallel with the drop; the drop waits until the photo is taken (next_captured) or the detection
      ends (next_done), then goes to the drop pose and releases. With a next target the arm stays at the drop
@@ -73,6 +74,8 @@
       <SetBool key="nudge_executed" value="false"/>
       <SetBool key="have_next" value="false"/>
       <SetBool key="max_picks_reached" value="false"/>
+      <SetBool key="object_stuck" value="false"/>
+      <SetBool key="no_graspable" value="false"/>
       <!-- Joint-current limits (mA) for the guarded moves: about 1.5-1.8x the highest peak of 428 normal SJD r
            moves (runs 1-23, 2026-12-11/14: 1375,3739,4664,1287,1700,1234). Until 2026-12-14 they were the
            PolicySupervisor limits 4000,7000,8000,6000,7500,3000: on run 23 the r forearm hit the middle column
@@ -92,12 +95,12 @@
            current_limits_ma. -->
       <SetBlackboard output_key="current_limits_drop_ma" value="3300,7500,7000,2500,3000,2500"/>
       <Fallback name="pick_or_report">
-        <!-- 2026-12-17 pick loop: one PickOne per object until the belt is empty (PickOne fails with belt_empty=true),
-             a fault or 3 failed attempts in a row (PickOne fails), or 30 picks (Repeat succeeds; the arm may still be
-             at the drop pose with a next target, so it parks at P). -->
+        <!-- 2026-12-17 pick loop: one PickWithPush per object until the belt is empty (it fails with belt_empty=true),
+             a fault, an object still stuck after 2 pushes (2026-12-18; 3 failed attempts each time), or 30 picks
+             (Repeat succeeds; the arm may still be at the drop pose with a next target, so it parks at P). -->
         <Sequence name="pick_until_empty">
           <Repeat name="pick_loop" num_cycles="30">
-            <SubTree ID="PickOne"/>
+            <SubTree ID="PickWithPush"/>
           </Repeat>
           <!-- Reached only when the Repeat succeeds (all 30 picks completed). Logged as max_picks_reached
                so the run log distinguishes the safety cap from a belt-empty exit (belt_empty check). -->
@@ -123,15 +126,104 @@
        (next_done), at most 400 ticks ≈ 20 s at 20 Hz (the executor's default tick rate; Retry without
        Delay gives 1 tick per attempt), then MoveJ drop pose and release. No next target: back to P. A detection
        error in detect_next (next_fault) ends the run at stopped_on_fault after the drop and the return to P. -->
+  <!-- One object with up to 2 pushes (2026-12-18, user decision): when PickOne gives up on an object without a
+       fault (object_stuck: its 3 attempts failed, or after failures the search found nothing graspable), push the
+       pile and run PickOne again, at most 2 times. Never after a fault (motion, detection error, failed photo,
+       failed push) or on an empty belt: those end the run as before. Each push is planned by one more detection
+       at P with the object's failed positions (failed objects are pushed first, reason failed_object); a
+       graspable target there needs no push; no plan at all ends the run (stopped_no_push_plan). -->
+  <BehaviorTree ID="PickWithPush">
+    <Sequence name="one_object">
+      <SetBool key="object_stuck" value="false"/>
+      <Fallback name="pick_or_push">
+        <SubTree ID="PickOne"/>
+        <Sequence name="push_and_retry">
+          <CheckBool name="object_stuck" key="object_stuck" expected="true"/>
+          <RetryUnlessFault name="push_rounds" num_attempts="2">
+            <Sequence name="push_round">
+              <SetBool key="object_stuck" value="false"/>
+              <SetBool key="policy_fault" value="false"/>
+              <SubTree ID="PushStuckObject"/>
+              <Fallback name="pick_after_push">
+                <SubTree ID="PickOne"/>
+                <!-- Stuck again: clear the flag PickOne's search left so push_rounds tries its next round; a
+                     fault keeps policy_fault and ends the rounds. -->
+                <Sequence name="still_stuck">
+                  <CheckBool key="object_stuck" expected="true"/>
+                  <SetBool key="policy_fault" value="false"/>
+                  <AlwaysFailure name="stuck_after_push"/>
+                </Sequence>
+              </Fallback>
+            </Sequence>
+          </RetryUnlessFault>
+        </Sequence>
+      </Fallback>
+    </Sequence>
+  </BehaviorTree>
+
+  <!-- The push between two PickOne runs for a stuck object. The arm is at P (PickOne ends there whenever it
+       gives up without a fault); failed_positions still holds the stuck object's positions (PickOne resets it
+       only when it starts again). A failed MoveJ, a detection error or no plan sets policy_fault and ends the run;
+       a failed push motion is handled inside NudgePile (nudge_motion_failed). -->
+  <BehaviorTree ID="PushStuckObject">
+    <Sequence name="push_stuck">
+      <SetBool key="push_needed" value="true"/>
+      <!-- Always a fresh plan: after failed grasps the back-offs may have moved objects since the last P detection. -->
+      <SetBool key="nudge_available" value="false"/>
+      <Fallback name="have_push_plan">
+        <Sequence name="plan_push">
+          <MoveJ name="push_view_pose" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05"
+                 joint_degrees="40.35,29.55,98.97,-4.26,50.20,-118.80"
+                 velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
+          <Fallback name="target_or_plan">
+            <Sequence name="target_found">
+              <DetectPose6dTarget name="detect_push_plan" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
+                                  screening_profiles="strict,relaxed" plan_nudge="true" require_drop_pose="true"
+                                  fault="{policy_fault}"
+                                  nudge_available="{nudge_available}" nudge_executed="{nudge_executed}"
+                                  nudge_transit_joint_degrees="{nudge_transit_joint_degrees}"
+                                  nudge_above_joint_degrees="{nudge_above_joint_degrees}"
+                                  nudge_down_pose="{nudge_down_pose}" nudge_end_pose="{nudge_end_pose}"
+                                  nudge_up_pose="{nudge_up_pose}"
+                                  avoid_positions="{failed_positions}" object_position="{object_position}"
+                                  transit_joint_degrees="{transit_joint_degrees}"
+                                  prepare_joint_degrees="{prepare_joint_degrees}"
+                                  prepare_pose="{prepare_pose}" grasp_pose="{grasp_pose}"
+                                  required_opening_m="{required_opening_m}"
+                                  grasp_width_m="{grasp_width_m}"
+                                  drop_joint_degrees="{drop_joint_degrees}"/>
+              <!-- Another object is graspable now: PickOne will find it, no push. -->
+              <SetBool key="push_needed" value="false"/>
+            </Sequence>
+            <Sequence name="push_plan_found">
+              <CheckBool key="policy_fault" expected="false"/>
+              <CheckBool key="nudge_available" expected="true"/>
+            </Sequence>
+          </Fallback>
+        </Sequence>
+        <Sequence name="no_push_plan">
+          <SetBool key="policy_fault" value="true"/>
+          <CheckBool name="stopped_no_push_plan" key="policy_fault" expected="false"/>
+        </Sequence>
+      </Fallback>
+      <Fallback name="push_if_needed">
+        <CheckBool key="push_needed" expected="false"/>
+        <SubTree ID="NudgePile"/>
+      </Fallback>
+    </Sequence>
+  </BehaviorTree>
+
   <BehaviorTree ID="PickOne">
     <!-- failed_positions is reset at the start of every PickOne (every object) so a position backed
          off in pick N is not permanently skipped in pick N+1. parseAvoidPositions("") returns an
          empty list; RememberAvoidPosition accepts "" as an empty starting list. -->
+    <Fallback name="pick_one_or_stuck">
     <Sequence name="pick_one_reset">
       <SetBlackboard output_key="failed_positions" value=""/>
       <RetryUnlessFault name="pose6d_pick" num_attempts="3">
         <Sequence name="pick_attempt">
           <SetBool key="pose6d_pick_ok" value="false"/>
+          <SetBool key="no_graspable" value="false"/>
           <!-- RetryUnlessFaultNode removes policy_fault from the blackboard at the start of each new
                run; re-set it here so the policy_fault guards inside FindTarget work correctly. -->
           <SetBool key="policy_fault" value="false"/>
@@ -284,6 +376,18 @@
         </Sequence>
       </RetryUnlessFault>
     </Sequence>
+    <!-- PickOne gave up: mark the object stuck (PickWithPush pushes and tries again) when no fault ended it —
+         either the 3 attempts were used up (policy_fault false: each attempt starts by setting it false) or the
+         search found nothing graspable (no_graspable). PickOne still fails either way. -->
+    <Sequence name="object_stuck">
+      <Fallback name="why_stuck">
+        <CheckBool name="attempts_used_up" key="policy_fault" expected="false"/>
+        <CheckBool name="nothing_graspable" key="no_graspable" expected="true"/>
+      </Fallback>
+      <SetBool key="object_stuck" value="true"/>
+      <AlwaysFailure name="pick_one_gave_up"/>
+    </Sequence>
+    </Fallback>
   </BehaviorTree>
 
   <!-- Look for a grasp: up to 3 rounds (fewer once a round sees no object anywhere); each round nudges the pile first when the previous round planned a
@@ -431,6 +535,15 @@
             <SetBool key="search_fault" value="true"/>
             <CheckBool name="capture_move_failed" key="policy_fault" expected="false"/>
           </Sequence>
+        </Fallback>
+        <!-- 2026-12-18: nothing graspable but no fault and not an empty belt: PickWithPush may push and retry. -->
+        <Fallback name="mark_no_graspable">
+          <Sequence>
+            <CheckBool key="search_fault" expected="false"/>
+            <CheckBool key="belt_empty" expected="false"/>
+            <SetBool key="no_graspable" value="true"/>
+          </Sequence>
+          <SetBool key="no_graspable" value="false"/>
         </Fallback>
         <CheckBool name="stopped_on_fault" key="search_fault" expected="false"/>
         <CheckBool name="no_graspable_object" key="belt_empty" expected="true"/>

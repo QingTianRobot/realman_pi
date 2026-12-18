@@ -180,7 +180,7 @@ def test_fault_is_set_before_the_return_move_so_a_failed_return_still_ends_the_r
     end = _trees()["FindTarget"].find(".//Sequence[@name='nothing_to_pick']")
     order = [c.attrib.get("name") or f"{c.tag}:{c.attrib.get('key')}={c.attrib.get('value')}" for c in end]
     assert order[:4] == ["why_nothing", "classify_fault", "SetBool:policy_fault=true", "capture_or_stay"]
-    assert order[4:] == ["stopped_on_fault", "no_graspable_object", "stop_search"]
+    assert order[4:] == ["mark_no_graspable", "stopped_on_fault", "no_graspable_object", "stop_search"]
 
 
 def test_a_failed_return_move_is_a_fault_not_an_empty_belt():
@@ -220,7 +220,9 @@ GUARDED = {"transit", "prepare", "descend_fast", "descend", "lift_clear", "lift"
            # the drop pose from the detection (2026-12-17)
            "drop_pose", "capture_after_drop",
            # the pick loop (2026-12-17): drop pose -> next transit, and P after the 30-pick cap
-           "next_transit", "park_at_capture"}
+           "next_transit", "park_at_capture",
+           # back to P before planning the push for a stuck object (2026-12-18)
+           "push_view_pose"}
 DROP_MOVES = {"transit_back", "drop_pose", "capture_after_drop", "park_at_capture"}   # 60 %, J2 limit 7500
 
 
@@ -307,7 +309,7 @@ def test_straight_moves_are_fast_except_the_last_30_mm_at_the_object():
     assert {name: speeds[name] for name in DROP_MOVES} == {name: "60" for name in DROP_MOVES}
     fast = {"transit", "prepare", "capture_back",
             "capture_after_search", "view_default_pose", "view_left_pose", "view_right_pose",
-            "view_previous_pose"}
+            "view_previous_pose", "push_view_pose"}
     assert {name: speeds[name] for name in fast} == {name: "40" for name in fast}
     assert speeds["next_transit"] == "60"
     assert {speed for name, speed in speeds.items() if name not in fast | DROP_MOVES | {"next_transit"}} == {"25"}
@@ -412,7 +414,7 @@ def test_the_run_repeats_one_pick_until_the_belt_is_empty_or_30_picks():
     loop_and_park, belt = list(report)
     repeat = loop_and_park.find("Repeat[@name='pick_loop']")
     assert repeat.attrib["num_cycles"] == "30"
-    assert [(c.tag, c.attrib.get("ID")) for c in repeat] == [("SubTree", "PickOne")]
+    assert [(c.tag, c.attrib.get("ID")) for c in repeat] == [("SubTree", "PickWithPush")]
     park = loop_and_park.find("Fallback[@name='park_after_cap']")
     assert park[0].attrib == {"key": "have_next", "expected": "false"}
     assert park[1].attrib["name"] == "park_at_capture" and park[1].attrib["joint_degrees"] == CAPTURE
@@ -438,7 +440,7 @@ def test_failed_positions_reset_at_start_of_each_pick():
     """failed_positions is reset to "" before RetryUnlessFault in every PickOne so a position that
     backed off in pick N is not permanently skipped in pick N+1."""
     pick = _trees()["PickOne"]
-    root = list(pick)[0]
+    root = pick.find("Fallback[@name='pick_one_or_stuck']")[0]
     assert root.tag == "Sequence" and root.attrib.get("name") == "pick_one_reset"
     assert root[0].tag == "SetBlackboard" and root[0].attrib == {"output_key": "failed_positions", "value": ""}
     assert root[1].tag == "RetryUnlessFault" and root[1].attrib.get("name") == "pose6d_pick"
@@ -472,3 +474,68 @@ def test_a_failed_next_detection_ends_the_run_after_the_drop():
     assert check[0].attrib == {"key": "next_fault", "expected": "false"}
     assert [c.attrib for c in check[1]] == [{"key": "policy_fault", "value": "true"},
                                            {"name": "stopped_on_fault", "key": "policy_fault", "expected": "false"}]
+
+
+def _named(node):
+    return [c.attrib.get("name") or f"{c.tag}:{c.attrib.get('key') or c.attrib.get('ID')}" for c in node]
+
+
+def test_a_stuck_object_is_pushed_and_picked_again_at_most_twice():
+    """2026-12-18 (user decision): PickOne giving up without a fault marks the object stuck; PickWithPush then
+    pushes the pile and runs PickOne again, at most 2 rounds; a fault keeps policy_fault and ends the rounds."""
+    one = _trees()["PickWithPush"].find("Sequence[@name='one_object']")
+    assert one[0].attrib == {"key": "object_stuck", "value": "false"}
+    first, push = list(one.find("Fallback[@name='pick_or_push']"))
+    assert (first.tag, first.attrib["ID"]) == ("SubTree", "PickOne")
+    assert push[0].attrib == {"name": "object_stuck", "key": "object_stuck", "expected": "true"}
+    rounds = push.find("RetryUnlessFault[@name='push_rounds']")
+    assert rounds.attrib["num_attempts"] == "2"
+    assert _named(rounds.find("Sequence[@name='push_round']")) == [
+        "SetBool:object_stuck", "SetBool:policy_fault", "SubTree:PushStuckObject", "pick_after_push"]
+    again, still = list(rounds.find(".//Fallback[@name='pick_after_push']"))
+    assert (again.tag, again.attrib["ID"]) == ("SubTree", "PickOne")
+    assert [c.attrib.get("key") for c in still][:2] == ["object_stuck", "policy_fault"]
+    assert still[1].attrib["value"] == "false" and still[2].tag == "AlwaysFailure"
+
+
+def test_pick_one_marks_the_object_stuck_only_without_a_fault():
+    gave_up = _pick().find("Fallback[@name='pick_one_or_stuck']/Sequence[@name='object_stuck']")
+    why = gave_up.find("Fallback[@name='why_stuck']")
+    assert [c.attrib for c in why] == [
+        {"name": "attempts_used_up", "key": "policy_fault", "expected": "false"},
+        {"name": "nothing_graspable", "key": "no_graspable", "expected": "true"}]
+    assert gave_up[1].attrib == {"key": "object_stuck", "value": "true"} and gave_up[2].tag == "AlwaysFailure"
+    attempt = _pick().find(".//Sequence[@name='pick_attempt']")
+    assert {c.attrib["key"]: c.attrib["value"] for c in attempt if c.tag == "SetBool"}["no_graspable"] == "false"
+
+
+def test_no_graspable_is_set_only_without_a_search_fault_on_a_non_empty_belt():
+    end = _trees()["FindTarget"].find(".//Sequence[@name='nothing_to_pick']")
+    mark = end.find("Fallback[@name='mark_no_graspable']")
+    names = _named(end)
+    assert names.index("capture_or_stay") < names.index("mark_no_graspable") < names.index("stopped_on_fault")
+    seq, otherwise = list(mark)
+    assert [c.attrib for c in seq] == [{"key": "search_fault", "expected": "false"},
+                                       {"key": "belt_empty", "expected": "false"},
+                                       {"key": "no_graspable", "value": "true"}]
+    assert otherwise.attrib == {"key": "no_graspable", "value": "false"}
+
+
+def test_the_push_is_planned_fresh_at_p_with_the_failed_positions():
+    push = _trees()["PushStuckObject"].find("Sequence[@name='push_stuck']")
+    assert _named(push) == ["SetBool:push_needed", "SetBool:nudge_available", "have_push_plan", "push_if_needed"]
+    plan = push.find(".//Sequence[@name='plan_push']")
+    assert plan[0].attrib["name"] == "push_view_pose" and plan[0].attrib["joint_degrees"] == CAPTURE
+    detect = plan.find(".//DetectPose6dTarget[@name='detect_push_plan']")
+    assert detect.attrib["plan_nudge"] == "true" and detect.attrib["fault"] == "{policy_fault}"
+    assert detect.attrib["avoid_positions"] == "{failed_positions}"
+    assert detect.attrib["nudge_available"] == "{nudge_available}"
+    found = plan.find(".//Sequence[@name='push_plan_found']")
+    assert [c.attrib for c in found] == [{"key": "policy_fault", "expected": "false"},
+                                         {"key": "nudge_available", "expected": "true"}]
+    stop = push.find(".//Sequence[@name='no_push_plan']")
+    assert stop[0].attrib == {"key": "policy_fault", "value": "true"}
+    assert stop[1].attrib["name"] == "stopped_no_push_plan"
+    skip, nudge = list(push.find("Fallback[@name='push_if_needed']"))
+    assert skip.attrib == {"key": "push_needed", "expected": "false"}
+    assert (nudge.tag, nudge.attrib["ID"]) == ("SubTree", "NudgePile")

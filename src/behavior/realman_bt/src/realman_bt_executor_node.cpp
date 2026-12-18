@@ -11,12 +11,14 @@
 #include "bt_core/xml_parser.hpp"
 #include "bt_nodes/action/always_failure_node.hpp"
 #include "bt_nodes/control/fallback_node.hpp"
+#include "bt_nodes/control/parallel_node.hpp"
 #include "bt_nodes/control/reactive_fallback_node.hpp"
 #include "bt_nodes/control/reactive_sequence_node.hpp"
 #include "bt_nodes/control/sequence_node.hpp"
 #include "bt_nodes/data/check_bool_node.hpp"
 #include "bt_nodes/data/set_blackboard_node.hpp"
 #include "bt_nodes/data/set_bool_node.hpp"
+#include "bt_nodes/decorator/force_success_node.hpp"
 #include "bt_nodes/decorator/repeat_node.hpp"
 #include "bt_nodes/decorator/retry_node.hpp"
 #include "bt_nodes/timer/delay_node.hpp"
@@ -173,6 +175,8 @@ RealmanBtExecutorNode::RealmanBtExecutorNode(const rclcpp::NodeOptions& options)
   factory_.registerNodeType<bt_nodes::ReactiveSequenceNode>("ReactiveSequence");
   factory_.registerNodeType<bt_nodes::ReactiveFallbackNode>("ReactiveFallback");
   factory_.registerNodeType<bt_nodes::FallbackNode>("Fallback");
+  factory_.registerNodeType<bt_nodes::ParallelNode>("Parallel");
+  factory_.registerNodeType<bt_nodes::ForceSuccessNode>("ForceSuccess");
   factory_.registerNodeType<bt_nodes::RepeatNode>("Repeat");
   factory_.registerNodeType<bt_nodes::RetryNode>("Retry");
   factory_.registerNodeType<bt_nodes::SetBoolNode>("SetBool");
@@ -294,6 +298,9 @@ RealmanBtExecutorNode::~RealmanBtExecutorNode() {
 
 void RealmanBtExecutorNode::start() {
   if (timer_) return;
+  // A previous run may have set the deadline; clear it so requestProcessExitIfReady does not
+  // fire on a stale deadline from before the restart.
+  terminal_drain_deadline_ = std::nullopt;
   const auto period = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(1.0 / tick_rate_hz_));
   timer_ = create_wall_timer(period, [this]() { onTick(); });
   RCLCPP_INFO(get_logger(), "behavior tree ticking at %.2f Hz", tick_rate_hz_);
@@ -343,6 +350,9 @@ void RealmanBtExecutorNode::onTick() {
       (stop_on_terminal_ || terminal_exit_policy_.enabled())) {
     RCLCPP_INFO(get_logger(), "behavior tree reached %s", message.data.c_str());
     terminal_exit_policy_.markTerminal(status == bt_core::NodeStatus::SUCCESS);
+    terminal_drain_deadline_ = std::chrono::steady_clock::now() +
+                               std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                                   std::chrono::duration<double>(shutdown_drain_timeout_sec_));
     stop();
     requestProcessExitIfReady();
   }
@@ -572,7 +582,15 @@ std::size_t RealmanBtExecutorNode::pendingCancellationCount() const {
 }
 
 void RealmanBtExecutorNode::requestProcessExitIfReady() {
-  if (!terminal_exit_policy_.shouldExit(pendingCancellationCount())) return;
+  const std::size_t pending = pendingCancellationCount();
+  const bool drain_timed_out = terminal_drain_deadline_.has_value() &&
+                               std::chrono::steady_clock::now() >= *terminal_drain_deadline_;
+  if (!terminal_exit_policy_.shouldExit(pending, drain_timed_out)) return;
+  if (pending > 0) {
+    RCLCPP_WARN(get_logger(),
+                "exiting with %zu cancellation drain(s) still pending %.1f s after the tree finished",
+                pending, shutdown_drain_timeout_sec_);
+  }
   flushSnapshot();
   RCLCPP_INFO(get_logger(), "terminal cleanup complete; exiting behavior-tree executor");
   get_node_base_interface()->get_context()->shutdown(

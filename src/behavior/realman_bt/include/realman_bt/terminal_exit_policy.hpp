@@ -13,8 +13,10 @@ class TerminalExitPolicy {
     exit_code_ = succeeded ? 0 : 1;
   }
 
-  bool shouldExit(std::size_t pending_cancellation_drains) const {
-    return enabled_ && terminal_ && pending_cancellation_drains == 0;
+  // drain_timed_out: the executor's shutdown_drain_timeout_sec has passed since the terminal tick; a
+  // cancellation whose goal response was lost then no longer keeps the process alive.
+  bool shouldExit(std::size_t pending_cancellation_drains, bool drain_timed_out = false) const {
+    return enabled_ && terminal_ && (pending_cancellation_drains == 0 || drain_timed_out);
   }
 
   bool enabled() const { return enabled_; }

@@ -67,6 +67,28 @@ std::vector<double> parseAvoidPositions(const std::string& text) {
   return values;
 }
 
+std::vector<double> parseJointDegreesList(const std::string& text) {
+  std::vector<double> values;
+  if (text.find_first_not_of(" \t") == std::string::npos) return values;
+  const std::invalid_argument bad("plan_start_joint_degrees must be empty or six joint degrees a,b,c,d,e,f");
+  if (text.back() == ',') throw bad;
+  std::istringstream stream(text);
+  std::string item;
+  while (std::getline(stream, item, ',')) {
+    std::size_t used = 0;
+    double value = 0.0;
+    try {
+      value = std::stod(item, &used);
+    } catch (const std::exception&) {
+      throw bad;
+    }
+    if (item.find_first_not_of(" \t", used) != std::string::npos || !std::isfinite(value)) throw bad;
+    values.push_back(value);
+  }
+  if (values.size() != 6) throw bad;
+  return values;
+}
+
 std::string formatPose(const std::array<double, 3>& position, const std::array<double, 4>& quaternion_wxyz) {
   return join(position) + "," + join(quaternion_wxyz);
 }
@@ -103,6 +125,15 @@ bt_core::PortsList DetectPose6dTargetNode::providedPorts() {
       bt_core::InputPort<std::string>("screening_profiles", "",
                                       "Screening profiles to try in order, comma list; empty = pose6d's configured order"),
       bt_core::InputPort<bool>("plan_nudge", "false", "On no_candidate also plan a nudge of the pile (default viewpoint only)"),
+      bt_core::InputPort<std::string>("plan_start_joint_degrees", "",
+                                      "a,b,c,d,e,f (deg): pose6d checks the path from and back to these joints and "
+                                      "scores joint travel from them; empty = the joints at the photo"),
+      bt_core::InputPort<bool>("holding_object", "false",
+                               "True while the gripper holds an object: pose6d skips objects within "
+                               "held_object_exclusion_m of the pads"),
+      bt_core::OutputPort<bool>("captured",
+                                "False when a detection starts, true once pose6d reports a stage after capture or "
+                                "a result arrives (the photo is taken: the arm may move). Written only when remapped"),
       bt_core::BidirectionalPort<bool>("nudge_executed",
                                        "Set true by the tree after it pushed along the last nudge plan; read and reset "
                                        "to false at the next start. Unremapped: every returned plan counts as executed"),
@@ -148,6 +179,10 @@ void DetectPose6dTargetNode::writeOutputs(const std::string& prepare_pose, const
   setOutput<std::string>("required_opening_m", required_opening);
 }
 
+void DetectPose6dTargetNode::markCaptured() {
+  if (config().port_remap.count("captured")) setOutput<bool>("captured", true);
+}
+
 bt_core::NodeStatus DetectPose6dTargetNode::fail(const std::string& reason) {
   setFailureReason(reason);
   setOutput<bool>("fault", true);
@@ -167,6 +202,8 @@ bt_core::NodeStatus DetectPose6dTargetNode::start() {
   setOutput<std::string>("reason", "");
   setOutput<std::string>("screening_profile", "");
   setOutput<bool>("objects_seen", false);
+  captured_state_ = std::make_shared<std::atomic<bool>>(false);
+  if (config().port_remap.count("captured")) setOutput<bool>("captured", false);
   // Only clear the nudge plan outputs when this node is a plan_nudge=true node: detect_left and
   // detect_right have plan_nudge=false and no nudge port remaps, so their unremapped setOutput
   // calls would resolve to the shared blackboard keys and silently overwrite the plan written by
@@ -242,8 +279,21 @@ bt_core::NodeStatus DetectPose6dTargetNode::start() {
   if (!avoid_radius.has_value() || !std::isfinite(avoid_radius.value()) || avoid_radius.value() < 0) {
     return fail("avoid_radius_m must be a finite number >= 0");
   }
+  std::vector<double> plan_start;
+  try {
+    plan_start = parseJointDegreesList(
+        given("plan_start_joint_degrees") ? getInput<std::string>("plan_start_joint_degrees").value_or("") : "");
+  } catch (const std::exception& error) {
+    return fail(error.what());
+  }
+  const auto holding_literal = config().port_values.find("holding_object");
+  if (holding_literal != config().port_values.end() && !isBoolLiteral(holding_literal->second)) {
+    return fail("holding_object must be true or false");
+  }
+  const bool holding = given("holding_object") && getInput<bool>("holding_object").value_or(false);
   if (getInput<bool>("dry_run").value_or(true)) {
     setOutput<bool>("objects_seen", true);
+    markCaptured();
     recordPolicyEvent(blackboard(), "INFO", name(), "detect", "dry-run: no detection goal sent");
     return bt_core::NodeStatus::SUCCESS;
   }
@@ -269,6 +319,8 @@ bt_core::NodeStatus DetectPose6dTargetNode::start() {
   goal_.screening_profiles = profiles;
   goal_.plan_nudge = getInput<bool>("plan_nudge").value_or(false);
   goal_.previous_nudge_direction = last_nudge_direction_;
+  goal_.plan_start_joint_degrees = plan_start;
+  goal_.holding_object = holding;
   timeout_sec_ = timeout.value();
   if (!client_) {
     client_ = rclcpp_action::create_client<Action>(
@@ -285,12 +337,14 @@ bt_core::NodeStatus DetectPose6dTargetNode::start() {
 
 bt_core::NodeStatus DetectPose6dTargetNode::poll() {
   using namespace std::chrono_literals;
+  if (captured_state_->load()) markCaptured();
 
   // Fix 3: check result readiness before the deadline check so a result that arrives
   // on the same tick as the deadline is used rather than discarded.
   if (goal_handle_ && result_future_.valid() &&
       result_future_.wait_for(0ms) == std::future_status::ready) {
     const auto wrapped = result_future_.get();
+    markCaptured();
     if (!wrapped.result) {
       setOutput<std::string>("reason", "vision_failed");
       return fail("pose6d detection returned no result");
@@ -399,6 +453,11 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
         }
       }
     };
+    auto captured = captured_state_;
+    options.feedback_callback = [captured](GoalHandle::SharedPtr,
+                                           const std::shared_ptr<const Action::Feedback> feedback) {
+      if (feedback && feedback->stage != "capture") captured->store(true);
+    };
     // Send only the budget that is left: after busy retries (or a late server) the full
     // timeout_sec would let the server run past this leaf's own deadline.
     const double remaining =
@@ -450,6 +509,10 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
 
 bt_core::NodeStatus DetectPose6dTargetNode::retryOrFail(const std::string& reason) {
   using namespace std::chrono_literals;
+  // Note on transient resends after capture (captured=true): a resend re-photographs from wherever
+  // the arm is when still (usually the drop pose for detect_next). This is benign: the stillness
+  // check prevents motion blur, the workspace filter and plan start (plan_start_joint_degrees) for
+  // the approach / return checks are anchored to the values in the goal, not the arm's live pose.
   // A goal whose result already arrived (ik_unavailable) is finished: nothing to cancel.
   const bool finished = result_future_.valid() && result_future_.wait_for(0ms) == std::future_status::ready;
   if (!finished) cancelGoal();

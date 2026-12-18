@@ -294,6 +294,9 @@ class Pose6dPerceptionNode(Node):
         previous = [float(v) for v in goal.previous_nudge_direction]
         if previous and (len(previous) != 3 or not np.all(np.isfinite(previous))):
             return DetectionOutcome("invalid_goal", "previous_nudge_direction must be empty or x,y,z")
+        start = [float(v) for v in goal.plan_start_joint_degrees]
+        if start and (len(start) != 6 or not np.all(np.isfinite(start))):
+            return DetectionOutcome("invalid_goal", "plan_start_joint_degrees must be empty or six joint degrees")
         avoid_radius = goal.avoid_radius_m or DEFAULT_AVOID_RADIUS_M
         deadline = time.monotonic() + goal.timeout_sec
 
@@ -339,7 +342,9 @@ class Pose6dPerceptionNode(Node):
                               avoid_radius_m=avoid_radius,
                               screening_profiles=list(goal.screening_profiles),
                               plan_nudge=bool(goal.plan_nudge),
-                              previous_nudge_direction=previous or None)
+                              previous_nudge_direction=previous or None,
+                              plan_start_joint_degrees=start or None,
+                              holding_object=bool(goal.holding_object))
             except Canceled:
                 return DetectionOutcome("canceled", "detection canceled")
             except TimeoutError as error:

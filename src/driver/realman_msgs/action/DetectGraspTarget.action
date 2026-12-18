@@ -16,6 +16,11 @@ string[] screening_profiles  # screening profiles tried in order on one observat
                              # screening_profiles); empty = the configured order (strict, then relaxed)
 bool plan_nudge              # on no_candidate with objects detected, also plan a nudge of the pile (nudge_* fields)
 float64[] previous_nudge_direction  # empty, or x,y,z (base) of the last nudge: the next one pushes another way
+float64[] plan_start_joint_degrees  # empty = the joints at the photo; else 6 joint degrees (the pick loop sends the
+                                    # drop pose): the path is checked from and back to them and joint travel is
+                                    # scored from them
+bool holding_object                 # the gripper holds an object: skip every instance whose origin lies within
+                                    # grasp_selection.held_object_exclusion_m of the pad centre at the photo
 ---
 # ok | no_object | no_candidate | vision_failed | calibration_unavailable | capture_failed |
 # tool_mismatch | ik_unavailable | invalid_goal | canceled

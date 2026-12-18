@@ -818,3 +818,60 @@ def test_depth_clouds_are_not_built_when_every_pose_is_reliable(monkeypatch):
 
     monkeypatch.setattr(pl, "instance_clouds_base", refuse)
     assert detect(frame(), "plug", settings(), FakeVision(), ik()).reason == "ok"
+
+
+# 2026-12-17 pick loop: the next detection runs at the transit pose holding the last object, but the arm will start
+# the next pick from the drop pose, so the path check and the joint-travel scores start there.
+def test_the_plan_starts_at_the_capture_joints_by_default():
+    trace = {}
+    outcome = detect(motion_frame(), "plug", motion_settings(), FakeVision(), ik(), trace=trace)
+    assert outcome.reason == "ok", outcome.message
+    assert trace["plan_start_joint_degrees"] == pytest.approx(np.rad2deg(motion_frame()["joint_positions_rad"]).tolist())
+
+
+def test_a_given_plan_start_drives_the_plan_and_the_joint_travel():
+    trace = {}
+    outcome = detect(motion_frame(), "plug", motion_settings(), FakeVision(), ik(), trace=trace,
+                     plan_start_joint_degrees=[1, 2, 3, 4, 5, 6])
+    assert outcome.reason == "ok", outcome.message
+    assert trace["plan_start_joint_degrees"] == [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    # The fake IK answers [1..6] everywhere: from that start no joint has to move.
+    travels = [c["joint_travel_score_deg"] for cs in trace["candidates"].values() for c in cs]
+    assert travels and all(t == pytest.approx(0.0) for t in travels)
+    default = {}
+    detect(motion_frame(), "plug", motion_settings(), FakeVision(), ik(), trace=default)
+    assert all(c["joint_travel_score_deg"] > 0 for cs in default["candidates"].values() for c in cs)
+
+
+# 2026-12-17 pick loop: the photo for the next pick is taken holding the last object; FakeVision's object sits at
+# base (0, 0, 0.5) and the camera at base (0, 0, 1) looking down. With T_flange_tcp = I the pad centre is the
+# flange origin, T_flange_color 0.45 m behind the flange puts it at base z 0.55 (5 cm from the object).
+def _holding(behind_m):
+    value = settings()
+    value.T_flange_color = np.array([[1., 0, 0, 0], [0, 1., 0, 0], [0, 0, 1., -behind_m], [0, 0, 0, 1.]])
+    return value
+
+
+def test_the_held_object_is_skipped():
+    trace = {}
+    outcome = detect(frame(), "plug", _holding(0.45), FakeVision(), ik(), trace=trace, holding_object=True)
+    assert outcome.reason == "no_candidate"
+    assert trace["rows"][0]["selection_reason"] == "HELD_OBJECT"
+    assert "夹爪正拿着" in outcome.message
+
+
+def test_an_object_away_from_the_pads_is_kept_while_holding():
+    trace = {}
+    outcome = detect(frame(), "plug", _holding(0.30), FakeVision(), ik(), trace=trace, holding_object=True)
+    assert outcome.reason == "ok", outcome.message
+    assert trace["rows"][0]["selection_status"] == "eligible"
+
+
+def test_not_holding_never_skips_the_object_at_the_pads():
+    outcome = detect(frame(), "plug", _holding(0.45), FakeVision(), ik())
+    assert outcome.reason == "ok", outcome.message
+
+
+def test_holding_without_a_hand_eye_calibration_is_an_invalid_goal():
+    outcome = detect(frame(), "plug", settings(), FakeVision(), ik(), holding_object=True)
+    assert outcome.reason == "invalid_goal" and "T_flange_color" in outcome.message

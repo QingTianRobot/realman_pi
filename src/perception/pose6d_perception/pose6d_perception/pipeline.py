@@ -69,16 +69,18 @@ class DetectionOutcome:
     nudge_up_position_m: list = field(default_factory=lambda: [0.0] * 3)
 
 
-def _motion_planner(frame, settings, ik_port, obs):
+def _motion_planner(frame, settings, ik_port, obs, start_joint_degrees=None):
     """The arm-clearance planner for this capture, or None when motion_plan is off or the frame has no arm states
-    (replayed bundles)."""
+    (replayed bundles). ``start_joint_degrees`` (6 values) is where the arm starts and ends the checked path; None
+    = the capture-time joints."""
     config = getattr(settings, "motion_plan", None)
     if config is None or not config["enabled"] or frame.get("arm_states") is None:
         return None
     scene = ArmScene.from_layout(config["layout"], settings.profile["arm"], frame["arm_states"], config)
-    return MotionPlanner(config, scene, ik_port, obs["T_base_camera"], settings.T_flange_tcp,
-                         np.rad2deg(obs["joint_positions_rad"]).tolist(), settings.joint_limits_degrees,
-                         drop_joint_degrees=settings.profile.get("drop_joint_degrees"))
+    start = (np.rad2deg(obs["joint_positions_rad"]).tolist() if start_joint_degrees is None
+             else [float(v) for v in start_joint_degrees])
+    return MotionPlanner(config, scene, ik_port, obs["T_base_camera"], settings.T_flange_tcp, start,
+                         settings.joint_limits_degrees, drop_joint_degrees=settings.profile.get("drop_joint_degrees"))
 
 
 def _plan_candidates(candidates, rejected, planner):
@@ -107,7 +109,8 @@ def _screen_instance(item, obs, model, settings, ik_port, planner=None):
         ik_port=ik_port, T_flange_tcp=settings.T_flange_tcp,
         joint_reference_degrees=np.rad2deg(obs["joint_positions_rad"]).tolist(),
         joint_limits_degrees=settings.joint_limits_degrees, selection_config=settings.selection,
-        base_frame=settings.profile["base_frame"])
+        base_frame=settings.profile["base_frame"],
+        travel_reference_degrees=None if planner is None else planner.start)
     base_camera = np.asarray(obs["T_base_camera"], dtype=np.float64)
     kept = []
     for grasp in candidates:
@@ -176,7 +179,8 @@ def _screen_table_instance(item, obs, table, settings, ik_port, model, planner=N
         self_mask=self_pixels(depth, rendered, mask, clutter, K=obs["K"], support_plane=plane, others=others),
         bin_config=settings.profile.get("bin"),
         support_plane=plane if clutter["support_clearance_m"] > 0 else None, motion_planner=planner,
-        min_width=settings.grasp_tables.get("min_width_m", 0.0), sweep_cache=sweep_cache)
+        min_width=settings.grasp_tables.get("min_width_m", 0.0), sweep_cache=sweep_cache,
+        travel_reference_degrees=None if planner is None else planner.start)
     stats["covered"] = covered
     stats["support_plane"] = plane
     top = object_top_z(samples, base_camera @ camera_object)
@@ -191,7 +195,8 @@ def _screen_table_instance(item, obs, table, settings, ik_port, model, planner=N
 
 
 def _screen_all(classified, obs, model, table, table_problem, settings, ik_port, planner,
-                avoid_positions_m, avoid_radius_m, trace, check_cancel, memo=None):
+                avoid_positions_m, avoid_radius_m, trace, check_cancel, memo=None,
+                held_centre_m=None, held_radius_m=0.0):
     """Screen every reliable pose with one settings object; (eligible, unavailable, rows).
 
     ``memo`` (a dict kept for one capture across screening profiles) holds each instance's sweep measurements."""
@@ -201,16 +206,21 @@ def _screen_all(classified, obs, model, table, table_problem, settings, ik_port,
                "selection_status": item.get("selection_status"), "selection_reason": item.get("selection_reason"),
                "pose_reliable": item.get("pose_reliable"), "within_group": item.get("within_group"),
                "reliability_threshold": item.get("reliability_threshold")}
-        avoided = outside = None
+        avoided = outside = held = None
         if item.get("status") == "ok" and item.get("pose_reliable") is True:
             base_object = np.asarray(obs["T_base_camera"], dtype=np.float64) @ np.asarray(
                 item["pose_camera_object"], dtype=np.float64)
             outside = outside_workspace(base_object, settings.profile["workspace_m"])
-            if outside is None and len(avoid_positions_m):
+            if outside is None and held_centre_m is not None:
+                held = held_distance(base_object, held_centre_m, held_radius_m)
+            if outside is None and held is None and len(avoid_positions_m):
                 avoided = avoided_by(base_object, avoid_positions_m, avoid_radius_m)
         if outside is not None:
             row.update(selection_status="unavailable", selection_reason="OBJECT_OUTSIDE_WORKSPACE",
                        grasp_block_reason=f"物体原点在工作区外（{outside}）")
+        elif held is not None:
+            row.update(selection_status="unavailable", selection_reason="HELD_OBJECT",
+                       grasp_block_reason=f"夹爪正拿着的物体（距夹爪中心 {held * 1000:.0f} mm）")
         elif avoided is not None:
             row.update(selection_status="unavailable", selection_reason="AVOIDED",
                        grasp_block_reason=f"位于第 {avoided + 1} 个避开位置 {avoid_radius_m * 1000:.0f} mm 内（之前抓取失败）")
@@ -308,6 +318,20 @@ def avoided_by(base_object, avoid_positions_m, radius_m):
     return None
 
 
+def held_pad_centre(T_base_camera, T_flange_color, T_flange_tcp):
+    """Base-frame position of the gripper pad centre (the tool TCP) at the photo: base<-camera, camera<-flange,
+    flange<-tcp."""
+    base_tcp = (np.asarray(T_base_camera, dtype=np.float64) @ np.linalg.inv(np.asarray(T_flange_color, dtype=np.float64))
+                @ np.asarray(T_flange_tcp, dtype=np.float64))
+    return base_tcp[:3, 3]
+
+
+def held_distance(base_object, centre_m, radius_m):
+    """Distance (m) from the object origin to the pad centre when it is within radius_m, else None."""
+    distance = float(np.linalg.norm(np.asarray(base_object, dtype=np.float64)[:3, 3] - np.asarray(centre_m)))
+    return distance if distance <= radius_m else None
+
+
 def outside_workspace(base_object, workspace_m):
     """None when the object origin (base frame) lies inside workspace_m (bounds inclusive), else its coordinates as
     text. 2026-12-17 SJD r: plugs already in the drop bin were screened like belt plugs."""
@@ -343,7 +367,8 @@ def _mark_outside_by_cloud(rows, obs, workspace_m):
 def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage: None,
            check_cancel=lambda: None, deadline=None, trace=None, tool_problem=lambda: None,
            avoid_positions_m=(), avoid_radius_m=DEFAULT_AVOID_RADIUS_M,
-           screening_profiles=(), plan_nudge=False, previous_nudge_direction=None) -> DetectionOutcome:
+           screening_profiles=(), plan_nudge=False, previous_nudge_direction=None,
+           plan_start_joint_degrees=None, holding_object=False) -> DetectionOutcome:
     """Run one detection. deadline (time.monotonic(), or None) caps every vision service wait.
 
     ``trace`` (a dict, optional) receives the intermediate results for the debug bundle:
@@ -363,6 +388,12 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
 
     ``tool_problem`` returns why the controller's active tool cannot be used (or None). It is checked after
     the poses, right before grasp IK screening, so a wrong tool still yields YOLO/SAM/pose results.
+
+    ``plan_start_joint_degrees`` (6 values, or None = the capture-time joints) is where the arm starts the next pick:
+    the motion plan checks the path from and back to it, and joint travel is scored from it (the IK seeds stay
+    the capture-time joints). ``holding_object`` skips every instance whose object origin lies within
+    ``grasp_selection.held_object_exclusion_m`` of the pad centre at the photo (selection_reason HELD_OBJECT,
+    no screening).
     """
     trace = {} if trace is None else trace
     trace["frame"] = frame
@@ -379,6 +410,12 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
     trace["gripper"] = settings.gripper
     if frame["T_base_camera"] is None:
         return DetectionOutcome("calibration_unavailable", frame["calibration_detail"])
+    held_centre = None
+    if holding_object:
+        T_flange_color = getattr(settings, "T_flange_color", None)
+        if T_flange_color is None:
+            return DetectionOutcome("invalid_goal", "holding_object needs the hand-eye calibration T_flange_color")
+        held_centre = held_pad_centre(frame["T_base_camera"], T_flange_color, settings.T_flange_tcp)
     configured = getattr(settings, "screening_profiles", None) or {"order": ["strict"], "profiles": {"strict": {}}}
     names = list(screening_profiles) or list(configured["order"])
     unknown = [name for name in names if name not in configured["profiles"]]
@@ -423,7 +460,8 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
         obs = store.get(oid)
         # One capture, so one answer per IK question: a later profile (and the planner) re-asks the same ones.
         ik_port = MemoIkPort(ik_port)
-        planner = _motion_planner(frame, settings, ik_port, obs)
+        planner = _motion_planner(frame, settings, ik_port, obs, plan_start_joint_degrees)
+        trace["plan_start_joint_degrees"] = None if planner is None else list(planner.start)
         memo = {}
         trace["motion_plan_checked"] = planner is not None
         trace["screening"] = []
@@ -431,7 +469,8 @@ def detect(frame, object_id, settings, vision, ik_port, *, on_stage=lambda stage
             profiled = with_profile(settings, configured["profiles"][name])
             eligible, unavailable, rows = _screen_all(classified, obs, model, table, table_problem, profiled, ik_port,
                                                       planner, avoid_positions_m, avoid_radius_m, trace, check_cancel,
-                                                      memo)
+                                                      memo, held_centre_m=held_centre,
+                                                      held_radius_m=settings.selection["held_object_exclusion_m"])
             trace["screening"].append({"profile": name, "eligible": len(eligible)})
             if eligible or unavailable:
                 break

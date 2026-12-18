@@ -89,6 +89,9 @@ class RealmanBtExecutorNode final : public rclcpp::Node {
   rclcpp::Service<Trigger>::SharedPtr shutdown_service_;
   rclcpp::TimerBase::SharedPtr shutdown_timer_;
   std::chrono::steady_clock::time_point shutdown_deadline_;
+  // Set at the terminal tick: requestProcessExitIfReady() stops waiting for pending cancellation drains
+  // after shutdown_drain_timeout_sec (the drain timer keeps calling it every 50 ms while drains are pending).
+  std::optional<std::chrono::steady_clock::time_point> terminal_drain_deadline_;
   double shutdown_drain_timeout_sec_{10.0};
   bool shutdown_requested_{false};
   rclcpp::Subscription<rcl_interfaces::msg::Log>::SharedPtr rosout_sub_;

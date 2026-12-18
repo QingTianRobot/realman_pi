@@ -59,7 +59,7 @@ def _solve(ik_port, T_base_camera, T_camera_tcp, T_flange_tcp, q_ref, minimum, m
 def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, collision_config, ik_port,
                         T_flange_tcp, joint_reference_degrees, joint_limits_degrees, selection_config, check_limit,
                         base_frame="base", self_mask=None, bin_config=None, support_plane=None, motion_planner=None,
-                        min_width=0.0, sweep_cache=None):
+                        min_width=0.0, sweep_cache=None, travel_reference_degrees=None):
     """Screen ``table`` against one object pose (see the module docstring).
 
     ``sweep_cache`` (a dict kept by the caller for one instance of one capture) stores each grasp's depth sweep
@@ -81,6 +81,8 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
     minimum = np.asarray(joint_limits_degrees[0], dtype=np.float64)
     maximum = np.asarray(joint_limits_degrees[1], dtype=np.float64)
     q_ref = np.asarray(joint_reference_degrees, dtype=np.float64)
+    # Joint travel is scored from where the next pick starts (the pick loop: the drop pose); IK stays seeded at q_ref.
+    q_travel = q_ref if travel_reference_degrees is None else np.asarray(travel_reference_degrees, dtype=np.float64)
     weights = np.asarray(selection["joint_travel_weights"], dtype=np.float64)
     grasp_tcp = configured_transform(motion_config["T_grasp_tcp"])
     prepare_distance = float(motion_config["prepare_distance_m"])
@@ -196,7 +198,7 @@ def screen_table_grasps(obs, T_camera_object, table, *, motion_config, gripper, 
             reject(item, "PREPARE_IK_UNREACHABLE")
             return None
         try:
-            travel = weighted_joint_travel(prepare_ik["joint_solution_degrees"], q_ref, weights)
+            travel = weighted_joint_travel(prepare_ik["joint_solution_degrees"], q_travel, weights)
         except (KeyError, TypeError, ValueError):
             reject(item, "GRASP_CHECK_UNAVAILABLE", check_errors=["INVALID_IK_JOINT_SOLUTION"], check_failures=[])
             return None

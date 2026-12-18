@@ -1,15 +1,17 @@
 <?xml version="1.0"?>
-<!-- One pose6d pick on the right arm: at most 3 rounds of up to 4 viewpoints each; each round nudges the pile
-     first when the previous round planned a nudge, then tries P (overhead), the previous capture pose, left
-     and right viewpoints (strict then relaxed screening on each). When nothing can be picked the search ends with one of three reasons:
-       - belt_empty (tree SUCCESS): every viewpoint of the last round ran its detection and saw no object, no
-         detection error, and the arm is back at the capture pose;
-       - no_graspable_object (tree FAILURE): objects were seen but nothing was graspable after all rounds
-         (a viewpoint whose move failed counts as "objects seen"); the arm is back at the capture pose;
-       - stopped_on_fault (tree FAILURE): a detection error, a failed nudge motion (the arm stays where it
-         stopped) or a failed return move to the capture pose.
+<!-- One pose6d pick session on the right arm: Repeat(30) × PickOne clears the whole belt; PickOne fails
+     (belt_empty, fault, or 3 failed attempts) to end the loop early. After transit_back holding the object
+     the next detection (detect_next: photo at the transit pose, plan from the drop pose, held object skipped)
+     runs in parallel with the drop; the drop waits until the photo is taken (next_captured) or the detection
+     ends (next_done), then goes to the drop pose and releases. With a next target the arm stays at the drop
+     pose and starts the next PickOne from there (MoveJ direct to its transit pose at 60 %). Without a next
+     target the arm returns to P and runs the full four-viewpoint search. After 30 picks (Repeat cap) the arm
+     parks at P if have_next is true (the last drop detected a next target that was never consumed).
+     detect_next error (next_fault) ends the run at stopped_on_fault after the drop.
+     Pick series and the :8765 start button now clear the whole belt in one run; in dry_run mode detection
+     always "finds" a target so the loop runs all 30 iterations.
 
-     1. SetBool initialises policy_fault / belt_empty / nudge_available / nudge_failed.
+     1. SetBool initialises policy_fault / belt_empty / nudge_available / nudge_failed / have_next.
      Capture pose P 40.35,29.55,98.97,-4.26,50.20,-118.80 (set by hand right above the pile, 2026-12-17); the old capture pose 25.99,28.98,105.06,5.48,38.98,-13.19 is the second viewpoint.
      2. FindTarget subtree: Retry(3) over look rounds; each round optionally nudges then tries 4 viewpoints;
         a round in which every viewpoint saw no object ends the search at once (empty_round).
@@ -21,8 +23,8 @@
         Any failure from step 4 on runs back_off: open, MoveL up to prepare at 10 % (retried every 1 s for about
         a minute, so a driver that lost its link after a controller collision stop can reconnect first),
         remember position. A pick that backed off is a failed attempt, not a fault.
-     5. MoveJ transit_back; nothing held: MoveJ capture_back; holding the object: MoveJ drop_pose to the
-        detection's drop_joint_degrees, GripperOpenTo drop_release, MoveJ capture_after_drop;
+     5. MoveJ transit_back; nothing held: MoveJ capture_back; holding the object: Parallel(detect_next,
+        wait for next_captured/next_done then MoveJ drop_pose and release). No next target: MoveJ capture_after_drop.
         CheckBool pose6d_pick_ok.
      Any other motion failure after FindTarget (open, transit, prepare, a back-off that never got up, the
      return moves) sets policy_fault and ends the run at stopped_on_motion_fault: the arm is in an unknown
@@ -35,12 +37,16 @@
      currents arrive at ~30 Hz, so about two samples; a literal because SetBlackboard stores strings and the
      port reads a double) stops that motion with an overcurrent failure, which
      the pick moves turn into a back-off. The return and drop moves (transit_back, capture_back, drop_pose,
-     capture_after_drop, capture_after_search, nudge_from_capture) are guarded too and a stop there is a motion fault. back_off_up has no guard: right
-     after a stop on contact the joints are still loaded. The ±15° viewpoint moves stay unguarded: a failed
-     viewpoint move only skips that viewpoint, so a stop there would not end the run.
-     Every live motion logs its joint peak currents ("currents" events), the data the limits are tuned from.
-     RetryUnlessFault(3) wraps steps 2-5; FindTarget sets policy_fault before its return move, so a search that
-     found nothing never restarts, and pick_or_report turns belt_empty=true into SUCCESS.
+     capture_after_drop, capture_after_search, nudge_from_capture) are guarded too and a stop there is a
+     motion fault; the loop moves are also guarded: next_transit uses current_limits_ma (shared pick limits,
+     J2 6000 mA); park_at_capture uses current_limits_drop_ma.
+     back_off_up has no guard: right after a stop on contact the joints are still loaded. The ±15° viewpoint
+     moves stay unguarded: a failed viewpoint move only skips that viewpoint, so a stop there would not end
+     the run. Every live motion logs its joint peak currents ("currents" events), the data the limits are
+     tuned from.
+     RetryUnlessFault(3) wraps steps 2-5 as PickOne; Repeat(30) × PickOne clears the belt; FindTarget sets
+     policy_fault before its return move, so a search that found nothing never restarts, and pick_or_report
+     turns belt_empty=true into SUCCESS.
 
      Detection errors other than no_object / no_candidate stop the run at once (policy_fault=true).
      A motion failure in NudgePile also stops the run (policy_fault=true; arm quarantined); the return
@@ -65,6 +71,8 @@
       <SetBool key="nudge_available" value="false"/>
       <SetBool key="nudge_failed" value="false"/>
       <SetBool key="nudge_executed" value="false"/>
+      <SetBool key="have_next" value="false"/>
+      <SetBool key="max_picks_reached" value="false"/>
       <!-- Joint-current limits (mA) for the guarded moves: about 1.5-1.8x the highest peak of 428 normal SJD r
            moves (runs 1-23, 2026-12-11/14: 1375,3739,4664,1287,1700,1234). Until 2026-12-14 they were the
            PolicySupervisor limits 4000,7000,8000,6000,7500,3000: on run 23 the r forearm hit the middle column
@@ -78,96 +86,203 @@
            the highest normal peak of SJD runs 5-8 (2026-12-11: 840,2686,3125,881,961,998 mA). -->
       <!-- J5 2000 since 2026-12-14: with the 0.05 s sustain a descend peak of 1582 mA (runs 13-23) would trip 1500. -->
       <SetBlackboard output_key="current_limits_belt_ma" value="1500,4000,4500,1500,2000,1500"/>
-      <!-- The drop moves (transit_back, drop_pose, capture_after_drop) run at 60 % since 2026-12-17 (40 % before:
-           ~5 s of moves per drop). At 40 % transit_back reached J2 4647 mA holding a plug (77 % of 6000), so J2 is
-           7500 on these three moves only; the other joints keep current_limits_ma. -->
+      <!-- The drop moves (transit_back, drop_pose, capture_after_drop, park_at_capture) run at
+           60 % since 2026-12-17 (40 % before: ~5 s of moves per drop). At 40 % transit_back reached J2
+           4647 mA holding a plug (77 % of 6000), so J2 is 7500 on these moves only; the other joints keep
+           current_limits_ma. -->
       <SetBlackboard output_key="current_limits_drop_ma" value="3300,7500,7000,2500,3000,2500"/>
       <Fallback name="pick_or_report">
-        <RetryUnlessFault name="pose6d_pick" num_attempts="3">
-          <Sequence name="pick_attempt">
-            <SetBool key="pose6d_pick_ok" value="false"/>
-            <!-- RetryUnlessFaultNode removes policy_fault from the blackboard at the start of each new
-                 run; re-set it here so the policy_fault guards inside FindTarget work correctly. -->
-            <SetBool key="policy_fault" value="false"/>
-            <SetBool key="nudge_available" value="false"/>
-            <SetBool key="nudge_failed" value="false"/>
-            <SetBool key="nudge_executed" value="false"/>
+        <!-- 2026-12-17 pick loop: one PickOne per object until the belt is empty (PickOne fails with belt_empty=true),
+             a fault or 3 failed attempts in a row (PickOne fails), or 30 picks (Repeat succeeds; the arm may still be
+             at the drop pose with a next target, so it parks at P). -->
+        <Sequence name="pick_until_empty">
+          <Repeat name="pick_loop" num_cycles="30">
+            <SubTree ID="PickOne"/>
+          </Repeat>
+          <!-- Reached only when the Repeat succeeds (all 30 picks completed). Logged as max_picks_reached
+               so the run log distinguishes the safety cap from a belt-empty exit (belt_empty check). -->
+          <SetBool name="max_picks_reached" key="max_picks_reached" value="true"/>
+          <Fallback name="park_after_cap">
+            <CheckBool key="have_next" expected="false"/>
+            <MoveJ name="park_at_capture" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_drop_ma}" current_sustain_sec="0.05"
+                   joint_degrees="40.35,29.55,98.97,-4.26,50.20,-118.80"
+                   velocity_percent="60" blend_radius_percent="0" timeout_sec="120"/>
+          </Fallback>
+        </Sequence>
+        <CheckBool name="belt_empty" key="belt_empty" expected="true"/>
+      </Fallback>
+    </Sequence>
+  </BehaviorTree>
+
+  <!-- One object: up to 3 attempts (RetryUnlessFault, reset after every dropped object). The first attempt uses the
+       next target from the previous drop when there is one (have_next, consumed at once): MoveJ from the drop pose
+       straight to its transit pose (pose6d checked drop -> transit -> ... -> transit -> drop). Otherwise, and on
+       every retry, the arm is at P and FindTarget searches as before. Holding the object after transit_back, the
+       next detection (detect_next: photo at the transit pose, plan from the drop pose, the held object skipped)
+       runs beside the drop; the drop waits until the photo is taken (next_captured) or the detection ended
+       (next_done), at most 400 ticks ≈ 20 s at 20 Hz (the executor's default tick rate; Retry without
+       Delay gives 1 tick per attempt), then MoveJ drop pose and release. No next target: back to P. A detection
+       error in detect_next (next_fault) ends the run at stopped_on_fault after the drop and the return to P. -->
+  <BehaviorTree ID="PickOne">
+    <!-- failed_positions is reset at the start of every PickOne (every object) so a position backed
+         off in pick N is not permanently skipped in pick N+1. parseAvoidPositions("") returns an
+         empty list; RememberAvoidPosition accepts "" as an empty starting list. -->
+    <Sequence name="pick_one_reset">
+      <SetBlackboard output_key="failed_positions" value=""/>
+      <RetryUnlessFault name="pose6d_pick" num_attempts="3">
+        <Sequence name="pick_attempt">
+          <SetBool key="pose6d_pick_ok" value="false"/>
+          <!-- RetryUnlessFaultNode removes policy_fault from the blackboard at the start of each new
+               run; re-set it here so the policy_fault guards inside FindTarget work correctly. -->
+          <SetBool key="policy_fault" value="false"/>
+          <SetBool key="nudge_available" value="false"/>
+          <SetBool key="nudge_failed" value="false"/>
+          <SetBool key="nudge_executed" value="false"/>
+          <SetBool key="next_used" value="false"/>
+          <SetBool key="next_fault" value="false"/>
+          <Fallback name="target_or_search">
+            <Sequence name="use_next_target">
+              <CheckBool key="have_next" expected="true"/>
+              <SetBool key="have_next" value="false"/>
+              <SetBlackboard output_key="transit_joint_degrees" value="{next_transit_joint_degrees}"/>
+              <SetBlackboard output_key="prepare_joint_degrees" value="{next_prepare_joint_degrees}"/>
+              <SetBlackboard output_key="prepare_pose" value="{next_prepare_pose}"/>
+              <SetBlackboard output_key="grasp_pose" value="{next_grasp_pose}"/>
+              <SetBlackboard output_key="required_opening_m" value="{next_required_opening_m}"/>
+              <SetBlackboard output_key="grasp_width_m" value="{next_grasp_width_m}"/>
+              <SetBlackboard output_key="drop_joint_degrees" value="{next_drop_joint_degrees}"/>
+              <SetBlackboard output_key="object_position" value="{next_object_position}"/>
+              <SetBool key="next_used" value="true"/>
+            </Sequence>
             <SubTree ID="FindTarget"/>
-            <Fallback name="pick_or_stop">
-              <Sequence name="pick_motion">
-                <GripperOpenTo name="open_to_width" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
-                <MoveJ name="transit" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{transit_joint_degrees}"
-                       velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
-                <MoveJ name="prepare" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{prepare_joint_degrees}"
-                       velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
-                <Fallback name="pick_or_back_off">
-                  <Sequence name="pick_and_hold">
-                    <!-- Speeds (2026-12-17): straight moves 30 % (lift_clear 20 %) except the 30 mm next to the object at 10 %; free-space MoveJ 40 % (nudge moves 25 %). -->
-                    <MoveL name="descend_fast" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" offset_tool_z_m="-0.03" velocity_percent="30" timeout_sec="60"/>
-                    <MoveL name="descend" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" velocity_percent="10" timeout_sec="60"/>
-                    <GripperCloseCheck name="close_on_object" arm_id="r" dry_run="{dry_run}"
-                                       object_width_m="{grasp_width_m}" max_squeeze_ratio="0.75" close_position="{close_position}"/>
-                    <MoveL name="lift_clear" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" offset_tool_z_m="-0.03" velocity_percent="20" timeout_sec="60"/>
-                    <MoveL name="lift" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" pose="{prepare_pose}" velocity_percent="30" timeout_sec="60"/>
-                    <!-- No max_squeeze_ratio here: the re-close after the lift squeezes further (2026-12-14: 8107 -> 8244
-                         and 8287 -> 8347 with the gripper stopping on torque), so the 0.75 cap of close_on_object
-                         rejected holds. require_torque still fails an empty close (it ends at 8450 on position). -->
-                    <GripperCloseCheck name="still_held" arm_id="r" dry_run="{dry_run}"
-                                       object_width_m="{grasp_width_m}" close_position="{held_position}"/>
-                    <SetBool key="pose6d_pick_ok" value="true"/>
-                  </Sequence>
-                  <Sequence name="back_off">
-                    <GripperOpenTo name="back_off_open" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
-                    <!-- 10 % like the last 30 mm of the descent, up the same checked line (5 % until 2026-12-17: 8.4-10 s).
-                         After a current stop the driver rejects goals for about 1.5 s while it reconnects, so retry
-                         every 1 s (60 tries, still about a minute for a controller collision stop). -->
-                    <Retry name="back_off_up_retry" num_attempts="60">
-                      <Fallback>
-                        <MoveL name="back_off_up" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="10" timeout_sec="60"/>
-                        <Sequence>
-                          <Delay delay_ms="1000"/>
-                          <AlwaysFailure name="back_off_up_wait"/>
-                        </Sequence>
-                      </Fallback>
-                    </Retry>
-                    <RememberAvoidPosition name="skip_next_time" position="{object_position}" list="{failed_positions}"/>
-                  </Sequence>
-                </Fallback>
-                <MoveJ name="transit_back" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_drop_ma}" current_sustain_sec="0.05" joint_degrees="{transit_joint_degrees}"
+          </Fallback>
+          <Fallback name="pick_or_stop">
+            <Sequence name="pick_motion">
+              <Fallback name="next_transit_if_used">
+                <CheckBool key="next_used" expected="false"/>
+                <MoveJ name="next_transit" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{transit_joint_degrees}"
                        velocity_percent="60" blend_radius_percent="0" timeout_sec="120"/>
-                <!-- Nothing held (a back-off): back to the capture pose. Holding the object (2026-12-17): straight
-                     from transit to the drop pose pose6d returned (transit -> drop -> capture was checked for
-                     clearance at detection), open, back to the capture pose. Each Fallback skips itself by its
-                     CheckBool, so a failed move in one never falls through into the other: it fails pick_motion,
-                     a motion fault. -->
-                <Fallback name="capture_if_not_held">
-                  <CheckBool name="held" key="pose6d_pick_ok" expected="true"/>
-                  <MoveJ name="capture_back" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05"
-                         joint_degrees="40.35,29.55,98.97,-4.26,50.20,-118.80"
-                         velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
-                </Fallback>
-                <Fallback name="drop_if_held">
-                  <CheckBool name="nothing_held" key="pose6d_pick_ok" expected="false"/>
-                  <Sequence name="drop">
-                    <MoveJ name="drop_pose" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_drop_ma}" current_sustain_sec="0.05" joint_degrees="{drop_joint_degrees}"
-                           velocity_percent="60" blend_radius_percent="0" timeout_sec="120"/>
-                    <GripperOpenTo name="drop_release" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
+              </Fallback>
+              <GripperOpenTo name="open_to_width" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
+              <MoveJ name="transit" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{transit_joint_degrees}"
+                     velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
+              <MoveJ name="prepare" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{prepare_joint_degrees}"
+                     velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
+              <Fallback name="pick_or_back_off">
+                <Sequence name="pick_and_hold">
+                  <!-- Speeds (2026-12-17): straight moves 30 % (lift_clear 20 %) except the 30 mm next to the object at 10 %; free-space MoveJ 40 % (nudge moves 25 %). -->
+                  <MoveL name="descend_fast" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" offset_tool_z_m="-0.03" velocity_percent="30" timeout_sec="60"/>
+                  <MoveL name="descend" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" velocity_percent="10" timeout_sec="60"/>
+                  <GripperCloseCheck name="close_on_object" arm_id="r" dry_run="{dry_run}"
+                                     object_width_m="{grasp_width_m}" max_squeeze_ratio="0.75" close_position="{close_position}"/>
+                  <MoveL name="lift_clear" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" pose="{grasp_pose}" offset_tool_z_m="-0.03" velocity_percent="20" timeout_sec="60"/>
+                  <MoveL name="lift" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" pose="{prepare_pose}" velocity_percent="30" timeout_sec="60"/>
+                  <!-- No max_squeeze_ratio here: the re-close after the lift squeezes further (2026-12-14: 8107 -> 8244
+                       and 8287 -> 8347 with the gripper stopping on torque), so the 0.75 cap of close_on_object
+                       rejected holds. require_torque still fails an empty close (it ends at 8450 on position). -->
+                  <GripperCloseCheck name="still_held" arm_id="r" dry_run="{dry_run}"
+                                     object_width_m="{grasp_width_m}" close_position="{held_position}"/>
+                  <SetBool key="pose6d_pick_ok" value="true"/>
+                </Sequence>
+                <Sequence name="back_off">
+                  <GripperOpenTo name="back_off_open" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
+                  <!-- 10 % like the last 30 mm of the descent, up the same checked line (5 % until 2026-12-17: 8.4-10 s).
+                       After a current stop the driver rejects goals for about 1.5 s while it reconnects, so retry
+                       every 1 s (60 tries, still about a minute for a controller collision stop). -->
+                  <Retry name="back_off_up_retry" num_attempts="60">
+                    <Fallback>
+                      <MoveL name="back_off_up" arm_id="r" dry_run="{dry_run}" pose="{prepare_pose}" velocity_percent="10" timeout_sec="60"/>
+                      <Sequence>
+                        <Delay delay_ms="1000"/>
+                        <AlwaysFailure name="back_off_up_wait"/>
+                      </Sequence>
+                    </Fallback>
+                  </Retry>
+                  <RememberAvoidPosition name="skip_next_time" position="{object_position}" list="{failed_positions}"/>
+                </Sequence>
+              </Fallback>
+              <MoveJ name="transit_back" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_drop_ma}" current_sustain_sec="0.05" joint_degrees="{transit_joint_degrees}"
+                     velocity_percent="60" blend_radius_percent="0" timeout_sec="120"/>
+              <!-- Nothing held (a back-off): back to the capture pose. Holding the object (2026-12-17): straight
+                   from transit to the drop pose pose6d returned (transit -> drop -> capture was checked for
+                   clearance at detection), open, then: with a next target the arm stays at the drop pose;
+                   without one it returns to the capture pose (capture_after_drop). Each Fallback skips
+                   itself by its CheckBool, so a failed move in one never falls through into the other:
+                   it fails pick_motion, a motion fault. -->
+              <Fallback name="capture_if_not_held">
+                <CheckBool name="held" key="pose6d_pick_ok" expected="true"/>
+                <MoveJ name="capture_back" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05"
+                       joint_degrees="40.35,29.55,98.97,-4.26,50.20,-118.80"
+                       velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
+              </Fallback>
+              <Fallback name="drop_if_held">
+                <CheckBool name="nothing_held" key="pose6d_pick_ok" expected="false"/>
+                <Sequence name="drop">
+                  <SetBool key="next_captured" value="false"/>
+                  <SetBool key="next_done" value="false"/>
+                  <Parallel name="drop_and_look" success_count="-1" failure_count="1">
+                    <Sequence name="look_next">
+                      <Fallback name="next_or_none">
+                        <Sequence name="next_found">
+                          <DetectPose6dTarget name="detect_next" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
+                                              screening_profiles="strict,relaxed" require_drop_pose="true"
+                                              plan_start_joint_degrees="{drop_joint_degrees}" holding_object="true"
+                                              captured="{next_captured}" fault="{next_fault}" objects_seen="{next_seen}"
+                                              avoid_positions="{failed_positions}" object_position="{next_object_position}"
+                                              transit_joint_degrees="{next_transit_joint_degrees}"
+                                              prepare_joint_degrees="{next_prepare_joint_degrees}"
+                                              prepare_pose="{next_prepare_pose}" grasp_pose="{next_grasp_pose}"
+                                              required_opening_m="{next_required_opening_m}"
+                                              grasp_width_m="{next_grasp_width_m}"
+                                              drop_joint_degrees="{next_drop_joint_degrees}"/>
+                          <SetBool key="have_next" value="true"/>
+                        </Sequence>
+                        <SetBool key="have_next" value="false"/>
+                      </Fallback>
+                      <SetBool key="next_done" value="true"/>
+                    </Sequence>
+                    <Sequence name="drop_now">
+                      <ForceSuccess>
+                        <!-- 400 ticks ÷ 20 Hz ≈ 20 s: one tick per attempt. A Delay here would make
+                             each attempt cost 2-3 ticks (DelayNode returns RUNNING on its first tick),
+                             i.e. ~40-60 s instead of 20 s. -->
+                        <Retry name="wait_for_photo" num_attempts="400">
+                          <Fallback>
+                            <CheckBool key="next_captured" expected="true"/>
+                            <CheckBool key="next_done" expected="true"/>
+                            <AlwaysFailure name="photo_wait"/>
+                          </Fallback>
+                        </Retry>
+                      </ForceSuccess>
+                      <MoveJ name="drop_pose" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_drop_ma}" current_sustain_sec="0.05" joint_degrees="{drop_joint_degrees}"
+                             velocity_percent="60" blend_radius_percent="0" timeout_sec="120"/>
+                      <GripperOpenTo name="drop_release" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
+                    </Sequence>
+                  </Parallel>
+                  <Fallback name="capture_if_no_next">
+                    <CheckBool key="have_next" expected="true"/>
                     <MoveJ name="capture_after_drop" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_drop_ma}" current_sustain_sec="0.05"
                            joint_degrees="40.35,29.55,98.97,-4.26,50.20,-118.80"
                            velocity_percent="60" blend_radius_percent="0" timeout_sec="120"/>
-                  </Sequence>
-                </Fallback>
-              </Sequence>
-              <Sequence name="motion_fault">
-                <SetBool key="policy_fault" value="true"/>
-                <CheckBool name="stopped_on_motion_fault" key="policy_fault" expected="false"/>
-              </Sequence>
-            </Fallback>
-            <CheckBool key="pose6d_pick_ok" expected="true"/>
-          </Sequence>
-        </RetryUnlessFault>
-        <CheckBool name="belt_empty" key="belt_empty" expected="true"/>
-      </Fallback>
+                  </Fallback>
+                </Sequence>
+              </Fallback>
+            </Sequence>
+            <Sequence name="motion_fault">
+              <SetBool key="policy_fault" value="true"/>
+              <CheckBool name="stopped_on_motion_fault" key="policy_fault" expected="false"/>
+            </Sequence>
+          </Fallback>
+          <CheckBool key="pose6d_pick_ok" expected="true"/>
+          <Fallback name="next_detection_ok">
+            <CheckBool key="next_fault" expected="false"/>
+            <Sequence>
+              <SetBool key="policy_fault" value="true"/>
+              <CheckBool name="stopped_on_fault" key="policy_fault" expected="false"/>
+            </Sequence>
+          </Fallback>
+        </Sequence>
+      </RetryUnlessFault>
     </Sequence>
   </BehaviorTree>
 

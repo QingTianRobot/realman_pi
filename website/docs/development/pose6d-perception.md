@@ -166,7 +166,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 |---|---|---|
 | `stage` | `string` | `capture` / `segment` / `pose` / `screen` / `select` |
 
-叶子在收到第一个非 `capture` 阶段的反馈时将 `captured` 输出端口置 `true`，表示相机快门已按、手臂可以在拍摄完成后移动。
+叶子在收到第一个非 `capture` 阶段的反馈、或收到结果时将 `captured` 输出端口置 `true`，表示相机快门已按、手臂可以在拍摄完成后移动。
 
 ### Reason 表
 
@@ -193,7 +193,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 |---|---|---|---|---|
 | `arm_id` | in | `string` | `r` | 使用哪只臂的腕部相机和夹爪工具 `tcpgrip`：`l`、`m` 或 `r` |
 | `object_id` | in | `string` | 空 | 模型 ID；空字符串使用配置的 `default_object_id` |
-| `dry_run` | in | `bool` | `true` | 只校验端口，不发 goal；返回 SUCCESS，输出端口全写空串 |
+| `dry_run` | in | `bool` | `true` | 只校验端口，不发 goal；返回 SUCCESS，输出端口全写空串（`objects_seen` 和 `captured` 除外：均为 `true`）|
 | `timeout_sec` | in | `double` | `60` | 整个识别的时限（秒）；超时后取消 goal |
 | `transient_retries` | in | `int` | `1` | 暂时性失败后重发识别的次数，每次重发重新给满 `timeout_sec`；`0` = 立即失败。暂时性失败指：结果为 `ik_unavailable`、发出的 goal 在 `goal_response_timeout_sec` 内没有被接受或拒绝、goal 被接受后到时限仍没有结果 |
 | `goal_response_timeout_sec` | in | `double` | `5` | goal 发出后这么久还没有接受/拒绝应答，就当作应答丢失（暂时性失败） |
@@ -204,7 +204,7 @@ Compose 服务把宿主机目录 `POSE6D_MODEL_DIR` 只读挂载到容器的 `/m
 | `plan_nudge` | in | `bool` | `false` | 仅在默认视点（`no_candidate`）：同时规划一次推拨路径（nudge_* 端口），goal 带上树最近一次实际执行的推拨方向 |
 | `plan_start_joint_degrees` | in | `string` | 空 | `a,b,c,d,e,f`（度）：放进 goal；pose6d 检查从这些关节角出发及返回的路径，并以此为起点计算关节行程评分；空 = 以采集时的关节角为起点 |
 | `holding_object` | in | `bool` | `false` | 夹爪正夹持物体：pose6d 跳过采集时刻指垫附近（`held_object_exclusion_m`）的实例；放进 goal |
-| `captured` | out | `bool` | — | goal 开始时写 `false`，收到 capture 之后的阶段反馈或结果时写 `true`（相机快门已按：手臂可以移动）；**只在重映射时写** |
+| `captured` | out | `bool` | — | 每次运行开头、校验端口后写 `false`，收到 capture 之后的阶段反馈或结果时写 `true`（相机快门已按：手臂可以移动）；**只在重映射时写** |
 | `nudge_executed` | in/out | `bool` | 未接 | 树在推完一次后置 `true`（`NudgePile`）；叶子在下次开始时读取并写回 `false`，只有为 `true` 时才把上次返回的方向记为"上次推拨方向"。未接时每次返回的方向都算执行过 |
 | `object_position` | out | `string` | — | 所选物体原点 `x,y,z`（基座系 m，取自 `t_base_object`） |
 | `transit_pose` | out | `string` | | 过渡位 TCP，同 `prepare_pose` 格式；未检查时为空 |
@@ -303,11 +303,11 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 | 7 | `MoveL lift_clear`、`MoveL lift`、`GripperCloseCheck still_held` | 先以 20 % 沿原路抬起 30 mm，再以 30 % 直线抬回准备位，再闭合一次确认没掉（掉了会合到约 8500，应答为 `close: position`，由 `require_torque` 判失败）。这一步不设 `max_squeeze_ratio`，窗口上限回到默认的 12 mm 压缩（14 mm 颈部 8325，9 mm 圆盘到 8500）：提起后再闭合会再压紧一些，2026-12-14 第 22、26 次两次都是力矩停止在 8347、8244，却被 0.75 的上限判成掉了，白白多试一次 |
 | 8 | `MoveJ transit_back`；`Fallback capture_if_not_held` | 经过渡位后，没夹东西时 `MoveJ capture_back` 回采集位 |
 | 9 | `Fallback drop_if_held`：`MoveJ drop_pose`（关节角来自识别结果 `drop_joint_degrees`）、`GripperOpenTo drop_release`、`MoveJ capture_after_drop` | 夹着物体时从过渡位直接去放料位，不再先回采集位；张开到 `required_opening_m` 放下，再回采集位。`back_off` 过的尝试什么也没夹，跳过这一步 |
-| 10 | `CheckBool` | `pose6d_pick_ok` 决定整棵树成功或失败 |
+| 10 | `CheckBool` | `pose6d_pick_ok` 决定一次 PickOne 是否成功 |
 
 放料位在 `config/ros/pose6d_perception.yaml` 的 `profiles.right_wrist.drop_joint_degrees`（2026-12-17 在 SJD `r` 上手动示教：`-58.58,27.72,102.91,-4.16,49.57,-11.98`）。识别时把"过渡位 → 放料位 → 采集位"这段返回路径也做手臂间隙检查，走不通的抓取被拒（`ARM_PATH_COLLISION`，`return_path: true`），结果里带回 `drop_joint_degrees`，树直接用它。没有配置放料位时检查和结果与以前相同。
 
-速度（2026-12-17）：自由空间的关节运动（过渡、准备、回程、放料、换视点）用 40 %，其中放料的三段（`transit_back`、`drop_pose`、`capture_after_drop`）同日改为 60 %：40 % 时这三段每次约 5 s；`transit_back` 夹着插头时 J2 峰值 4647 mA（6000 的 77 %），所以这三段单独用 `current_limits_drop_ma`，J2 放到 7500，其余关节与 `current_limits_ma` 相同；离物体 30 mm 以外的直线运动用 30 %（夹住后先抬的 30 mm 用 20 %），贴近物体的最后 30 mm 仍是 10 %，推拨运动不变。此前为 25 % / 20 % / 10 %，一次默认视点就成功的抓取约 25 s。第一版（第 60–62 次实跑，3/3 成功，每次 33.5–36.8 s）这 30 mm 还是 5 %，带面电流峰值远低于限值（J3 最高 2603 / 4500 mA），因此同日提到 10 %。之前直线运动全程 5 %、关节运动 10 %，一次顺利的抓取约 58 s，其中四段直线运动约 37 s。`offset_tool_z_m` 把目标沿该位姿自身的工具 z 轴平移，负值即沿接近方向退回；准备位就是抓取位沿工具 z 轴退回 `prepare_distance_m`、姿态相同（当天 22 次成功识别，偏离该轴不超过 1e-8 m），所以快慢两段都在识别检查过的同一条直线上。`back_off_up`（失败后退回）2026-12-17 起为 10 %，与最后 30 mm 下降相同，沿同一条已检查的直线（此前 5 %，每次 8.4–10 s）。
+速度（2026-12-17）：自由空间的关节运动（过渡、准备、回程、放料、换视点）用 40 %，其中放料的四段（`transit_back`、`drop_pose`、`capture_after_drop`、`park_at_capture`）和循环跳转（`next_transit`）同日改为 60 %：40 % 时放料的四段每次约 5 s；`transit_back` 夹着插头时 J2 峰值 4647 mA（6000 的 77 %），所以这四段单独用 `current_limits_drop_ma`，J2 放到 7500，其余关节与 `current_limits_ma` 相同；`next_transit`（有下一个目标时从放料位跳到它的过渡位，抓取循环新增）用共享的 `current_limits_ma`；离物体 30 mm 以外的直线运动用 30 %（夹住后先抬的 30 mm 用 20 %），贴近物体的最后 30 mm 仍是 10 %，推拨运动不变。此前为 25 % / 20 % / 10 %，一次默认视点就成功的抓取约 25 s。第一版（第 60–62 次实跑，3/3 成功，每次 33.5–36.8 s）这 30 mm 还是 5 %，带面电流峰值远低于限值（J3 最高 2603 / 4500 mA），因此同日提到 10 %。之前直线运动全程 5 %、关节运动 10 %，一次顺利的抓取约 58 s，其中四段直线运动约 37 s。`offset_tool_z_m` 把目标沿该位姿自身的工具 z 轴平移，负值即沿接近方向退回；准备位就是抓取位沿工具 z 轴退回 `prepare_distance_m`、姿态相同（当天 22 次成功识别，偏离该轴不超过 1e-8 m），所以快慢两段都在识别检查过的同一条直线上。`back_off_up`（失败后退回）2026-12-17 起为 10 %，与最后 30 mm 下降相同，沿同一条已检查的直线（此前 5 %，每次 8.4–10 s）。
 
 步骤 5–7 任一步失败时，`Fallback` 执行 `back_off`：张开到 `required_opening_m`，直线回准备位，再用 `RememberAvoidPosition` 把这个物体的位置追加到 `failed_positions`，然后照常经过渡位回采集位，`CheckBool` 让这次尝试失败。直线回到准备位是安全的，因为下降走的就是这条线。回准备位的 `back_off_up` 被拒绝时每 1 s 重试一次，最多 60 次（约 1 分钟）：控制器碰撞急停后驱动会断线再重连，重连之前的运动都会被拒。电流保护取消下降后，驱动也会重建 SDK 连接，约 1.5 s 内拒绝新运动（日志 `arm r event channel is quarantined`，第 51、54、63、86、94 次实跑），此前每 5 s 重试一次，这里白等约 5 s。
 
@@ -315,11 +315,17 @@ AG2F90-C 是四连杆夹爪：两指保持平行，但沿圆弧运动，张开�
 
 ### 抓取循环（2026-12-17）
 
-一次运行抓到料带为空（或故障、连续 3 次失败、30 次上限）；拿着物体回到过渡位后，下一次识别（`detect_next`，`plan_start_joint_degrees` = 放料位姿，`holding_object=true`，不规划推拨）与放料并行，放料等拍照完成（`captured`）再走；有下一个目标时从放料位姿直接 MoveJ 到它的过渡位（60 %），没有就回 P 走原来的四视点搜索；`detect_next` 出错时放完料回 P 后以 `stopped_on_fault` 结束；`pick_series` 和 :8765 启动按钮现在每次都会清空整条料带；dry run 时每次识别都"找到"目标，会跑满 30 次。
+一次运行抓到料带为空（或故障、连续 3 次失败、30 次上限）；拿着物体回到过渡位后，下一次识别（`detect_next`，`plan_start_joint_degrees` = 放料位姿，`holding_object=true`，不规划推拨）与放料并行，放料等拍照完成（`captured`）再走；有下一个目标时从放料位姿直接 `next_transit`（MoveJ，60 %，`current_limits_ma`）跳到它的过渡位，没有就 `park_at_capture`（MoveJ，60 %，`current_limits_drop_ma`）回 P 走原来的四视点搜索；`detect_next` 出错时放完料回 P 后以 `stopped_on_fault` 结束；`pick_series` 和 :8765 启动按钮现在每次都会清空整条料带；dry run 时每次识别都"找到"目标，会跑满 30 次。
+
+每次 PickOne 开始时 `failed_positions` 重置为空，因此一个物体的回退记录不会屏蔽下一个物体（同一次 PickOne 的三次重试仍共享同一份列表）。
+
+放料后等待 `detect_next` 拍照完成用 `Retry num_attempts="400"` 轮询 `CheckBool`，不加 `Delay` 节点：每次尝试一个执行器 tick；以默认 20 Hz 计，等待上限约 400 ÷ 20 = 20 s（早期版本有 `Delay delay_ms="50"`，`DelayNode` 第一个 tick 返回 RUNNING、第二个才返回 FAILURE，每次尝试消耗两个 tick，实际上限约 80 s）。
+
+30 次抓取到上限时 `Repeat` 成功退出，树随即置 `max_picks_reached=true`，日志里能区分上限退出（`max_picks_reached`）和料带为空退出（`belt_empty`）。之后若 `have_next=true`（`detect_next` 已经找到了下一个目标），仍需 `park_at_capture` 把手臂送回 P；`park_at_capture` 和 `capture_after_drop` 走同一条 P 点路径，但都是固定关节角（不经过识别路径检查）。
 
 ### 关节电流保护
 
-2026-12-11 第 3 次实跑在下降时碰到了机械臂底座，最后由控制器自己的碰撞检测急停。树里现在也看电流：过渡位、准备位、步骤 5–7 的直线运动和推拨的各段运动都带 `current_limits_ma="{current_limits_ma}"`，运动进行中只要任一关节电流（`/r/joint_currents`，mA，取绝对值，约 30 Hz）持续 `current_sustain_sec`（树里设为 0.05 s，约两个采样）超过限值，就取消这次运动并以 overcurrent 失败。返回运动（`transit_back`、`capture_back`、`capture_after_search`、`nudge_from_capture`）从 2026-12-14 起也带保护，放料的 `drop_pose`、`capture_after_drop` 也带；±15° 的换视角运动不带（它失败只会跳过该视角）。步骤 5–7 的超限按上面的 `back_off` 处理：直线抬回准备位、跳过这个物体、换下一个，不算故障；其他运动超限按运动故障停下。`back_off_up` 不带保护：刚因接触停下时关节还在受力，带保护会马上再次超限。
+2026-12-11 第 3 次实跑在下降时碰到了机械臂底座，最后由控制器自己的碰撞检测急停。树里现在也看电流：过渡位、准备位、步骤 5–7 的直线运动和推拨的各段运动都带 `current_limits_ma="{current_limits_ma}"`，运动进行中只要任一关节电流（`/r/joint_currents`，mA，取绝对值，约 30 Hz）持续 `current_sustain_sec`（树里设为 0.05 s，约两个采样）超过限值，就取消这次运动并以 overcurrent 失败。返回运动（`transit_back`、`capture_back`、`capture_after_search`、`nudge_from_capture`）从 2026-12-14 起也带保护，放料的 `drop_pose`、`capture_after_drop`、`park_at_capture` 也带（均用 `current_limits_drop_ma`）；抓取循环跳转 `next_transit` 带共享的 `current_limits_ma`；±15° 的换视角运动不带（它失败只会跳过该视角）。步骤 5–7 的超限按上面的 `back_off` 处理：直线抬回准备位、跳过这个物体、换下一个，不算故障；其他运动超限按运动故障停下。`back_off_up` 不带保护：刚因接触停下时关节还在受力，带保护会马上再次超限。
 
 限值在树开头用 `SetBlackboard` 设一次：`3300,6000,7000,2500,3000,2500`。J2–J6 约为 SJD r 臂 2026-12-11/14 第 1–23 次实跑 428 次正常运动最高峰值（`1375,3739,4664,1287,1700,1234` mA）的 1.5–1.8 倍。之前用的是 `config/ros/policy_task.yaml` 中 `current_guard` 的 `4000,7000,8000,6000,7500,3000`、持续 0.2 s：2026-12-14 第 23 次实跑过渡位 MoveJ 中 r 小臂撞上单元中间的柱子，J1 电流 0.8 → 5.3 → 7.1 → 21.5 A 后保护才停下，r 控制器随后掉线，需要重新上电。用现在的限值和持续时间回放这段电流，会在 7.1 A 那个采样停下。每次真实运动结束都会记一条 `currents` 事件和日志，给出这次运动各关节的电流峰值（例如 `peak |current| mA 70,1448,9000,...`）。2026-12-17 提速后按第一批实跑（第 103–105 次）的峰值重新核对，规则是正常峰值超过限值 80% 的关节改为新峰值的 1.5 倍，不超过 4000,7000,8000,6000,7500,3000。只有 J1 超过：去放料位的 MoveJ 峰值 2191 mA，是原限值 2500 的 87%，所以 J1 改为 3300（2191 的 1.5 倍）；其余关节正常峰值都在限值的 78% 以下，不变。用 3300 回放第 23 次碰撞，仍在 7.1 A 那个采样停下（5.3 A 已超过 3300）。
 

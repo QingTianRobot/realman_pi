@@ -509,6 +509,10 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
 
 bt_core::NodeStatus DetectPose6dTargetNode::retryOrFail(const std::string& reason) {
   using namespace std::chrono_literals;
+  // Note on transient resends after capture (captured=true): a resend re-photographs from wherever
+  // the arm is when still (usually the drop pose for detect_next). This is benign: the stillness
+  // check prevents motion blur, the workspace filter and plan start (plan_start_joint_degrees) for
+  // the approach / return checks are anchored to the values in the goal, not the arm's live pose.
   // A goal whose result already arrived (ik_unavailable) is finished: nothing to cancel.
   const bool finished = result_future_.valid() && result_future_.wait_for(0ms) == std::future_status::ready;
   if (!finished) cancelGoal();

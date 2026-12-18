@@ -298,6 +298,9 @@ RealmanBtExecutorNode::~RealmanBtExecutorNode() {
 
 void RealmanBtExecutorNode::start() {
   if (timer_) return;
+  // A previous run may have set the deadline; clear it so requestProcessExitIfReady does not
+  // fire on a stale deadline from before the restart.
+  terminal_drain_deadline_ = std::nullopt;
   const auto period = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(1.0 / tick_rate_hz_));
   timer_ = create_wall_timer(period, [this]() { onTick(); });
   RCLCPP_INFO(get_logger(), "behavior tree ticking at %.2f Hz", tick_rate_hz_);

@@ -176,7 +176,7 @@
         <Sequence name="plan_push">
           <MoveJ name="push_view_pose" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05"
                  joint_degrees="40.35,29.55,98.97,-4.26,50.20,-118.80"
-                 velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
+                 velocity_percent="60" blend_radius_percent="0" timeout_sec="120"/>
           <Fallback name="target_or_plan">
             <Sequence name="target_found">
               <DetectPose6dTarget name="detect_push_plan" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
@@ -252,14 +252,21 @@
           </Fallback>
           <Fallback name="pick_or_stop">
             <Sequence name="pick_motion">
-              <Fallback name="next_transit_if_used">
-                <CheckBool key="next_used" expected="false"/>
-                <MoveJ name="next_transit" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{transit_joint_degrees}"
-                       velocity_percent="60" blend_radius_percent="0" timeout_sec="120"/>
-              </Fallback>
-              <GripperOpenTo name="open_to_width" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
-              <MoveJ name="transit" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{transit_joint_degrees}"
-                     velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
+              <Parallel name="transit_and_open" success_count="-1" failure_count="1">
+                <Sequence name="move_to_transit">
+                  <Fallback name="next_transit_if_used">
+                    <CheckBool key="next_used" expected="false"/>
+                    <MoveJ name="next_transit" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{transit_joint_degrees}"
+                           velocity_percent="60" blend_radius_percent="0" timeout_sec="120"/>
+                  </Fallback>
+                  <Fallback name="transit_if_not_used">
+                    <CheckBool key="next_used" expected="true"/>
+                    <MoveJ name="transit" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{transit_joint_degrees}"
+                           velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
+                  </Fallback>
+                </Sequence>
+                <GripperOpenTo name="open_to_width" arm_id="r" dry_run="{dry_run}" opening_m="{required_opening_m}"/>
+              </Parallel>
               <MoveJ name="prepare" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{prepare_joint_degrees}"
                      velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
               <Fallback name="pick_or_back_off">
@@ -423,7 +430,7 @@
               <CheckBool key="policy_fault" expected="false"/>
               <MoveJ name="view_default_pose" arm_id="r" dry_run="{dry_run}"
                      joint_degrees="40.35,29.55,98.97,-4.26,50.20,-118.80"
-                     velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
+                     velocity_percent="60" blend_radius_percent="0" timeout_sec="120"/>
               <DetectPose6dTarget name="detect_default" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
                                   screening_profiles="strict,relaxed" plan_nudge="true" require_drop_pose="true"
                                   objects_seen="{seen_default}" fault="{policy_fault}"
@@ -445,7 +452,7 @@
               <CheckBool key="policy_fault" expected="false"/>
               <MoveJ name="view_previous_pose" arm_id="r" dry_run="{dry_run}"
                      joint_degrees="25.99,28.98,105.06,5.48,38.98,-13.19"
-                     velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
+                     velocity_percent="60" blend_radius_percent="0" timeout_sec="120"/>
               <DetectPose6dTarget name="detect_previous" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
                                   screening_profiles="strict,relaxed" require_drop_pose="true"
                                   objects_seen="{seen_previous}" fault="{policy_fault}"
@@ -461,7 +468,7 @@
               <CheckBool key="policy_fault" expected="false"/>
               <MoveJ name="view_left_pose" arm_id="r" dry_run="{dry_run}"
                      joint_degrees="40.99,28.98,105.06,5.48,38.98,-13.19"
-                     velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
+                     velocity_percent="60" blend_radius_percent="0" timeout_sec="120"/>
               <DetectPose6dTarget name="detect_left" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
                                   screening_profiles="strict,relaxed" require_drop_pose="true"
                                   objects_seen="{seen_left}" fault="{policy_fault}"
@@ -477,7 +484,7 @@
               <CheckBool key="policy_fault" expected="false"/>
               <MoveJ name="view_right_pose" arm_id="r" dry_run="{dry_run}"
                      joint_degrees="10.99,28.98,105.06,5.48,38.98,-13.19"
-                     velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
+                     velocity_percent="60" blend_radius_percent="0" timeout_sec="120"/>
               <DetectPose6dTarget name="detect_right" arm_id="r" dry_run="{dry_run}" timeout_sec="90"
                                   screening_profiles="strict,relaxed" require_drop_pose="true"
                                   objects_seen="{seen_right}" fault="{policy_fault}"
@@ -531,7 +538,7 @@
           <CheckBool key="nudge_failed" expected="true"/>
           <MoveJ name="capture_after_search" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05"
                  joint_degrees="40.35,29.55,98.97,-4.26,50.20,-118.80"
-                 velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
+                 velocity_percent="60" blend_radius_percent="0" timeout_sec="120"/>
           <Sequence name="capture_failed">
             <SetBool key="belt_empty" value="false"/>
             <SetBool key="search_fault" value="true"/>
@@ -571,14 +578,10 @@
         </Parallel>
         <MoveJ name="nudge_transit" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{nudge_transit_joint_degrees}"
                velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
-        <MoveJ name="nudge_above" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{nudge_above_joint_degrees}"
-               velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
         <MoveL name="nudge_down_fast" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{nudge_down_pose}" offset_tool_z_m="-0.03" velocity_percent="30" timeout_sec="60"/>
         <MoveL name="nudge_down" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{nudge_down_pose}" velocity_percent="10" timeout_sec="60"/>
         <MoveL name="nudge_push" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{nudge_end_pose}" velocity_percent="15" timeout_sec="60"/>
         <MoveL name="nudge_up" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" pose="{nudge_up_pose}" velocity_percent="30" timeout_sec="60"/>
-        <MoveJ name="nudge_transit_back" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{nudge_transit_joint_degrees}"
-               velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
         <SetBool key="nudge_available" value="false"/>
         <!-- detect_default sends this push's direction as previous_nudge_direction next time (and only an
              executed push's direction: a plan that was never pushed is forgotten). -->

@@ -418,6 +418,12 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
     // ik_unavailable: /<arm>/solve_ik did not answer in time; SJD 2026-12-16 runs 39-41 lost a whole run to it
     // while the service answered 150 probe calls within 20 ms right after. Worth one more detection.
     if (result.reason == "ik_unavailable") return retryOrFail(result.reason + ": " + result.message);
+    // Transient TF lag after a MoveJ (SJD 2026-12-25 runs 1 & 5: capture-time TF lagged 0.14-0.84 s behind
+    // image stamp): retry once instead of aborting the whole pick session.
+    if (result.reason == "calibration_unavailable" &&
+        result.message.find("extrapolation into the future") != std::string::npos) {
+      return retryOrFail(result.reason + ": " + result.message);
+    }
     return fail(result.reason + ": " + result.message);
   }
 

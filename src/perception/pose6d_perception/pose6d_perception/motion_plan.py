@@ -205,10 +205,13 @@ class MotionPlanner:
                 reason, details = failure
                 return None, reason or "TRANSIT_IK_UNREACHABLE", details
             transit = [float(v) for v in result["joint_solution_degrees"]]
+            checked_path = [self.start, transit] + chain + [transit, self.start]
         else:
             transit = list(chain[0])
+            # No separate transit above poses[0]: verify direct capture -> above -> ... -> up -> capture.
+            checked_path = [self.start] + chain + [self.start]
 
-        clearance = path_clearance(self.scene, [self.start, transit] + chain + [transit, self.start], config)
+        clearance = path_clearance(self.scene, checked_path, config)
         details = {"arm_clearance_m": clearance["clearance_m"], "own_part": clearance["own_part"],
                    "obstacle": clearance["obstacle"], "segment": clearance["segment"],
                    "at_joint_degrees": clearance["joint_degrees"]}

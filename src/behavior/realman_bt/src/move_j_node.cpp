@@ -204,7 +204,15 @@ bool MoveJNode::initialize() {
   if (initialized_) return true;
   ros_node_ = getNode(blackboard());
   if (!readGoal(&goal_)) return false;
-  current_limits_ma_ = parseCurrentLimits(getInput<std::string>("current_limits_ma").value_or(""));
+  // Only enable the current guard when the XML node explicitly binds or sets current_limits_ma;
+  // otherwise bt_core's implicit blackboard fallback would silently guard unguarded nodes (e.g.
+  // back_off_up) whenever the tree stores a shared blackboard key named "current_limits_ma".
+  const bool limits_configured =
+      config().port_remap.count("current_limits_ma") != 0 ||
+      config().port_values.count("current_limits_ma") != 0;
+  current_limits_ma_ = limits_configured
+      ? parseCurrentLimits(getInput<std::string>("current_limits_ma").value_or(""))
+      : std::nullopt;
   current_sustain_sec_ = getInput<double>("current_sustain_sec").value_or(0.2);
   if (!std::isfinite(current_sustain_sec_) || current_sustain_sec_ < 0.0) {
     throw std::invalid_argument("current_sustain_sec must not be negative");

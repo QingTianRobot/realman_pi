@@ -147,7 +147,7 @@ class Pose6dPerceptionNode(Node):
         return GoalResponse.ACCEPT if self.busy.acquire(blocking=False) else GoalResponse.REJECT
 
     def _lookup(self, parent, child, stamp):
-        tf = self.tf.lookup_transform(parent, child, Time(nanoseconds=stamp), timeout=Duration(seconds=.25))
+        tf = self.tf.lookup_transform(parent, child, Time(nanoseconds=stamp), timeout=Duration(seconds=1.0))
         p, q = tf.transform.translation, tf.transform.rotation
         return from_pose([p.x, p.y, p.z], [q.w, q.x, q.y, q.z])
 

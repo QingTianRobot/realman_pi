@@ -216,7 +216,7 @@ def test_only_an_executed_push_becomes_the_previous_direction():
 
 
 GUARDED = {"transit", "prepare", "descend_fast", "descend", "lift_clear", "lift",
-           "nudge_transit", "nudge_above", "nudge_down_fast", "nudge_down", "nudge_push", "nudge_up", "nudge_transit_back",
+           "nudge_transit", "nudge_down_fast", "nudge_down", "nudge_push", "nudge_up",
            # return moves, guarded since the 2026-12-14 middle-column hit
            "transit_back", "capture_back", "capture_after_search", "nudge_from_capture",
            # the drop pose from the detection (2026-12-17)
@@ -276,7 +276,7 @@ def test_a_motion_failure_after_the_target_was_found_is_a_fault():
     attempt = _pick().find(".//Sequence[@name='pick_attempt']")
     stop = attempt.find("Fallback[@name='pick_or_stop']")
     names = [c.attrib.get("name") for c in stop.find("Sequence[@name='pick_motion']")]
-    assert names[:4] == ["next_transit_if_used", "open_to_width", "transit", "prepare"]
+    assert names[:2] == ["transit_and_open", "prepare"]
     assert names[-3:] == ["transit_back", "capture_if_not_held", "drop_if_held"]
     fault = stop.find("Sequence[@name='motion_fault']")
     assert fault[0].attrib == {"key": "policy_fault", "value": "true"}
@@ -308,14 +308,12 @@ def test_straight_moves_are_fast_except_the_last_30_mm_at_the_object():
     assert names[names.index("descend") + 1] == "close_on_object"
     assert names[names.index("close_on_object") + 1] == "lift_clear"
     speeds = {m.attrib["name"]: m.attrib["velocity_percent"] for m in ET.parse(TREE).getroot().iter("MoveJ")}
-    assert {name: speeds[name] for name in DROP_MOVES} == {name: "60" for name in DROP_MOVES}
-    fast = {"transit", "prepare", "capture_back",
-            "capture_after_search", "view_default_pose", "view_left_pose", "view_right_pose",
-            "view_previous_pose", "push_view_pose",
-            "nudge_from_capture", "nudge_transit", "nudge_above", "nudge_transit_back"}
-    assert {name: speeds[name] for name in fast} == {name: "40" for name in fast}
-    assert speeds["next_transit"] == "60"
-    assert set(speeds) == fast | DROP_MOVES | {"next_transit"}
+    fast_60 = DROP_MOVES | {"next_transit", "capture_after_search", "view_default_pose", "view_left_pose",
+                            "view_right_pose", "view_previous_pose", "push_view_pose"}
+    fast_40 = {"transit", "prepare", "capture_back", "nudge_from_capture", "nudge_transit"}
+    assert {name: speeds[name] for name in fast_60} == {name: "60" for name in fast_60}
+    assert {name: speeds[name] for name in fast_40} == {name: "40" for name in fast_40}
+    assert set(speeds) == fast_60 | fast_40
 
 
 def test_a_held_object_is_dropped_while_the_next_target_is_detected():
@@ -463,10 +461,17 @@ def test_a_next_target_is_used_once_and_moved_to_from_the_drop_pose():
                                                      "grasp_pose", "required_opening_m", "grasp_width_m",
                                                      "drop_joint_degrees", "object_position")}
     assert use[-1].attrib == {"key": "next_used", "value": "true"}
-    first = attempt.find(".//Sequence[@name='pick_motion']")[0]
+    par = attempt.find(".//Sequence[@name='pick_motion']")[0]
+    assert par.tag == "Parallel" and par.attrib["name"] == "transit_and_open"
+    move_seq, open_node = list(par)
+    assert move_seq.attrib["name"] == "move_to_transit" and open_node.attrib["name"] == "open_to_width"
+    first, second = list(move_seq)
     assert first.attrib["name"] == "next_transit_if_used"
     assert first[0].attrib == {"key": "next_used", "expected": "false"}
     assert first[1].attrib["name"] == "next_transit" and first[1].attrib["joint_degrees"] == "{transit_joint_degrees}"
+    assert second.attrib["name"] == "transit_if_not_used"
+    assert second[0].attrib == {"key": "next_used", "expected": "true"}
+    assert second[1].attrib["name"] == "transit" and second[1].attrib["joint_degrees"] == "{transit_joint_degrees}"
 
 
 def test_a_failed_next_detection_ends_the_run_after_the_drop():

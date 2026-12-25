@@ -84,6 +84,15 @@ def test_push_goes_to_the_empty_side_and_not_back_the_previous_way():
     assert all(np.dot(d, [-1.0, 0.0]) < np.cos(np.radians(45.0)) + 1e-9 for d in turned)
 
 
+def test_push_prefers_inward_direction_over_workspace_edge_trap():
+    # Near y_min = -0.33 (target at y = -0.24): pushing -y lands at -0.30 (only 3 cm from edge),
+    # whereas pushing +y lands at -0.18 (well inside the workspace). Inward must rank first.
+    target = np.array([-0.25, -0.24, -0.18])
+    points = {"t": target}
+    best = push_directions(target[:2], points, WORKSPACE, None, CFG, 0.03)[0]
+    assert best[1] >= 0.0                       # never shoves toward the y_min=-0.33 edge first
+
+
 def test_directions_that_leave_the_workspace_are_dropped():
     # x=0.14: only 10 mm from hi_x=0.15, so +x-ward directions are dropped.
     edge = np.array([0.14, 0.0])
@@ -430,10 +439,10 @@ def test_push_runs_from_the_dense_side_to_the_empty_side():
               "v": np.array([0.03, -0.03, -0.1])}
     ranked = rank_directions(np.zeros(2), points, WORKSPACE, None, CFG, 0.03)
     assert np.allclose(ranked[0][1], [-1.0, 0.0])
-    blocked, behind, _, _ = ranked[0][0]
-    assert not blocked and -behind > 1.0
+    blocked, edge_risk, behind, _, _ = ranked[0][0]
+    assert not blocked and not edge_risk and -behind > 1.0
     sideways = [key for key, d in ranked if abs(d[0]) < 1e-9]
-    assert all(key[1] > ranked[0][0][1] for key in sideways)      # less pile behind a sideways push
+    assert all(key[2] > ranked[0][0][2] for key in sideways)      # less pile behind a sideways push
 
 
 def test_a_direction_whose_corridor_holds_another_object_ranks_after_every_clear_one():

@@ -382,6 +382,9 @@ bt_core::NodeStatus DetectPose6dTargetNode::poll() {
                                       : " (avoided " + std::to_string(goal_.avoid_positions_m.size() / 3) + " position(s))");
       recordPolicyEvent(blackboard(), "INFO", name(), "detect", detail);
       RCLCPP_INFO(ros_node_->get_logger(), "[%s] %s", name().c_str(), detail.c_str());
+      // A graspable target was found: the pile is about to change, so any previous nudge direction is stale.
+      last_nudge_direction_.clear();
+      pending_nudge_direction_.clear();
       reset();
       return bt_core::NodeStatus::SUCCESS;
     }

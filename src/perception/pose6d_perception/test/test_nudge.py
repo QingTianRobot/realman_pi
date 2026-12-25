@@ -137,10 +137,11 @@ def test_flat_plane_gives_finite_belt_height(monkeypatch):
 
 class FakePlanner:
     def __init__(self, refuse=0):
-        self.calls, self.refuse = [], refuse
+        self.calls, self.refuse, self.lifts = [], refuse, []
 
-    def plan_waypoints(self, poses):
+    def plan_waypoints(self, poses, *, transit_lift_m=None):
         self.calls.append(poses)
+        self.lifts.append(transit_lift_m)
         if len(self.calls) <= self.refuse:
             return None, "WAYPOINT_IK_UNREACHABLE", {}
         return {"transit_joint_degrees": [1] * 6, "waypoint_joint_degrees": [[2] * 6, [3] * 6, [4] * 6, [5] * 6],

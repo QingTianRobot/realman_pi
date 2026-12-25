@@ -217,3 +217,11 @@ def test_without_a_drop_pose_only_the_approach_is_checked(monkeypatch):
     prepare, grasp = poses()
     plan, reason, _ = drop_planner(ChainIk(), None).plan(prepare, grasp, CHAIN[0])
     assert reason is None and plan["return_checked"] is False and len(calls) == 1
+
+
+def test_plan_waypoints_zero_transit_lift_reuses_first_waypoint_without_double_lift():
+    prepare, grasp = poses()
+    plan, reason, _ = planner(ChainIk()).plan_waypoints([prepare, grasp], transit_lift_m=0.0)
+    assert reason is None
+    assert plan["transit_joint_degrees"] == plan["waypoint_joint_degrees"][0]
+    assert np.allclose(plan["transit_position_m"], prepare[:3, 3])

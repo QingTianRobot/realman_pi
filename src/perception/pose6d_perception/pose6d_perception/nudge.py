@@ -330,7 +330,7 @@ def rank_directions(target_xy, points, workspace_m, previous, config, start_m, o
     for k in range(config["directions"]):
         angle = 2 * math.pi * k / config["directions"]
         d = np.array([math.cos(angle), math.sin(angle)])
-        if previous_xy is not None and np.dot(d, previous_xy) >= math.cos(math.radians(config["min_turn_deg"])) - 1e-9:
+        if previous_xy is not None and np.dot(d, previous_xy) > math.cos(math.radians(config["min_turn_deg"])) + 1e-9:
             continue
         start = target_xy - (start_m(d) if callable(start_m) else float(start_m)) * d
         end = start + push_travel(config) * d
@@ -416,7 +416,7 @@ def spread_candidates(occupied_xy, tall_xy, half_along, half_across, config, wor
     for k in range(config["directions"]):
         angle = 2 * math.pi * k / config["directions"]
         d = np.array([math.cos(angle), math.sin(angle)])
-        if previous_xy is not None and np.dot(d, previous_xy) >= math.cos(math.radians(config["min_turn_deg"])) - 1e-9:
+        if previous_xy is not None and np.dot(d, previous_xy) > math.cos(math.radians(config["min_turn_deg"])) + 1e-9:
             continue
         perp = np.array([-d[1], d[0]])
         frame = np.stack([d, perp])                      # rows: along, across
@@ -531,77 +531,98 @@ def plan_nudge(obs, rows, settings, planner, avoid_positions_m, avoid_radius_m, 
         own = cv2.dilate(np.asarray(mask, np.uint8), np.ones((9, 9), np.uint8)) > 0
         return xy[~own[v, u]]
 
-    def ranked(iid):
-        return rank_directions(points[iid][:2], points, workspace, previous_direction, config, start_fn(iid),
-                               others_of(iid), occupied_without(iid), visible)
+    def _plan_waypoints(poses):
+        # nudge_poses already lifts poses[0] (above) by above_m above the push start; avoid adding
+        # motion_plan.transit_lift_m on top (double-lift caused TRANSIT_IK_UNREACHABLE near belt edges).
+        try:
+            return planner.plan_waypoints(poses, transit_lift_m=0.0)
+        except TypeError:
+            return planner.plan_waypoints(poses)
 
-    tries = [0]
+    def _run_with_previous(prev_dir):
+        def ranked(iid):
+            return rank_directions(points[iid][:2], points, workspace, prev_dir, config, start_fn(iid),
+                                   others_of(iid), occupied_without(iid), visible)
 
-    def try_push(target, d, behind, reason, iid):
-        """The plan dict, None when skipped or refused, or "stop" once max_plans plans were tried."""
-        start_xy = np.asarray(target[:2], dtype=np.float64) - behind * d
-        end_xy = start_xy + push_travel(config) * d
-        # Fingertips clear the highest belt point under the closed jaws anywhere along the push.
-        corners = _footprint_corners(start_xy, d, half_along, half_across) + \
-            _footprint_corners(end_xy, d, half_along, half_across)
-        push_belt_z = max(_eval_belt_z(plane_info, c) for c in corners)
-        poses = nudge_poses(target, d, push_belt_z, settings.tip_below_tcp_m, config, behind)
-        if not _poses_in_workspace(poses, workspace, config["margin_m"]):
-            return None                          # out of workspace — skip without counting as a try
-        if tries[0] >= config["max_plans"]:
-            return "stop"
-        tries[0] += 1
-        plan, _, _ = planner.plan_waypoints(poses)
-        if plan is None:
+        tries = [0]
+
+        def try_push(target, d, behind, reason, iid):
+            """The plan dict, None when skipped or refused, or "stop" once max_plans plans were tried."""
+            push_lengths = [config["push_m"]]
+            if config["push_m"] > 0.05:
+                push_lengths.append(0.05)
+            for push_len in push_lengths:
+                step_cfg = config if push_len == config["push_m"] else {**config, "push_m": push_len}
+                start_xy = np.asarray(target[:2], dtype=np.float64) - behind * d
+                end_xy = start_xy + push_travel(step_cfg) * d
+                # Fingertips clear the highest belt point under the closed jaws anywhere along the push.
+                corners = _footprint_corners(start_xy, d, half_along, half_across) + \
+                    _footprint_corners(end_xy, d, half_along, half_across)
+                push_belt_z = max(_eval_belt_z(plane_info, c) for c in corners)
+                poses = nudge_poses(target, d, push_belt_z, settings.tip_below_tcp_m, step_cfg, behind)
+                if not _poses_in_workspace(poses, workspace, step_cfg["margin_m"]):
+                    continue                     # out of workspace — skip without counting as a try
+                if tries[0] >= config["max_plans"]:
+                    return "stop"
+                tries[0] += 1
+                plan, _, _ = _plan_waypoints(poses)
+                if plan is None:
+                    continue
+                _, quaternion = to_pose(poses[0])
+                joints = plan["waypoint_joint_degrees"]
+                return {"reason": reason, "instance_id": iid, "target_m": [float(v) for v in target],
+                        "direction": [float(d[0]), float(d[1]), 0.0], "quaternion_wxyz": [float(v) for v in quaternion],
+                        "start_distance_m": float(behind),
+                        "transit_joint_degrees": plan["transit_joint_degrees"], "above_joint_degrees": joints[0],
+                        "down_position_m": [float(v) for v in poses[1][:3, 3]],
+                        "end_position_m": [float(v) for v in poses[2][:3, 3]],
+                        "up_position_m": [float(v) for v in poses[3][:3, 3]]}
             return None
-        _, quaternion = to_pose(poses[0])
-        joints = plan["waypoint_joint_degrees"]
-        return {"reason": reason, "instance_id": iid, "target_m": [float(v) for v in target],
-                "direction": [float(d[0]), float(d[1]), 0.0], "quaternion_wxyz": [float(v) for v in quaternion],
-                "start_distance_m": float(behind),
-                "transit_joint_degrees": plan["transit_joint_degrees"], "above_joint_degrees": joints[0],
-                "down_position_m": [float(v) for v in poses[1][:3, 3]],
-                "end_position_m": [float(v) for v in poses[2][:3, 3]],
-                "up_position_m": [float(v) for v in poses[3][:3, 3]]}
 
-    def object_pushes(items):
-        for iid, reason in items:
-            target = points[iid]
-            belt_z = _eval_belt_z(plane_info, target[:2])
-            if not (workspace[0][2] <= belt_z <= workspace[1][2]):
-                return "stop"                    # belt plane is at an implausible height
-            if not _supports_target(plane_info, obs, iid):
-                continue                         # the plane is not under this target (pipeline's supports())
-            others_xy = others_of(iid)
-            start_m = start_fn(iid)
-            for _, d in ranked(iid):
-                behind = start_m(d)
-                if _footprint_blocked(target[:2] - behind * d, d, half_along, half_across, margin, others_xy, tall_xy):
-                    continue                     # the closed jaws would land on something
-                result = try_push(target, d, behind, reason, iid)
+        def object_pushes(items):
+            for iid, reason in items:
+                target = points[iid]
+                belt_z = _eval_belt_z(plane_info, target[:2])
+                if not (workspace[0][2] <= belt_z <= workspace[1][2]):
+                    return "stop"                # belt plane is at an implausible height
+                if not _supports_target(plane_info, obs, iid):
+                    continue                     # the plane is not under this target (pipeline's supports())
+                others_xy = others_of(iid)
+                start_m = start_fn(iid)
+                for _, d in ranked(iid):
+                    behind = start_m(d)
+                    if _footprint_blocked(target[:2] - behind * d, d, half_along, half_across, margin, others_xy, tall_xy):
+                        continue                 # the closed jaws would land on something
+                    result = try_push(target, d, behind, reason, iid)
+                    if result is not None:
+                        return result
+            return None
+
+        targets = nudge_targets(points, rows, avoid_positions_m, avoid_radius_m, config["cluster_radius_m"])
+        first = [(iid, reason) for iid, reason in targets if reason != "spread_pile"]
+        result = object_pushes(first)
+        if result is not None:
+            return None if result == "stop" else result
+        if occupied is not None:
+            xy, _, _, pile = occupied
+            for _, start_xy, d in spread_candidates(xy[pile], tall_xy, half_along, half_across, config, workspace,
+                                                    prev_dir, visible, obstacle_xy=xy):
+                belt_z = _eval_belt_z(plane_info, start_xy)
+                if not (workspace[0][2] <= belt_z <= workspace[1][2]):
+                    return None
+                result = try_push(np.array([start_xy[0], start_xy[1], belt_z]), d, 0.0, "spread_pile", "")
                 if result is not None:
-                    return result
-        return None
+                    return None if result == "stop" else result
+        # No depth raster (or no free spot found): push single objects, the best spreading push first.
+        spread = [(iid, reason) for iid, reason in targets if reason == "spread_pile"]
+        no_direction = (True, 0.0, 0.0, 0)
+        best = {iid: next(iter(ranked(iid)), (no_direction, None))[0] for iid, _ in spread}
+        spread.sort(key=lambda item: best[item[0]])      # stable: ties keep the most-neighbours order
+        result = object_pushes(spread)
+        return None if result in (None, "stop") else result
 
-    targets = nudge_targets(points, rows, avoid_positions_m, avoid_radius_m, config["cluster_radius_m"])
-    first = [(iid, reason) for iid, reason in targets if reason != "spread_pile"]
-    result = object_pushes(first)
-    if result is not None:
-        return None if result == "stop" else result
-    if occupied is not None:
-        xy, _, _, pile = occupied
-        for _, start_xy, d in spread_candidates(xy[pile], tall_xy, half_along, half_across, config, workspace,
-                                                previous_direction, visible, obstacle_xy=xy):
-            belt_z = _eval_belt_z(plane_info, start_xy)
-            if not (workspace[0][2] <= belt_z <= workspace[1][2]):
-                return None
-            result = try_push(np.array([start_xy[0], start_xy[1], belt_z]), d, 0.0, "spread_pile", "")
-            if result is not None:
-                return None if result == "stop" else result
-    # No depth raster (or no free spot found): push single objects, the best spreading push first.
-    spread = [(iid, reason) for iid, reason in targets if reason == "spread_pile"]
-    no_direction = (True, 0.0, 0.0, 0)
-    best = {iid: next(iter(ranked(iid)), (no_direction, None))[0] for iid, _ in spread}
-    spread.sort(key=lambda item: best[item[0]])          # stable: ties keep the most-neighbours order
-    result = object_pushes(spread)
-    return None if result in (None, "stop") else result
+    result = _run_with_previous(previous_direction)
+    if result is None and previous_direction is not None and np.linalg.norm(np.asarray(previous_direction)[:2]) > 0:
+        # Fallback: never leave a solvable scene with no push plan solely because of previous_direction.
+        result = _run_with_previous(None)
+    return result

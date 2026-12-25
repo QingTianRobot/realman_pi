@@ -159,8 +159,10 @@ class MotionPlanner:
             **details,
         }, None, {}
 
-    def plan_waypoints(self, poses_base):
+    def plan_waypoints(self, poses_base, *, transit_lift_m=None):
         """Checked capture -> transit -> poses_base[0] (MoveJ) -> each next pose (MoveL) -> transit -> capture.
+        ``transit_lift_m`` overrides ``config['transit_lift_m']``; when 0, ``poses_base[0]`` itself is the transit
+        pose (useful for nudge paths whose ``above`` pose is already lifted above the belt).
         (plan, None, {}) or (None, reason, details)."""
         config = self.config
         poses = [rigid(pose) for pose in poses_base]
@@ -193,14 +195,18 @@ class MotionPlanner:
                                                             "wrist_j5_min_abs_deg": distance}
             waypoints.append(chain[-1])
 
+        lift_m = float(config["transit_lift_m"] if transit_lift_m is None else transit_lift_m)
         transit_pose = poses[0].copy()
-        transit_pose[2, 3] += config["transit_lift_m"]
-        result = self._solve(transit_pose, chain[0])
-        failure = self._failure(result)
-        if failure is not False:
-            reason, details = failure
-            return None, reason or "TRANSIT_IK_UNREACHABLE", details
-        transit = [float(v) for v in result["joint_solution_degrees"]]
+        if lift_m > 0.0:
+            transit_pose[2, 3] += lift_m
+            result = self._solve(transit_pose, chain[0])
+            failure = self._failure(result)
+            if failure is not False:
+                reason, details = failure
+                return None, reason or "TRANSIT_IK_UNREACHABLE", details
+            transit = [float(v) for v in result["joint_solution_degrees"]]
+        else:
+            transit = list(chain[0])
 
         clearance = path_clearance(self.scene, [self.start, transit] + chain + [transit, self.start], config)
         details = {"arm_clearance_m": clearance["clearance_m"], "own_part": clearance["own_part"],

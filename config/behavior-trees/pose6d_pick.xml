@@ -87,8 +87,10 @@
       <!-- Tighter limits for the slow moves at the belt (descend, nudge_down_fast, nudge_down, nudge_push), where a
            hit on the base or the pile must stop the arm before the controller's own collision stop: about 1.5x
            the highest normal peak of SJD runs 5-8 (2026-12-11: 840,2686,3125,881,961,998 mA). -->
-      <!-- J5 2000 since 2026-12-14: with the 0.05 s sustain a descend peak of 1582 mA (runs 13-23) would trip 1500. -->
-      <SetBlackboard output_key="current_limits_belt_ma" value="1500,4000,4500,1500,2000,1500"/>
+      <!-- J5 2000 since 2026-12-14: with the 0.05 s sustain a descend peak of 1582 mA (runs 13-23) would trip 1500.
+           J1 2200 since 2026-12-25: nudge_push reached 1299 mA (86.6 % of 1500) on SJD; 2200 is ~1.7x that while
+           staying well below current_limits_ma (3300 mA). -->
+      <SetBlackboard output_key="current_limits_belt_ma" value="2200,4000,4500,1500,2000,1500"/>
       <!-- The drop moves (transit_back, drop_pose, capture_after_drop, park_at_capture) run at
            60 % since 2026-12-17 (40 % before: ~5 s of moves per drop). At 40 % transit_back reached J2
            4647 mA holding a plug (77 % of 6000), so J2 is 7500 on these moves only; the other joints keep
@@ -553,27 +555,30 @@
   </BehaviorTree>
 
   <!-- Push the pile once along the plan of the last default-viewpoint detection: closed jaws, then back.
-       Speeds (2026-12-17, 5 % before: a push took ~27 s): down at 20 % to 30 mm above the push start
-       (offset_tool_z_m -0.03, TCP z points straight down), the last 30 mm at 10 %, the push at 15 %.
+       Speeds (2026-12-25): free-space MoveJ 40 % (matching pick transit/prepare), close_for_nudge in parallel with
+       nudge_from_capture; down fast to 30 mm above the push start at 30 %, the last 30 mm at 10 %, the push at 15 %,
+       lift up at 30 %. With transit_lift_m=0 in nudge planning, nudge_transit equals nudge_above (no double-lift).
        Any motion failure stops the run (policy_fault): a stopped push usually means the arm is quarantined.
        Sets nudge_failed=true so nothing_to_pick skips the return move to the capture pose. -->
   <BehaviorTree ID="NudgePile">
     <Fallback name="nudge_or_stop">
       <Sequence name="nudge">
-        <MoveJ name="nudge_from_capture" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05"
-               joint_degrees="40.35,29.55,98.97,-4.26,50.20,-118.80"
-               velocity_percent="25" blend_radius_percent="0" timeout_sec="120"/>
-        <GripperOpenTo name="close_for_nudge" arm_id="r" dry_run="{dry_run}" opening_m="0.001"/>
+        <Parallel name="nudge_prepare_and_close" success_count="-1" failure_count="1">
+          <MoveJ name="nudge_from_capture" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05"
+                 joint_degrees="40.35,29.55,98.97,-4.26,50.20,-118.80"
+                 velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
+          <GripperOpenTo name="close_for_nudge" arm_id="r" dry_run="{dry_run}" opening_m="0.001"/>
+        </Parallel>
         <MoveJ name="nudge_transit" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{nudge_transit_joint_degrees}"
-               velocity_percent="25" blend_radius_percent="0" timeout_sec="120"/>
+               velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
         <MoveJ name="nudge_above" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{nudge_above_joint_degrees}"
-               velocity_percent="25" blend_radius_percent="0" timeout_sec="120"/>
-        <MoveL name="nudge_down_fast" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{nudge_down_pose}" offset_tool_z_m="-0.03" velocity_percent="20" timeout_sec="60"/>
+               velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
+        <MoveL name="nudge_down_fast" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{nudge_down_pose}" offset_tool_z_m="-0.03" velocity_percent="30" timeout_sec="60"/>
         <MoveL name="nudge_down" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{nudge_down_pose}" velocity_percent="10" timeout_sec="60"/>
         <MoveL name="nudge_push" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_belt_ma}" current_sustain_sec="0.05" pose="{nudge_end_pose}" velocity_percent="15" timeout_sec="60"/>
-        <MoveL name="nudge_up" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" pose="{nudge_up_pose}" velocity_percent="20" timeout_sec="60"/>
+        <MoveL name="nudge_up" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" pose="{nudge_up_pose}" velocity_percent="30" timeout_sec="60"/>
         <MoveJ name="nudge_transit_back" arm_id="r" dry_run="{dry_run}" current_limits_ma="{current_limits_ma}" current_sustain_sec="0.05" joint_degrees="{nudge_transit_joint_degrees}"
-               velocity_percent="25" blend_radius_percent="0" timeout_sec="120"/>
+               velocity_percent="40" blend_radius_percent="0" timeout_sec="120"/>
         <SetBool key="nudge_available" value="false"/>
         <!-- detect_default sends this push's direction as previous_nudge_direction next time (and only an
              executed push's direction: a plan that was never pushed is forgotten). -->

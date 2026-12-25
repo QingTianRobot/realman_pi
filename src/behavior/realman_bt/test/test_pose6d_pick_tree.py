@@ -104,16 +104,18 @@ def test_nudge_available_and_nudge_failed_reset_per_pick_attempt():
 def test_nudge_closes_the_jaws_pushes_slowly_and_stops_the_run_if_a_motion_fails():
     nudge = _trees()["NudgePile"]
     ok, failed = list(nudge.find("Fallback"))
-    tags = [(c.tag, c.attrib.get("name")) for c in ok]
-    assert tags[:2] == [("MoveJ", "nudge_from_capture"), ("GripperOpenTo", "close_for_nudge")]
-    assert ok.find("GripperOpenTo").attrib["opening_m"] == "0.001"
+    assert ok[0].tag == "Parallel" and ok[0].attrib == {
+        "name": "nudge_prepare_and_close", "success_count": "-1", "failure_count": "1"}
+    par_children = [(c.tag, c.attrib.get("name")) for c in ok[0]]
+    assert par_children == [("MoveJ", "nudge_from_capture"), ("GripperOpenTo", "close_for_nudge")]
+    assert ok[0].find("GripperOpenTo").attrib["opening_m"] == "0.001"
     moves = [c for c in ok if c.tag == "MoveL"]
-    # 2026-12-17: down fast to 30 mm above the push start, the last 30 mm and the push slower, back up fast.
+    # 2026-12-25: down fast to 30 mm above the push start at 30 %, the last 30 mm at 10 %, push at 15 %, back up at 30 %.
     assert [(m.attrib["name"], m.attrib["pose"], m.attrib.get("offset_tool_z_m"), m.attrib["velocity_percent"])
-            for m in moves] == [("nudge_down_fast", "{nudge_down_pose}", "-0.03", "20"),
+            for m in moves] == [("nudge_down_fast", "{nudge_down_pose}", "-0.03", "30"),
                                 ("nudge_down", "{nudge_down_pose}", None, "10"),
                                 ("nudge_push", "{nudge_end_pose}", None, "15"),
-                                ("nudge_up", "{nudge_up_pose}", None, "20")]
+                                ("nudge_up", "{nudge_up_pose}", None, "30")]
     assert any(c.tag == "SetBool" and c.attrib == {"key": "policy_fault", "value": "true"} for c in failed)
     # nudge_failed=true must be set so nothing_to_pick can skip the capture return move.
     assert any(c.tag == "SetBool" and c.attrib == {"key": "nudge_failed", "value": "true"} for c in failed)
@@ -309,10 +311,11 @@ def test_straight_moves_are_fast_except_the_last_30_mm_at_the_object():
     assert {name: speeds[name] for name in DROP_MOVES} == {name: "60" for name in DROP_MOVES}
     fast = {"transit", "prepare", "capture_back",
             "capture_after_search", "view_default_pose", "view_left_pose", "view_right_pose",
-            "view_previous_pose", "push_view_pose"}
+            "view_previous_pose", "push_view_pose",
+            "nudge_from_capture", "nudge_transit", "nudge_above", "nudge_transit_back"}
     assert {name: speeds[name] for name in fast} == {name: "40" for name in fast}
     assert speeds["next_transit"] == "60"
-    assert {speed for name, speed in speeds.items() if name not in fast | DROP_MOVES | {"next_transit"}} == {"25"}
+    assert set(speeds) == fast | DROP_MOVES | {"next_transit"}
 
 
 def test_a_held_object_is_dropped_while_the_next_target_is_detected():

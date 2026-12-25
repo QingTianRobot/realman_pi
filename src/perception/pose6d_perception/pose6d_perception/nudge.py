@@ -138,6 +138,9 @@ def _tall_points_xy(obs, plane_info, minimum_depth_m, config):
 _OCCUPANCY_STRIDE = 2         # every 2nd pixel row and column: ~77k points at 640x480
 _VISIBLE_BORDER_PX = 20       # the corridor's far end must project this far inside the image
 _PILE_REACH_M = 0.03          # undetected pile counts within this of a detected instance (in the image)
+# Prefer pushes that leave the moved object at least this far inside the workspace XY boundary so repeated
+# nudges spread plugs toward the belt interior rather than trapping them against a rail (SJD 2026-12-25 run 7).
+_EDGE_KEEP_CLEAR_M = 0.06
 
 
 def _occupancy(obs, plane_info, minimum_depth_m, config):
@@ -306,8 +309,10 @@ def rank_directions(target_xy, points, workspace_m, previous, config, start_m, o
     undetected objects count too) when given, else ``others_xy`` (the other instances' points), else the other
     instances' centres in ``points``. ``visible(xy)``, when given, must be true at the far end of the corridor: a
     push towards a part of the belt the camera did not see would look empty."""
-    lo = np.asarray(workspace_m[0][:2], dtype=np.float64) + config["margin_m"]
-    hi = np.asarray(workspace_m[1][:2], dtype=np.float64) - config["margin_m"]
+    ws_lo = np.asarray(workspace_m[0][:2], dtype=np.float64)
+    ws_hi = np.asarray(workspace_m[1][:2], dtype=np.float64)
+    lo = ws_lo + config["margin_m"]
+    hi = ws_hi - config["margin_m"]
     target_xy = np.asarray(target_xy, dtype=np.float64)[:2]
     previous_xy = None
     if previous is not None and np.linalg.norm(np.asarray(previous)[:2]) > 0:
@@ -346,7 +351,9 @@ def rank_directions(target_xy, points, workspace_m, previous, config, start_m, o
         allowed = config["corridor_max_points"] if occupied_xy is not None else 0      # depth noise on the belt
         blocked = len(ahead) > allowed
         free = float(np.sort(ahead)[allowed]) if blocked else corridor_m
-        ranked.append(((bool(blocked), -round(behind, 6), -round(free, 6), k), d))
+        edge_clear = float(np.min(np.concatenate([landed - ws_lo, ws_hi - landed])))
+        edge_risk = edge_clear < _EDGE_KEEP_CLEAR_M
+        ranked.append(((bool(blocked), bool(edge_risk), -round(behind, 6), -round(free, 6), k), d))
     return sorted(ranked, key=lambda item: item[0])
 
 
@@ -399,8 +406,10 @@ def spread_candidates(occupied_xy, tall_xy, half_along, half_across, config, wor
     obstacle_xy = occupied_xy if obstacle_xy is None else np.asarray(obstacle_xy, dtype=np.float64).reshape(-1, 2)
     if not len(occupied_xy):
         return []
-    lo_ws = np.asarray(workspace_m[0][:2], dtype=np.float64) + config["margin_m"]
-    hi_ws = np.asarray(workspace_m[1][:2], dtype=np.float64) - config["margin_m"]
+    ws_lo = np.asarray(workspace_m[0][:2], dtype=np.float64)
+    ws_hi = np.asarray(workspace_m[1][:2], dtype=np.float64)
+    lo_ws = ws_lo + config["margin_m"]
+    hi_ws = ws_hi - config["margin_m"]
     previous_xy = None
     if previous is not None and np.linalg.norm(np.asarray(previous)[:2]) > 0:
         previous_xy = np.asarray(previous, dtype=np.float64)[:2] / np.linalg.norm(np.asarray(previous)[:2])
@@ -454,10 +463,12 @@ def spread_candidates(occupied_xy, tall_xy, half_along, half_across, config, wor
                 continue
             if visible is not None and not visible(far):
                 continue
-            out.append((float(behind[i, j]), float(push[i, j]), k, start, d))
-    out.sort(key=lambda c: (-c[0], -c[1], c[2]))
+            edge_clear = float(np.min(np.concatenate([far - ws_lo, ws_hi - far])))
+            edge_risk = edge_clear < _EDGE_KEEP_CLEAR_M
+            out.append((bool(edge_risk), float(behind[i, j]), float(push[i, j]), k, start, d))
+    out.sort(key=lambda c: (c[0], -c[1], -c[2], c[3]))
     kept = []
-    for score, _, k, start, d in out:
+    for _, score, _, k, start, d in out:
         if any(k == other_k and np.linalg.norm(start - other) < 0.02 for _, other, _, other_k in kept):
             continue
         kept.append((score, start, d, k))
@@ -615,7 +626,7 @@ def plan_nudge(obs, rows, settings, planner, avoid_positions_m, avoid_radius_m, 
                     return None if result == "stop" else result
         # No depth raster (or no free spot found): push single objects, the best spreading push first.
         spread = [(iid, reason) for iid, reason in targets if reason == "spread_pile"]
-        no_direction = (True, 0.0, 0.0, 0)
+        no_direction = (True, True, 0.0, 0.0, 0)
         best = {iid: next(iter(ranked(iid)), (no_direction, None))[0] for iid, _ in spread}
         spread.sort(key=lambda item: best[item[0]])      # stable: ties keep the most-neighbours order
         result = object_pushes(spread)
